@@ -584,8 +584,12 @@ public final class NotebookPaper {
         }
     }
 
-    /** Rebuild the log as header plus one APPEND per current stroke. */
-    private void rewriteLogFromStrokes() {
+    /**
+     * Header plus one {@code APPEND} per live stroke — what a full log
+     * compaction would write. Same encoding as {@link #rewriteLogFromStrokes}.
+     * Offline measure / GC probes use this without mutating {@code log}.
+     */
+    public byte[] compactedLogBytes() {
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         try {
             raw.write(headerBytes());
@@ -595,7 +599,12 @@ public final class NotebookPaper {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-        log = raw.toByteArray();
+        return raw.toByteArray();
+    }
+
+    /** Rebuild the log as header plus one APPEND per current stroke. */
+    private void rewriteLogFromStrokes() {
+        log = compactedLogBytes();
     }
 
     /** Insert an empty slice at {@code index} and shift ink at/below it down. */
