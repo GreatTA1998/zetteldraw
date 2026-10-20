@@ -55,12 +55,12 @@ public class ZdlCompactionMeasureTest {
         samples.add(writeSample(outDir, "synth-lasso-churn.zdl", lassoChurnPad()));
         samples.add(writeSample(outDir, "synth-mixed-churn.zdl", mixedChurnPad()));
 
-        String pathProp = System.getProperty("zdl.path");
-        if (pathProp != null && !pathProp.isBlank()) {
+        String pathProp = firstNonBlank(System.getProperty("zdl.path"), System.getenv("ZDL_PATH"));
+        if (pathProp != null) {
             samples.add(Path.of(pathProp.trim()));
         }
-        String dirProp = System.getProperty("zdl.dir");
-        if (dirProp != null && !dirProp.isBlank()) {
+        String dirProp = firstNonBlank(System.getProperty("zdl.dir"), System.getenv("ZDL_DIR"));
+        if (dirProp != null) {
             try (var stream = Files.list(Path.of(dirProp.trim()))) {
                 stream.filter(p -> p.getFileName().toString().endsWith(".zdl"))
                         .sorted()
@@ -80,7 +80,10 @@ public class ZdlCompactionMeasureTest {
 
             assertTrue(report.fileBytes >= report.compactedBytes);
             assertTrue(report.liveStrokes >= 0);
-            assertEquals(report.sliceHeight, PAGE);
+            assertTrue(report.sliceHeight > 0);
+            if (sample.getFileName().toString().startsWith("synth-")) {
+                assertEquals(PAGE, report.sliceHeight);
+            }
         }
 
         ZdlCompactionMeasure.Report erase = ZdlCompactionMeasure.measure(
@@ -103,6 +106,16 @@ public class ZdlCompactionMeasureTest {
                 Locale.US,
                 "Scratchpad id (adb target): %s.zdl%n",
                 NotebookPaper.SCRATCHPAD_ID);
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) {
+            return a;
+        }
+        if (b != null && !b.isBlank()) {
+            return b;
+        }
+        return null;
     }
 
     private static Path writeSample(File dir, String name, NotebookPaper paper) throws Exception {

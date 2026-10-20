@@ -80,6 +80,12 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("zd.repoRoot", rootProject.projectDir.absolutePath)
+                // Forward offline .zdl measure paths into the test JVM.
+                System.getProperty("zdl.path")?.let { path -> it.systemProperty("zdl.path", path) }
+                System.getProperty("zdl.dir")?.let { dir -> it.systemProperty("zdl.dir", dir) }
+                System.getenv("ZDL_PATH")?.let { path -> it.systemProperty("zdl.path", path) }
+                System.getenv("ZDL_DIR")?.let { dir -> it.systemProperty("zdl.dir", dir) }
+                it.maxHeapSize = "4g"
             }
         }
     }
