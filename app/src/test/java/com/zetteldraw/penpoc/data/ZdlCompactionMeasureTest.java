@@ -99,6 +99,19 @@ public class ZdlCompactionMeasureTest {
                 "clean pad should compact little (mostly live APPENDs)",
                 clean.byteSavingsFraction() < 0.15d);
 
+        String pathForTiming = firstNonBlank(System.getProperty("zdl.path"), System.getenv("ZDL_PATH"));
+        if (pathForTiming != null) {
+            byte[] fat = Files.readAllBytes(Path.of(pathForTiming.trim()));
+            ZdlCompactionMeasure.PhaseTiming timing =
+                    ZdlCompactionMeasure.timePhases(Path.of(pathForTiming.trim()).getFileName().toString(), fat, 1, 3);
+            String timingText = timing.toPrettyString();
+            System.out.print(timingText);
+            all.append(timingText).append('\n');
+            Files.write(
+                    outDir.toPath().resolve("timing.txt"),
+                    timingText.getBytes(StandardCharsets.UTF_8));
+        }
+
         Files.write(
                 outDir.toPath().resolve("summary.txt"),
                 all.toString().getBytes(StandardCharsets.UTF_8));
