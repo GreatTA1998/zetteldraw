@@ -105,7 +105,9 @@ public class PageChromeOpticalTest {
         assertEquals(dp(root, 22), ((ViewGroup.MarginLayoutParams) ((View) link.getParent().getParent())
                 .getLayoutParams()).leftMargin);
         assertEquals(dp(root, 14), ((ViewGroup.MarginLayoutParams) reorder.getLayoutParams()).leftMargin);
-        assertEquals(dp(root, 20), ((ViewGroup.MarginLayoutParams) more.getLayoutParams()).leftMargin);
+        // Move↔⋮ gutter is on the ⋮ host FrameLayout (v179), not the button.
+        assertEquals(dp(root, 20), ((ViewGroup.MarginLayoutParams) ((View) more.getParent())
+                .getLayoutParams()).leftMargin);
         assertEquals(dp(root, 24), ((ViewGroup.MarginLayoutParams) ((View) move.getParent())
                 .getLayoutParams()).rightMargin);
         Bitmap full = render(root);

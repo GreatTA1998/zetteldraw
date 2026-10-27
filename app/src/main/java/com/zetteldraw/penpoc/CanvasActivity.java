@@ -3007,17 +3007,21 @@ public final class CanvasActivity extends Activity {
             leftLp.bottomMargin = chromeBottom;
             addView(left, leftLp);
 
-            // Right: Move (notebook menu) and ⋮ share one chrome row.
+            // Right: Move + ⋮. Bottom-align the row so Move shares Link/Reorder's
+            // text baseline; wrap ⋮ in a finger host so its 40dp minHeight cannot
+            // baseline-pull Move (v178 side effect).
             actions = new LinearLayout(context);
             actions.setOrientation(LinearLayout.HORIZONTAL);
-            actions.setGravity(Gravity.CENTER_VERTICAL);
-            // Baseline-align ⋮ with Move text (⋮ at 18sp sat slightly low).
-            actions.setBaselineAligned(true);
+            actions.setGravity(Gravity.BOTTOM);
+            actions.setBaselineAligned(false);
             actions.addView(moveButton, wrap());
-            LinearLayout.LayoutParams moreLp = wrap();
+            FrameLayout moreHost = new FrameLayout(context);
+            moreHost.addView(moreButton, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(40), dp(40));
             moreLp.leftMargin = dp(20); // was Move pad 4 + 6 + ⋮ pad 10
-            moreLp.gravity = Gravity.CENTER_VERTICAL;
-            actions.addView(moreButton, moreLp);
+            actions.addView(moreHost, moreLp);
             FrameLayout.LayoutParams actionsLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT);
@@ -3098,12 +3102,10 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Page ⋮: same pad-0 rule as {@link #chromeWord}, but a finger-usable min
-     * box. Why finger missed before: hit bounds ≈ glyph only (~narrow ⋮ at
-     * 14–16sp); TouchHelper owns the surface except exclude rects that track
-     * those tiny view bounds — so a fat finger rarely lands inside the View,
-     * and the stylus (precise) sometimes did. Fix: min 40×40 dp hit box with
-     * Gravity.CENTER (glyph stays small); no padding into Move/edge gaps
-     * (those stay layout <b>margin</b>). Baseline still aligns with Move.
+     * box. Hit ≈ 40×40 dp with Gravity.CENTER (glyph 20sp); no pad into
+     * Move/edge gaps (those stay layout margin). The button lives in a host
+     * FrameLayout so the actions row can bottom-align Move with Link/Reorder
+     * without baseline-pull from this minHeight.
      */
     private void chromeMore(Button button) {
         int finger = dp(40);
