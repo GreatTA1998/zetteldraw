@@ -380,20 +380,41 @@ public final class NotebookPaper {
     }
 
     /**
-     * Put a {@link #tearDelete} slice back (same id / height / taken ink).
-     * Used by the one-shot page-delete undo window before the tear is flushed.
+     * Everything a mutation can change, captured by reference. Strokes and log
+     * arrays are never edited in place (every op builds new ones), so a snapshot
+     * is a handful of list copies, not a copy of the ink, and {@link #restore}
+     * puts the paper back exactly — the page-delete Undo window and the
+     * rollback after a failed tear or Move both rely on that.
      */
-    public void restoreDeleted(int insertAt, String id, int height, float oldOrigin, Tear cut) {
-        if (cut == null || id == null || height <= 0) {
-            throw new IllegalArgumentException("restoreDeleted");
+    public static final class State {
+        private final ArrayList<Integer> heights;
+        private final ArrayList<String> sliceIds;
+        private final ArrayList<InkRenderer.InkStroke> strokes;
+        private final byte[] log;
+        private final int lastInked;
+
+        private State(NotebookPaper paper) {
+            heights = new ArrayList<>(paper.heights);
+            sliceIds = new ArrayList<>(paper.sliceIds);
+            strokes = new ArrayList<>(paper.strokes);
+            log = paper.log;
+            lastInked = paper.lastInked;
         }
-        if (insertAt < 0 || insertAt > heights.size()) {
-            throw new IllegalArgumentException("insertAt");
-        }
-        if (indexOfSliceId(id) >= 0) {
-            return;
-        }
-        installTaken(insertAt, height, id, oldOrigin, cut);
+    }
+
+    public State snapshot() {
+        return new State(this);
+    }
+
+    public void restore(State state) {
+        heights.clear();
+        heights.addAll(state.heights);
+        sliceIds.clear();
+        sliceIds.addAll(state.sliceIds);
+        strokes.clear();
+        strokes.addAll(state.strokes);
+        log = state.log;
+        lastInked = state.lastInked;
     }
 
     /**
@@ -517,33 +538,27 @@ public final class NotebookPaper {
         Set<String> strokeIdsBefore = same ? strokeIdSet() : null;
         int destStrokeCountBefore = destination.strokes.size();
         int destSlicesBefore = destination.heights.size();
-        // Same-paper: one snap is source+dest. Cross: snap dest; source rolls back via taken.
-        byte[] destLogBefore = Arrays.copyOf(destination.log, destination.log.length);
-        ArrayList<Integer> destHeightsBefore = new ArrayList<>(destination.heights);
-        ArrayList<String> destIdsBefore = new ArrayList<>(destination.sliceIds);
-        ArrayList<InkRenderer.InkStroke> destStrokesBefore = new ArrayList<>(destination.strokes);
-        int destLastInkedBefore = destination.lastInked;
-        Set<String> takenIds = new HashSet<>();
-        Tear cut = cut(slice, null);
-        for (InkRenderer.InkStroke piece : cut.taken) {
-            if (piece != null && piece.id != null) {
-                takenIds.add(piece.id);
-            }
-        }
-        if (same) {
-            closeGap(slice);
-            if (insertAt < 0) {
-                insertAt = 0;
-            }
-            if (insertAt > heights.size()) {
-                insertAt = heights.size();
-            }
-        }
+        // Same-paper: one snapshot is source+dest. Cross: both papers roll back whole.
+        State sourceBefore = snapshot();
+        State destBefore = same ? sourceBefore : destination.snapshot();
         try {
-            destination.installTaken(insertAt, height, id, oldOrigin, cut);
+            Set<String> takenIds = new HashSet<>();
+            Tear cut = cut(slice, null);
+            for (InkRenderer.InkStroke piece : cut.taken) {
+                if (piece != null && piece.id != null) {
+                    takenIds.add(piece.id);
+                }
+            }
             if (same) {
+                closeGap(slice);
+                insertAt = Math.max(0, Math.min(insertAt, heights.size()));
+                destination.installTaken(insertAt, height, id, oldOrigin, cut);
                 assertReorderPreserved(slicesBefore, strokeIdsBefore, id);
-            } else if (destination.indexOfSliceId(id) < 0) {
+                // Reorder: no OP_TEAR — history is stroke edits, not slice order.
+                return new Tear();
+            }
+            destination.installTaken(insertAt, height, id, oldOrigin, cut);
+            if (destination.indexOfSliceId(id) < 0) {
                 throw new IllegalStateException("dest rewrite dropped moved page " + id);
             } else if (destination.strokes.size() < destStrokeCountBefore + takenIds.size()) {
                 throw new IllegalStateException("dest rewrite shrank ink unexpectedly");
@@ -552,45 +567,47 @@ public final class NotebookPaper {
             } else if (destination.heights.size() < destSlicesBefore + 1) {
                 throw new IllegalStateException("dest rewrite lost a slice");
             }
-        } catch (Throwable failed) {
-            destination.log = destLogBefore;
-            destination.heights.clear();
-            destination.heights.addAll(destHeightsBefore);
-            destination.sliceIds.clear();
-            destination.sliceIds.addAll(destIdsBefore);
-            destination.strokes.clear();
-            destination.strokes.addAll(destStrokesBefore);
-            destination.lastInked = destLastInkedBefore;
-            if (!same) {
-                // Prefer both notebooks intact over dropping a dense page mid-move.
-                strokes.addAll(cut.taken);
-                refreshLastInked();
-            }
-            if (failed instanceof RuntimeException) {
-                throw (RuntimeException) failed;
-            }
-            throw new IllegalStateException(failed);
-        }
-        if (!same) {
             closeGap(slice);
             rememberTear(slice, TEAR_DELETE, cut);
             refreshLastInked();
             return cut;
+        } catch (Throwable failed) {
+            // Prefer both notebooks intact over dropping a dense page mid-move.
+            restore(sourceBefore);
+            destination.restore(destBefore);
+            throw rethrow(failed);
         }
-        // Reorder: no OP_TEAR — history is stroke edits, not slice order.
-        return new Tear();
     }
 
+    /**
+     * All or nothing: a tear that fails midway (e.g. no heap for the log
+     * append on a dense sheet) leaves the paper exactly as it was, never cut
+     * strokes beside an uncut log.
+     */
     private Tear tear(int slice, int kind) {
-        Tear cut = cut(slice, null);
-        if (kind != TEAR_WIPE) {
-            closeGap(slice);
+        State before = snapshot();
+        try {
+            Tear cut = cut(slice, null);
+            if (kind != TEAR_WIPE) {
+                closeGap(slice);
+            }
+            rememberTear(slice, kind, cut);
+            // Wipe keeps the slice (pages under it do not move). Empty trailing
+            // slices are real Create-new-page blanks — never auto-trim.
+            refreshLastInked();
+            return cut;
+        } catch (Throwable failed) {
+            restore(before);
+            throw rethrow(failed);
         }
-        rememberTear(slice, kind, cut);
-        // Wipe keeps the slice (pages under it do not move). Empty trailing
-        // slices are real Create-new-page blanks — never auto-trim.
-        refreshLastInked();
-        return cut;
+    }
+
+    /** Callers refuse on RuntimeException; an Error (e.g. OOM) is wrapped so they refuse too. */
+    private static RuntimeException rethrow(Throwable failed) {
+        if (failed instanceof RuntimeException) {
+            return (RuntimeException) failed;
+        }
+        return new IllegalStateException(failed);
     }
 
     private void rememberTear(int slice, int kind, Tear cut) {

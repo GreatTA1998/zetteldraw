@@ -1,5 +1,6 @@
 package com.zetteldraw.penpoc.data;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -28,7 +29,9 @@ import java.util.List;
 /**
  * Ready-path delete removes a paper slice. Sync of the delete is deferred until
  * {@link BoardRepository#commitPendingDelete} (Undo window); then the notebook
- * log outbox carries it — not a BoardEntity tombstone.
+ * log outbox carries it — not a BoardEntity tombstone. Delete / Undo / commit
+ * touch only the page's own open sheet, and a tear that fails leaves nothing
+ * half done.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)
@@ -82,20 +85,108 @@ public class PageDeleteTest {
     }
 
     @Test
-    public void undoRestoresSliceWithoutSyncing() {
+    public void undoRestoresSliceWithoutSyncing() throws Exception {
         Board first = drawnScratchpadPage(a, 10f);
         Board second = drawnScratchpadPage(a, 20f);
         String firstId = first.id;
+        NotebookPaper paper = first.paper;
+        byte[] logBefore = paper.bytes();
+        java.util.Set<String> strokeIdsBefore = paper.strokeIdSet();
         // Drawing already queued a LOG outbox; capture size so Undo must not add more.
         // Do not call placeOf here — it ensureSheet()s every notebook and queues logs.
         int outboxBefore = a.repo.outboxSize();
-        a.repo.deletePage(firstId);
-        assertTrue(a.repo.scratchpadPages().get(0).paper.indexOfSliceId(firstId) < 0);
+        assertTrue(a.repo.deletePage(firstId));
+        assertTrue(paper.indexOfSliceId(firstId) < 0);
         assertEquals("deferred delete must not sync yet", outboxBefore, a.repo.outboxSize());
         assertTrue(a.repo.undoPendingDelete());
         assertEquals(List.of(firstId, second.id), inkedIds(a.repo.scratchpadPages()));
-        assertEquals("Undo must not queue a new LOG (reload from pre-tear disk)",
-                outboxBefore, a.repo.outboxSize());
+        assertEquals("Undo must not queue a new LOG", outboxBefore, a.repo.outboxSize());
+        // Exact pre-tear sheet, bit for bit, and still equal to the untouched disk log.
+        assertArrayEquals(logBefore, paper.bytes());
+        assertArrayEquals(logBefore, java.nio.file.Files.readAllBytes(
+                new java.io.File(a.inkDir(), NotebookPaper.sheetId(null) + ".zdl").toPath()));
+        assertEquals(strokeIdsBefore, paper.strokeIdSet());
+        assertFalse("nothing left to undo", a.repo.undoPendingDelete());
+    }
+
+    @Test
+    public void deleteAndUndoTouchOnlyTheOpenSheet() {
+        // Three notebooks with ink on disk, closed again: a delete elsewhere must
+        // not open (read + replay) any of them — that whole-library ensure on
+        // the main thread was the v171–v188 freeze.
+        List<String> closed = new ArrayList<>();
+        for (String title : List.of("one", "two", "three")) {
+            String id = a.repo.createNotebook(title).id();
+            a.ensureReady(id);
+            Board page = a.repo.createPage(id);
+            TestInk.draw(page, 30f);
+            a.repo.saveInk(page);
+            a.repo.invalidateOpenSheet(id);
+            closed.add(id);
+        }
+        Board first = drawnScratchpadPage(a, 10f);
+        drawnScratchpadPage(a, 20f);
+        int replays = RoomBoardRepository.logReplays.get();
+
+        assertTrue(a.repo.deletePage(first.id));
+        assertTrue(a.repo.undoPendingDelete());
+        assertTrue(a.repo.deletePage(first.id));
+        a.repo.commitPendingDelete();
+
+        assertEquals("no ink log replayed by delete / undo / commit", replays,
+                RoomBoardRepository.logReplays.get());
+        for (String id : closed) {
+            assertFalse("notebook stayed closed: " + id, a.repo.isSheetReady(id));
+        }
+    }
+
+    @Test
+    public void failedTearKeepsThePageAndTheSheetUsable() {
+        Board first = drawnScratchpadPage(a, 10f);
+        Board second = drawnScratchpadPage(a, 20f);
+        NotebookPaper paper = first.paper;
+        byte[] logBefore = paper.bytes();
+        // A stroke that throws mid-cut stands in for an OOM on the log append.
+        TestInk.strokesOf(first).get(0).points.add(null);
+
+        assertFalse(a.repo.deletePage(first.id));
+
+        assertEquals(List.of(first.id, second.id), inkedIds(a.repo.scratchpadPages()));
+        assertArrayEquals("paper untouched by the failed tear", logBefore, paper.bytes());
+        assertFalse(a.repo.undoPendingDelete());
+        // Flush was not left held: the next pen-up still reaches disk.
+        long diskBefore = scratchpadLog(a).length();
+        TestInk.draw(second, 40f);
+        a.repo.saveInk(second);
+        assertTrue(scratchpadLog(a).length() > diskBefore);
+    }
+
+    @Test
+    public void structuralEditsCommitThePendingDelete() {
+        Board first = drawnScratchpadPage(a, 10f);
+        Board second = drawnScratchpadPage(a, 20f);
+        Board third = drawnScratchpadPage(a, 30f);
+
+        assertTrue(a.repo.deletePage(first.id));
+        assertNotNull("Create page commits the delete", a.repo.createPage(null));
+        assertFalse(a.repo.undoPendingDelete());
+        assertEquals(List.of(second.id, third.id), inkedIds(reopenedScratchpad(a)));
+
+        assertTrue(a.repo.deletePage(second.id));
+        assertTrue("Reorder commits the delete", a.repo.placePageBefore(third.id, null, null));
+        assertFalse(a.repo.undoPendingDelete());
+        assertEquals(List.of(third.id), inkedIds(reopenedScratchpad(a)));
+    }
+
+    private static java.io.File scratchpadLog(Device d) {
+        return new java.io.File(d.inkDir(), NotebookPaper.sheetId(null) + ".zdl");
+    }
+
+    /** Pages as a fresh open from disk sees them — proves what was committed. */
+    private static List<Board> reopenedScratchpad(Device d) {
+        d.repo.invalidateOpenSheet(null);
+        d.ensureReady();
+        return d.repo.scratchpadPages();
     }
 
     @Test

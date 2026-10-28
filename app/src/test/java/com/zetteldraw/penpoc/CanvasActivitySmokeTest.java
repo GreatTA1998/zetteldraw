@@ -232,6 +232,71 @@ public class CanvasActivitySmokeTest {
         controller.pause().stop().destroy();
     }
 
+    /**
+     * Delete / Undo stay on the open sheet: no other notebook is opened or
+     * replayed (the v171–v188 main-thread freeze), Undo is the pre-tear sheet
+     * from memory, and new ink ends the Undo window instead of being lost to it.
+     */
+    @Test
+    public void deleteUndoNeverOpensOtherNotebooksAndInkEndsTheWindow() {
+        Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+        com.zetteldraw.penpoc.data.RoomBoardRepository repo = ZettelData.repository(app);
+        for (Notebook other : List.of(Notebook.COMEDY, Notebook.JOURNAL)) {
+            assertTrue(repo.ensureSheet(other.uuid, 800));
+            Board page = repo.createPage(other.uuid);
+            TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(30f, page.paperOrigin + 30f), page.id);
+            repo.saveInk(page);
+            repo.invalidateOpenSheet(other.uuid);
+        }
+        Board first = repo.scratchpadPages().get(0);
+        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        repo.saveInk(first);
+        Board second = repo.createPage(null);
+        TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
+        repo.saveInk(second);
+        java.util.Set<String> inkBefore = first.paper.strokeIdSet();
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        loadScratchpad(root);
+        int replays = com.zetteldraw.penpoc.data.RoomBoardRepository.logReplays.get();
+
+        byDescription(root, "Page options").get(0).performClick();
+        idle();
+        click(root, "Delete page");
+        assertNotNull(find(root, "Page deleted"));
+        assertEquals(java.util.Arrays.asList("1/1"), pageLabels(root));
+        click(root, "Undo");
+        assertNull("Undo hides the chip", find(root, "Page deleted"));
+        assertEquals(java.util.Arrays.asList("1/2", "2/2"), pageLabels(root));
+        assertEquals(first.id, repo.scratchpadPages().get(0).id);
+        assertEquals("every stroke back", inkBefore, first.paper.strokeIdSet());
+
+        byDescription(root, "Page options").get(0).performClick();
+        idle();
+        click(root, "Delete page");
+        assertNotNull(find(root, "Undo"));
+        PageInkView ink = findInk(root);
+        ArrayList<TouchPoint> stroke = new ArrayList<>();
+        stroke.add(new TouchPoint(100f, 100f, 0.5f, 1f, 0, 0, 1L));
+        stroke.add(new TouchPoint(160f, 140f, 0.5f, 1f, 0, 0, 2L));
+        ink.addStroke(stroke);
+        idle();
+        assertNull("new ink committed the delete — no Undo that would drop it", find(root, "Undo"));
+        assertFalse(repo.undoPendingDelete());
+        List<Board> pages = repo.scratchpadPages();
+        assertEquals(1, pages.size());
+        assertEquals(second.id, pages.get(0).id);
+        assertEquals("the new stroke is on the remaining page", 2, TestInk.strokesOf(pages.get(0)).size());
+
+        assertEquals("no ink log replayed on the main thread", replays,
+                com.zetteldraw.penpoc.data.RoomBoardRepository.logReplays.get());
+        assertFalse(repo.isSheetReady(Notebook.COMEDY.uuid));
+        assertFalse(repo.isSheetReady(Notebook.JOURNAL.uuid));
+        controller.pause().stop().destroy();
+    }
+
     @Test
     public void notebookGrowsAPageOnFirstInkAndPagesAreNumbered() {
         Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();

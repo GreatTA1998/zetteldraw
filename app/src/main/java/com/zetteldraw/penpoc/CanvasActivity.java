@@ -256,6 +256,9 @@ public final class CanvasActivity extends Activity {
         inkView.setListener(new PageInkView.Listener() {
             @Override
             public void onPageChanged(Board page) {
+                // New ink ends the delete Undo window: Undo would otherwise
+                // restore the pre-tear sheet and drop this edit.
+                commitDeleteUndo();
                 repository.saveInk(page);
                 PageSlot slot = slotFor(page.id);
                 // Wipe/delete/trim can change Ready slice count; reload when lists disagree.
@@ -1141,6 +1144,7 @@ public final class CanvasActivity extends Activity {
         if (loading() || pageHeight <= 0) {
             return;
         }
+        commitDeleteUndo();
         Board created = repository.createPage(notebookKey(collectionId));
         if (created == null) {
             showHint(getString(R.string.create_page_failed), true);
@@ -1938,19 +1942,20 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Real delete (no confirm). Defers sync for ~5s so Undo can restore;
-     * timeout / dismiss / next delete commits.
+     * timeout / dismiss / next delete / next ink edit commits. Everything here
+     * is one in-memory tear on the open sheet — no other notebook is opened
+     * (v171–v188 verified the tear with {@code placeOf}, which replayed every
+     * notebook's log on the main thread: seconds frozen, then OOM/ANR).
      */
     private void deletePage(PageSlot slot) {
         String pageId = slot.page.id;
-        Board live = livePageIn(notebookKey(collectionId), pageId);
-        if (live != null) {
-            repository.saveInk(live);
-        }
         int index = slots.indexOf(slot);
         dismissOverlay();
         cancelMode();
-        // Commits any prior pending delete, then tears this page (held flush).
-        repository.deletePage(pageId);
+        if (!repository.deletePage(pageId)) {
+            showHint(getString(R.string.delete_failed), true);
+            return;
+        }
         inkView.invalidatePage(pageId);
         List<Board> pages = pagesIn(collectionId);
         ++loadGeneration;
@@ -1958,11 +1963,7 @@ public final class CanvasActivity extends Activity {
                 ? effectiveScrollY()
                 : CollectionNav.scrollYBefore(pages, Math.min(index, pages.size() - 1), pageLayout());
         showReady(collectionId, pages, target);
-        if (repository.placeOf(pageId) == null) {
-            showDeleteUndo();
-        } else {
-            showHint(getString(R.string.delete_failed), true);
-        }
+        showDeleteUndo();
     }
 
     private void showDeleteUndo() {
@@ -2793,6 +2794,7 @@ public final class CanvasActivity extends Activity {
     }
 
     private void wipe(PageSlot slot) {
+        commitDeleteUndo();
         repository.wipePage(slot.page.id);
         inkView.invalidatePage(slot.page.id);
         if (pagesIn(collectionId).size() != slots.size()) {

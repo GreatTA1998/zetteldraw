@@ -262,6 +262,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             ensureSheet(destNotebookId, knownPageHeight);
         }
         synchronized (lock) {
+            // A rewrite would persist a held tear; end the Undo window first.
+            commitPendingDeleteLocked();
             InkSheetStore.OpenSheet dest = sheetStore.get(destSheetId);
             int sourceIndex = moving.paper.indexOfSliceId(boardId);
             if (dest == null || !dest.ready || sourceIndex < 0) {
@@ -455,6 +457,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                         + (notebookId == null ? "scratchpad" : notebookId));
                 return null;
             }
+            commitPendingDeleteLocked();
             String id = sheet.paper.appendBlankPage();
             Board board = cache.get(id);
             if (board == null) {
@@ -485,39 +488,55 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     /**
      * Tear-delete with a one-slot undo window: hold flush so disk/outbox stay
      * pre-delete until {@link #commitPendingDelete}. A new delete commits any
-     * prior pending first.
+     * prior pending first. Only the open sheet that holds the page is touched.
      */
     @Override
-    public void deletePage(String boardId) {
+    public boolean deletePage(String boardId) {
         if (boardId == null) {
-            return;
+            return false;
         }
         synchronized (lock) {
             commitPendingDeleteLocked();
-            if (!paperDeleteDeferredLocked(boardId)) {
+            InkSheetStore.OpenSheet sheet = readySheetHoldingLocked(boardId);
+            if (sheet == null) {
                 LaunchLog.mark("deletePage refused: not Ready " + boardId);
+                return false;
             }
+            NotebookPaper.State before = sheet.paper.snapshot();
+            try {
+                sheet.paper.tearDelete(sheet.paper.indexOfSliceId(boardId));
+            } catch (RuntimeException e) {
+                // tear() already restored the paper; nothing changed on disk either.
+                Log.e(TAG, "deletePage tear failed; page kept", e);
+                LaunchLog.mark("deletePage tear failed; page kept: " + e);
+                return false;
+            }
+            sheetStore.setSheetFlushHeld(sheet.sheetId, true);
+            syncAllSliceIndices(sheet.paper);
+            pendingDelete = new PendingDelete(boardId, sheet, before);
+            return true;
         }
     }
 
+    /** Pre-tear snapshot wins; no disk read. Caller may hold {@link #lock}. */
     @Override
     public boolean undoPendingDelete() {
-        PendingDelete pending;
         synchronized (lock) {
-            pending = pendingDelete;
+            PendingDelete pending = pendingDelete;
             if (pending == null) {
                 return false;
             }
             pendingDelete = null;
-            // Disk never received the tear (holdFlush). Drop the in-memory tear
-            // by reloading — no outbox write, so Undo cannot fight cloud sync.
-            sheetStore.setSheetFlushHeld(pending.sheetId, false);
-        }
-        sheetStore.reloadSheetFromDisk(pending.sheetId, knownPageHeight);
-        synchronized (lock) {
-            InkSheetStore.OpenSheet sheet = sheetStore.get(pending.sheetId);
-            return sheet != null && sheet.ready && sheet.paper != null
-                    && sheet.paper.indexOfSliceId(pending.pageId) >= 0;
+            sheetStore.setSheetFlushHeld(pending.sheet.sheetId, false);
+            InkSheetStore.OpenSheet open = sheetStore.get(pending.sheet.sheetId);
+            if (open != pending.sheet || open.paper != pending.paper) {
+                // A pull / reload replaced the paper; the snapshot no longer applies.
+                LaunchLog.mark("undo delete refused: sheet replaced " + pending.pageId);
+                return false;
+            }
+            pending.paper.restore(pending.before);
+            syncAllSliceIndices(pending.paper);
+            return true;
         }
     }
 
@@ -534,32 +553,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             return;
         }
         pendingDelete = null;
-        sheetStore.setSheetFlushHeld(pending.sheetId, false);
+        String sheetId = pending.sheet.sheetId;
+        sheetStore.setSheetFlushHeld(sheetId, false);
         tombstoneLinksTouchingLocked(pending.pageId);
-        writer.execute(() -> sheetStore.flushSheetOrFalse(pending.sheetId));
+        writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
     }
 
-    /**
-     * Tear the Ready slice in memory and hold flush. Caller holds {@link #lock}.
-     */
-    private boolean paperDeleteDeferredLocked(String boardId) {
+    /** The open Ready sheet whose paper has this slice id, or null. Caller holds {@link #lock}. */
+    private InkSheetStore.OpenSheet readySheetHoldingLocked(String boardId) {
         for (Map.Entry<String, InkSheetStore.OpenSheet> entry : sheetStore.entrySet()) {
             InkSheetStore.OpenSheet sheet = entry.getValue();
-            if (!sheet.ready || sheet.paper == null) {
-                continue;
+            if (sheet.ready && sheet.paper != null && sheet.paper.indexOfSliceId(boardId) >= 0) {
+                return sheet;
             }
-            int index = sheet.paper.indexOfSliceId(boardId);
-            if (index < 0) {
-                continue;
-            }
-            sheet.paper.tearDelete(index);
-            String sheetId = entry.getKey();
-            sheetStore.setSheetFlushHeld(sheetId, true);
-            syncAllSliceIndices(sheet.paper);
-            pendingDelete = new PendingDelete(boardId, sheetId);
-            return true;
         }
-        return false;
+        return null;
     }
 
     /** A committed delete takes its links with it. */
@@ -1401,24 +1409,20 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /** Paper wipe by page id on a Ready sheet — never trusts cached sliceIndex. */
     private boolean paperWipeLocked(String boardId) {
-        if (boardId == null) {
+        InkSheetStore.OpenSheet sheet = boardId == null ? null : readySheetHoldingLocked(boardId);
+        if (sheet == null) {
             return false;
         }
-        for (Map.Entry<String, InkSheetStore.OpenSheet> entry : sheetStore.entrySet()) {
-            InkSheetStore.OpenSheet sheet = entry.getValue();
-            if (!sheet.ready || sheet.paper == null) {
-                continue;
-            }
-            int index = sheet.paper.indexOfSliceId(boardId);
-            if (index < 0) {
-                continue;
-            }
-            sheet.paper.tearWipe(index);
-            String sheetId = entry.getKey();
-            writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
-            return true;
+        commitPendingDeleteLocked();
+        try {
+            sheet.paper.tearWipe(sheet.paper.indexOfSliceId(boardId));
+        } catch (RuntimeException e) {
+            Log.e(TAG, "wipePage tear failed; ink kept", e);
+            LaunchLog.mark("wipePage tear failed; ink kept: " + e);
+            return false;
         }
-        return false;
+        writer.execute(() -> sheetStore.flushSheetOrFalse(sheet.sheetId));
+        return true;
     }
 
     private void queueLocked(String entity, String id, String op) {
@@ -1622,15 +1626,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /**
      * Deferred delete slot. Disk stays pre-tear (holdFlush) until commit; Undo
-     * reloads the sheet. Only {@link #pageId} identity is needed to verify restore.
+     * restores {@link #before} onto the same {@link #paper} it was taken from.
      */
     private static final class PendingDelete {
         final String pageId;
-        final String sheetId;
+        final InkSheetStore.OpenSheet sheet;
+        final NotebookPaper paper;
+        final NotebookPaper.State before;
 
-        PendingDelete(String pageId, String sheetId) {
+        PendingDelete(String pageId, InkSheetStore.OpenSheet sheet, NotebookPaper.State before) {
             this.pageId = pageId;
-            this.sheetId = sheetId;
+            this.sheet = sheet;
+            this.paper = sheet.paper;
+            this.before = before;
         }
     }
 

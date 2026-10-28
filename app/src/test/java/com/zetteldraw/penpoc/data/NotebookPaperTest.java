@@ -179,6 +179,63 @@ public class NotebookPaperTest {
     }
 
     @Test
+    public void snapshotRestoreIsExactAfterATear() {
+        NotebookPaper paper = NotebookPaper.empty(1420);
+        TestInk.appendCovering(paper, line("cross", 8f, 1400f, 1600f));
+        TestInk.appendCovering(paper, line("low", 8f, 3000f, 3100f));
+        byte[] log = paper.bytes();
+        List<InkRenderer.InkStroke> strokes = new ArrayList<>(paper.strokes());
+        NotebookPaper.State before = paper.snapshot();
+
+        paper.tearDelete(0);
+        assertEquals(2, paper.sliceCount());
+        assertEquals("tear closed the gap", 3000f - 1420f, paper.stroke("low").points.get(0).y, 0.01f);
+
+        paper.restore(before);
+        assertEquals(3, paper.sliceCount());
+        assertEquals("same stroke objects, same order", strokes, paper.strokes());
+        assertArrayEquals("same log bytes — nothing to flush", log, paper.bytes());
+        assertEquals(2, paper.lastInkedSlice());
+    }
+
+    @Test
+    public void aTearThatFailsMidwayLeavesThePaperUntouched() {
+        NotebookPaper paper = NotebookPaper.empty(1420);
+        TestInk.appendCovering(paper, line("above", 8f, 100f, 200f));
+        TestInk.appendCovering(paper, line("poison", 8f, 1500f, 1600f));
+        TestInk.appendCovering(paper, line("low", 8f, 3000f, 3100f));
+        // A null point throws inside cut(); stands in for an OOM on a dense log.
+        paper.stroke("poison").points.add(null);
+        byte[] log = paper.bytes();
+        List<InkRenderer.InkStroke> strokes = new ArrayList<>(paper.strokes());
+
+        try {
+            paper.tearDelete(1);
+            fail("poisoned stroke must fail the tear");
+        } catch (RuntimeException expected) {
+            // all or nothing
+        }
+        assertEquals(3, paper.sliceCount());
+        assertEquals(strokes, paper.strokes());
+        assertArrayEquals(log, paper.bytes());
+        assertEquals(3000f, paper.stroke("low").points.get(0).y, 0.01f);
+
+        NotebookPaper dest = NotebookPaper.empty(1420);
+        TestInk.appendCovering(dest, line("already", 1f, 10f, 20f));
+        byte[] destLog = dest.bytes();
+        try {
+            paper.tearMoveAfter(1, dest, 0);
+            fail("poisoned stroke must fail the move");
+        } catch (RuntimeException expected) {
+            // both papers intact
+        }
+        assertEquals(strokes, paper.strokes());
+        assertArrayEquals(log, paper.bytes());
+        assertArrayEquals(destLog, dest.bytes());
+        assertEquals(1, dest.sliceCount());
+    }
+
+    @Test
     public void moveCutsOnlyTheCrossingStrokeAndKeepsIdsOnTheRest() {
         NotebookPaper source = NotebookPaper.empty(1420);
         TestInk.appendCovering(source, line("cross", 4f, 1400f, 1500f));
