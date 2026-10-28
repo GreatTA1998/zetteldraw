@@ -520,7 +520,8 @@ public class CanvasActivitySmokeTest {
         idle();
         assertTrue(ink.hasSelection());
         assertTrue(ink.capturesTouches());
-        assertNotNull(find(root, "1 stroke selected. Drag, or use the menu above"));
+        assertNull("no lasso status text — the selection and its pill are the feedback",
+                find(root, "1 stroke selected. Drag, or use the menu above"));
         assertFloatingLassoPill(root, ink);
 
         touch(ink, MotionEvent.ACTION_DOWN, 210f, 205f);

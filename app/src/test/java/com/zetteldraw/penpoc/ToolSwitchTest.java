@@ -94,13 +94,48 @@ public class ToolSwitchTest {
                 pen.lastEnable < pen.lastOffSwitches);
 
         ink.setTool(PageInkView.Tool.PEN);
-        ShadowLooper.idleMainLooper();
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
         settle();
         assertTrue(ink.penOn());
         assertTrue(pen.raw);
         assertTrue(pen.brush);
         assertTrue(pen.render);
         assertTrue(pen.lastStyle > pen.lastEnable);
+    }
+
+    /**
+     * Regression (Elton, v186–v190): Pen → strokes → Lasso made every stroke vanish
+     * from the glass. The repaint must land before live ink paints again, and the
+     * stylus must still be read meanwhile.
+     */
+    @Test
+    public void penToLassoRepaintsThenWaitsBeforeLiveInkPaintsAgain() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        ink.rawInput().onBeginRawDrawing(false, points(100f, 100f).get(0));
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(points(100f, 100f)));
+        ink.rawInput().onPenUpRefresh(null);
+        settle();
+        assertEquals(1, paper.strokes().size());
+        int framesBefore = ink.fullFramesPainted();
+
+        ink.setTool(PageInkView.Tool.LASSO);
+        ShadowLooper.idleMainLooper();
+        settle();
+        assertTrue("frozen ink is repainted", ink.fullFramesPainted() > framesBefore);
+        assertTrue("the stylus is read right after the repaint", ink.penOn());
+        assertTrue(pen.raw);
+        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
+        assertFalse("live ink waits for the repaint to land", pen.render);
+        assertTrue(pen.lastStyle > pen.lastEnable);
+
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        settle();
+        assertTrue(pen.raw);
+        assertTrue("the lasso dash paints live once the panel has settled", pen.render);
+        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
+        assertTrue("render came back through a style write, not an enable", pen.lastStyle > pen.lastEnable);
     }
 
     @Test
@@ -707,10 +742,6 @@ public class ToolSwitchTest {
 
         @Override
         public void setLimit(Rect limit, List<Rect> excludes) {
-        }
-
-        @Override
-        public void setHandwritingPenState(int state) {
         }
 
         @Override

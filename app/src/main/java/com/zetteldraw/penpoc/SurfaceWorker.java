@@ -53,8 +53,6 @@ final class SurfaceWorker {
 
         void setLimit(Rect limit, List<Rect> excludes);
 
-        void setHandwritingPenState(int state);
-
         void setStyle(Style style);
 
         void setRawDrawingEnabled(boolean enabled);
@@ -152,7 +150,6 @@ final class SurfaceWorker {
     private Rect wantLimit = new Rect();
     private List<Rect> wantExcludes = new ArrayList<>();
     private Style wantStyle;
-    private int wantPenState = Integer.MIN_VALUE;
     private Frame pendingFrame;
     private final ArrayList<Runnable> whenOff = new ArrayList<>();
     private boolean scheduled;
@@ -166,7 +163,6 @@ final class SurfaceWorker {
     private Rect limit;
     private List<Rect> excludes;
     private Style style;
-    private int penState = Integer.MIN_VALUE;
 
     /** Tests: every new pen uses this instead of TouchHelper. */
     static volatile RawPen rawPenForTest;
@@ -196,14 +192,12 @@ final class SurfaceWorker {
     // ---- main thread ----
 
     /** The pen as the main thread wants it now; cheap, never blocks. */
-    synchronized void setPen(boolean open, boolean on, Rect limitRect, List<Rect> exclude, Style inkStyle,
-                             int handwritingPenState) {
+    synchronized void setPen(boolean open, boolean on, Rect limitRect, List<Rect> exclude, Style inkStyle) {
         wantOpen = open && !closed;
         wantEnabled = wantOpen && on;
         wantLimit = new Rect(limitRect);
         wantExcludes = new ArrayList<>(exclude);
         wantStyle = inkStyle;
-        wantPenState = handwritingPenState;
         kickLocked();
     }
 
@@ -262,7 +256,6 @@ final class SurfaceWorker {
             Rect lim;
             List<Rect> exc;
             Style st;
-            int pen;
             Frame frame;
             synchronized (this) {
                 if (!dirty) {
@@ -278,7 +271,6 @@ final class SurfaceWorker {
                 lim = wantLimit;
                 exc = wantExcludes;
                 st = wantStyle;
-                pen = wantPenState;
                 frame = pendingFrame;
                 pendingFrame = null;
                 if (frame != null && frame.full) {
@@ -294,7 +286,7 @@ final class SurfaceWorker {
                 frame = null;
             }
             try {
-                applyPen(open, on, lim, exc, st, pen);
+                applyPen(open, on, lim, exc, st);
                 retryDelay = RETRY_MIN_MS;
             } catch (Throwable e) {
                 // Isolate native / Onyx / LinkageError / Error: paint already
@@ -339,7 +331,7 @@ final class SurfaceWorker {
         }, delay);
     }
 
-    private void applyPen(boolean open, boolean on, Rect lim, List<Rect> exc, Style st, int pen) {
+    private void applyPen(boolean open, boolean on, Rect lim, List<Rect> exc, Style st) {
         if (!open) {
             if (device != null) {
                 RawPen closing = device;
@@ -362,10 +354,6 @@ final class SurfaceWorker {
             h.setLimit(lim, exc);
             limit = new Rect(lim);
             excludes = new ArrayList<>(exc);
-        }
-        if (pen != penState) {
-            h.setHandwritingPenState(pen);
-            penState = pen;
         }
         // setRawDrawingEnabled(true) restores the default pen: brush on, render on,
         // and the stroke style the firmware last had (the lasso dash survives a
@@ -462,11 +450,6 @@ final class SurfaceWorker {
         @Override
         public void setLimit(Rect limitRect, List<Rect> excludeRects) {
             call("setLimitRect", () -> helper.setLimitRect(limitRect, excludeRects));
-        }
-
-        @Override
-        public void setHandwritingPenState(int state) {
-            call("setScreenHandWritingPenState", () -> EpdController.setScreenHandWritingPenState(surfaceView, state));
         }
 
         @Override

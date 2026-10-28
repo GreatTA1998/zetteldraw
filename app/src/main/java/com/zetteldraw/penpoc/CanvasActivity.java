@@ -270,17 +270,14 @@ public final class CanvasActivity extends Activity {
             @Override
             public void onLassoSelected(int selected) {
                 if (selected == 0) {
-                    showHint(getString(R.string.lasso_nothing), true);
                     hideLassoMenu();
                 } else {
-                    showHint(getResources().getQuantityString(R.plurals.lasso_selected, selected, selected), false);
                     showLassoMenu();
                 }
             }
 
             @Override
             public void onLassoMoved(Lasso.Move move) {
-                showHint("", false);
                 // Selection stays active after a move (Notes): keep the floating
                 // menu and drag handles until tap-outside / dismiss / tool change.
                 // Stay on Lasso — do not force Pen (v59).
@@ -293,7 +290,6 @@ public final class CanvasActivity extends Activity {
 
             @Override
             public void onLassoCancelled() {
-                showHint("", false);
                 hideLassoMenu();
             }
 
@@ -516,8 +512,8 @@ public final class CanvasActivity extends Activity {
         onTap(settingsButton, v -> toggleSettings());
         bar.addView(undoButton, iconLp(0));
         bar.addView(redoButton, iconLp(4));
-        // No rule between history and tools — one continuous icon cluster.
-        bar.addView(penButton, iconLp(6));
+        bar.addView(rule(), barDividerLp());
+        bar.addView(penButton, iconLp(0));
         bar.addView(eraserButton, iconLp(6));
         bar.addView(lassoButton, iconLp(6));
         bar.addView(rule(), barDividerLp());
@@ -1332,25 +1328,15 @@ public final class CanvasActivity extends Activity {
         lassoCopyButton = menuChip(getString(R.string.copy));
         lassoDeleteButton = menuChip(getString(R.string.delete));
         lassoPasteButton = menuChip(getString(R.string.paste));
-        onTap(lassoCutButton, v -> {
-            if (inkView.cutSelection()) {
-                showHint(getString(R.string.lasso_cut), true);
-            }
-        });
+        onTap(lassoCutButton, v -> inkView.cutSelection());
         onTap(lassoCopyButton, v -> {
             if (inkView.copySelection()) {
-                showHint(getString(R.string.lasso_copied), true);
                 syncLassoMenuActions();
             }
         });
-        onTap(lassoDeleteButton, v -> {
-            if (inkView.deleteSelection()) {
-                showHint(getString(R.string.lasso_deleted), true);
-            }
-        });
+        onTap(lassoDeleteButton, v -> inkView.deleteSelection());
         onTap(lassoPasteButton, v -> {
             if (inkView.pasteClipboard()) {
-                showHint(getString(R.string.lasso_pasted), true);
                 hideLassoMenu();
                 syncLassoMenuActions();
             }
@@ -1412,13 +1398,11 @@ public final class CanvasActivity extends Activity {
         menu.setMinimumWidth(dp(180));
         addPanelButton(menu, getString(R.string.paste), () -> {
             if (inkView.pasteClipboardAt(surfaceX, surfaceY)) {
-                showHint(getString(R.string.lasso_pasted), true);
                 syncLassoMenuActions();
             }
         });
         addPanelButton(menu, getString(R.string.clear_clipboard), () -> {
             inkView.clearClipboard();
-            showHint("", false);
             syncLassoMenuActions();
         });
         showOverlay(menu, pasteMenuLp(surfaceX, surfaceY, menu), drawingArea);
@@ -2801,15 +2785,13 @@ public final class CanvasActivity extends Activity {
         }
     }
 
-    /** Side effects after {@link ToolController} has synced chrome + ink tool. */
+    /** Side effects after {@link ToolController} has synced chrome + ink tool. The lasso has no status text. */
     private void afterToolChanged(PageInkView.Tool tool) {
         if (tool == PageInkView.Tool.LASSO) {
-            // No instructional hint — just select the tool.
             if (inkView.hasSelection()) {
                 showLassoMenu();
             }
         } else if (!inkView.hasSelection()) {
-            showHint("", false);
             hideLassoMenu();
         }
     }

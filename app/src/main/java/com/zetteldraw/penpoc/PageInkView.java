@@ -20,7 +20,6 @@ import android.widget.FrameLayout;
 
 import com.onyx.android.sdk.api.device.epd.UpdateMode;
 import com.onyx.android.sdk.data.note.TouchPoint;
-import com.onyx.android.sdk.pen.EpdPenManager;
 import com.onyx.android.sdk.pen.RawInputCallback;
 import com.onyx.android.sdk.pen.TouchHelper;
 import com.onyx.android.sdk.pen.data.TouchPointList;
@@ -80,8 +79,12 @@ final class PageInkView extends FrameLayout {
     enum Hold { SCROLL, OVERLAY, LOADING }
 
     private static final int BITMAP_CACHE_SIZE = 3;
-    /** Stock-app resume delay after a lasso on colour devices; shorter ones drop the first stroke. */
-    private static final long LASSO_RESUME_MS = 500;
+    /**
+     * How long a repaint gets to land on glass before live ink paints over it
+     * again (stock-app resume delay on colour devices; shorter ones drop the
+     * first stroke). Only render waits: strokes drawn meanwhile are still read.
+     */
+    private static final long RENDER_RESUME_MS = 500;
     private static final long DRAG_FRAME_MS = 40;
 
     private final SurfaceView surfaceView;
@@ -102,7 +105,6 @@ final class PageInkView extends FrameLayout {
     /** Id of the full repaint not yet on screen, or 0; the pen stays off until it is. */
     private long fullFrameId;
     private int fullFramesPainted;
-    private int handwritingPenState = Integer.MIN_VALUE;
     /** Eraser pass in progress: the SDK must not draw ink for it. */
     private boolean eraseRenderOff;
     private static final long PEN_OFF_DEADLINE_MS = 1_000;
@@ -144,9 +146,10 @@ final class PageInkView extends FrameLayout {
 
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Selection selection;
+    /** A repaint is settling on glass; live ink stays off (see {@link #RENDER_RESUME_MS}). */
     private boolean resumePending;
     private long lastFrameAt;
-    private final Runnable resumeAfterLasso = this::onResumeAfterLasso;
+    private final Runnable resumeRender = this::onResumeRender;
     private final Runnable dragFrame = this::drawDragFrame;
     /** Deep copies of strokes in paper coordinates for paste. */
     private ArrayList<InkRenderer.InkStroke> clipboard = new ArrayList<>();
@@ -480,28 +483,29 @@ final class PageInkView extends FrameLayout {
     }
 
     /**
-     * The firmware follows the button. Leaving live ink for another tool goes
-     * through a full frame, for every tool the same way: on Boox a stroke leaves
-     * the panel ignoring the toolbar until raw drawing goes off, and
-     * {@code setRawDrawingRenderEnabled(false)} drops the live overlay — without a
-     * full bitmap frame in the same breath, every stroke vanishes from the glass
-     * while still sitting in memory.
+     * The firmware follows the button. Leaving live ink for another tool is the
+     * same move as leaving a lasso selection: on Boox a stroke leaves the panel
+     * ignoring the toolbar until raw drawing goes off, going off shows the
+     * pre-stroke glass, so the frozen ink is repainted in the same breath — and
+     * live ink waits {@link #RENDER_RESUME_MS} for that repaint to land. Turning
+     * render on while the panel is still flushing makes the next stroke paint
+     * over the old glass: every stroke vanishes while still sitting in memory
+     * (v186–v190 Pen → Lasso). The eraser keeps render off anyway.
      */
     private void pushToolStyle() {
-        boolean droppingScribble = scribbleRenderOn() && tool != firmwareTool;
+        boolean droppingScribble = rawOn && renderOn() && tool != firmwareTool;
         firmwareTool = tool;
-        if (droppingScribble && surfaceVisible() && surfaceView.getWidth() > 0) {
-            // Full frame holds raw drawing off until the bitmaps are painted,
-            // then onFramePainted syncs the new style with drawing back on.
+        if (droppingScribble && surfaceView.getWidth() > 0) {
+            scheduleResume();
             requestFrame(true, null, null);
         } else {
             syncRaw();
         }
     }
 
-    /** Whether the current firmware snapshot would leave the scribble overlay painting. */
-    private boolean scribbleRenderOn() {
-        return firmwareTool != Tool.ERASER && !eraseRenderOff;
+    /** Whether live ink paints: not for the eraser, a side-button erase, or while a repaint settles. */
+    private boolean renderOn() {
+        return firmwareTool != Tool.ERASER && !eraseRenderOff && !resumePending;
     }
 
     Tool tool() {
@@ -603,7 +607,7 @@ final class PageInkView extends FrameLayout {
 
     void release(Hold reason) {
         holds.remove(reason);
-        resumeScribble();
+        syncRaw();
     }
 
     /** The callbacks TouchHelper is given; tests drive them like the SDK does. */
@@ -632,11 +636,11 @@ final class PageInkView extends FrameLayout {
 
     void resumeLive() {
         paused = false;
-        resumeScribble();
+        syncRaw();
     }
 
     void close() {
-        main.removeCallbacks(resumeAfterLasso);
+        main.removeCallbacks(resumeRender);
         removeCallbacks(dragFrame);
         main.removeCallbacks(applyViewport);
         main.removeCallbacks(applyDespiteStuckPen);
@@ -786,8 +790,7 @@ final class PageInkView extends FrameLayout {
 
     /** The single gate for raw drawing: every resume path asks this. */
     private boolean canInk() {
-        return live && holds.isEmpty() && !paused && !resumePending && selection == null && !geometryPending()
-                && !shown.isEmpty();
+        return live && holds.isEmpty() && !paused && selection == null && !geometryPending() && !shown.isEmpty();
     }
 
     /** Hands the pen state the main thread wants to the worker; the worker skips calls that change nothing. */
@@ -804,8 +807,8 @@ final class PageInkView extends FrameLayout {
                 lasso ? TouchHelper.STROKE_STYLE_DASH : TouchHelper.STROKE_STYLE_FOUNTAIN,
                 lasso ? Math.max(2f, InkRenderer.BASE_WIDTH_PX * 0.5f) : InkRenderer.BASE_WIDTH_PX,
                 Color.BLACK,
-                !eraser, !eraser && !eraseRenderOff);
-        worker.setPen(live && surfaceReady, on, canvasLimit(), excludeRects, style, handwritingPenState);
+                !eraser, renderOn());
+        worker.setPen(live && surfaceReady, on, canvasLimit(), excludeRects, style);
     }
 
     /**
@@ -1046,7 +1049,6 @@ final class PageInkView extends FrameLayout {
         // full-notebook rebuild was the dense-page freeze; edge scroll fills in
         // newly revealed pages via ensureSliceBases.
         ensureSliceBases(selection);
-        setPenState(EpdPenManager.PEN_PAUSE);
         requestFrame(true, null, UpdateMode.GC);
         return true;
     }
@@ -1258,11 +1260,12 @@ final class PageInkView extends FrameLayout {
         clearSelectionGc(needFull, touchedArea(s));
     }
 
-    /** Resume pen, drop selection, GC-repaint (leave-lasso spine). */
+    /** Drop the selection, GC-repaint, pen back on with live ink waiting for that repaint (leave-lasso spine). */
     private void clearSelectionGc(boolean needFull, RectF dirty) {
         scheduleResume();
         endSelection();
         requestGc(needFull, dirty);
+        syncRaw();
     }
 
     private void requestGc(boolean needFull, RectF dirty) {
@@ -1273,13 +1276,9 @@ final class PageInkView extends FrameLayout {
         }
     }
 
+    /** Sprite and bases are not recycled: a queued frame may still draw them. The caller syncs the pen. */
     private void endSelection() {
-        if (selection == null) {
-            return;
-        }
-        // Not recycled: a queued frame may still draw them.
         selection = null;
-        syncRaw();
     }
 
     boolean hasClipboard() {
@@ -1415,28 +1414,20 @@ final class PageInkView extends FrameLayout {
         return picked;
     }
 
+    /** Live ink paints again {@link #RENDER_RESUME_MS} after the repaint queued next. */
     private void scheduleResume() {
-        main.removeCallbacks(resumeAfterLasso);
+        main.removeCallbacks(resumeRender);
         resumePending = true;
-        main.postDelayed(resumeAfterLasso, LASSO_RESUME_MS);
+        main.postDelayed(resumeRender, RENDER_RESUME_MS);
     }
 
     private void cancelResume() {
-        main.removeCallbacks(resumeAfterLasso);
+        main.removeCallbacks(resumeRender);
         resumePending = false;
     }
 
-    private void onResumeAfterLasso() {
+    private void onResumeRender() {
         resumePending = false;
-        if (selection != null) {
-            return;
-        }
-        setPenState(EpdPenManager.PEN_DRAWING);
-        resumeScribble();
-    }
-
-    private void setPenState(int state) {
-        handwritingPenState = state;
         syncRaw();
     }
 
@@ -1741,10 +1732,6 @@ final class PageInkView extends FrameLayout {
             this.bounds = bounds;
             this.sprite = sprite;
         }
-    }
-
-    private void resumeScribble() {
-        syncRaw();
     }
 
     private void updateExcludeRects() {
