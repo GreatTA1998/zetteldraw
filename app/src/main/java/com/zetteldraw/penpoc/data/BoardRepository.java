@@ -165,11 +165,15 @@ public interface BoardRepository {
     /**
      * The one tree/order write. Files the notebook under {@code parentId}
      * (null = top-level) immediately before {@code beforeSiblingId}, or last
-     * among those siblings when that is null. One row (parent + fractional
-     * position) in one transaction, so a refused or failed call leaves the
-     * tree exactly as it was. False when the notebook is gone, the parent is
-     * missing or would close a cycle (self / descendant), or the sibling is
-     * not live under that parent. Already in that slot changes nothing.
+     * among those siblings when that is null. Parent and sibling are read in
+     * the tree {@link #notebooks()} shows, so a slot the menu lists is a slot
+     * this accepts, and afterwards the notebook is shown in it. One transaction
+     * writes the notebook's row (parent + fractional position) and, when a
+     * stored loop runs through the new parent, the one pointer on it the tree
+     * rule already ignores, so a refused or failed call leaves the tree exactly
+     * as it was. False when the notebook or the parent is gone, the parent is
+     * shown at or below the notebook, or the sibling is not shown under that
+     * parent. Already shown in that slot changes nothing.
      */
     boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId);
 
@@ -182,7 +186,12 @@ public interface BoardRepository {
 
     void removeRemoteChangeListener(Runnable listener);
 
-    /** Null {@code parentId} when this notebook is top-level. */
+    /**
+     * {@code parentId} is the parent this notebook is shown under; null at top
+     * level. A stored parent that is missing, deleted or below this notebook
+     * reads as null, so the list is always a forest in which every live
+     * notebook has exactly one place.
+     */
     record NotebookInfo(String id, String title, String parentId) {
     }
 

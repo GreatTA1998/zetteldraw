@@ -209,27 +209,44 @@ public class NotebookDragReorderTest {
         controller.pause().stop().destroy();
     }
 
+    /** Pointers sync can leave behind: a parent that never arrived, and two notebooks nested under each other. */
     @Test
-    public void notebookWithUnknownParentIsListedAtTopLevel() throws Exception {
-        NotebookEntity remote = new NotebookEntity();
-        remote.id = "lost-id";
-        remote.title = "lost";
-        remote.parentId = "ghost-parent";
-        remote.position = "zz";
-        remote.createdAt = 1;
-        remote.updatedAt = 1;
-        remote.rev = 9;
+    public void notebooksWithDanglingOrLoopingParentsAreListedAtTopLevelAndAreValidTargets() throws Exception {
         SyncStore.PullPage page = new SyncStore.PullPage();
-        page.notebooks.add(remote);
+        page.notebooks.add(pulled("lost-id", "lost", "ghost-parent", "zx"));
+        page.notebooks.add(pulled("ring-a", "ringA", "ring-b", "zy"));
+        page.notebooks.add(pulled("ring-b", "ringB", "ring-a", "zz"));
         page.cursor = 9;
         ((RoomBoardRepository) repo).applyPull(page);
 
         openSwitcherMenu();
         assertNotNull("a dangling parent pointer never hides a notebook", last(root, "lost"));
-        drag("lost", "notes", 0.25f);
+        assertNotNull("nor does a loop", last(root, "ringA"));
+        drag("notes", "lost", 0.25f);
         List<String> top = childIds(null);
-        assertEquals("lost-id", top.get(top.indexOf(notes.id()) - 1));
+        assertEquals("before the dangling notebook, as shown", notes.id(), top.get(top.indexOf("lost-id") - 1));
+        drag("shelf", "ringA", 0.75f);
+        assertEquals("into a looping notebook, as shown", List.of(shelf.id()), childIds("ring-a"));
+        drag("ringB", "ringA", 0.75f);
+        assertEquals("a loop member into its loop-mate, as shown", List.of(shelf.id(), "ring-b"), childIds("ring-a"));
+        assertTrue("and the mate stays at the top level it showed at", childIds(null).contains("ring-a"));
+        assertNull(find(root, "Couldn’t move that notebook. It is still where it was."));
+        drag("lost", "notes", 0.25f);
+        top = childIds(null);
+        assertEquals("and it is draggable itself", "lost-id", top.get(top.indexOf(notes.id()) - 1));
         controller.pause().stop().destroy();
+    }
+
+    private static NotebookEntity pulled(String id, String title, String parentId, String position) {
+        NotebookEntity remote = new NotebookEntity();
+        remote.id = id;
+        remote.title = title;
+        remote.parentId = parentId;
+        remote.position = position;
+        remote.createdAt = 1;
+        remote.updatedAt = 1;
+        remote.rev = 9;
+        return remote;
     }
 
     // region helpers

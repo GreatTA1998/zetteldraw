@@ -111,18 +111,21 @@ WorkManager → push (disk), then pull (skips `holdFlush` sheets).
 
 ### Notebook tree (a notebook that cannot be reached looks lost)
 
-The tree has one source of truth — each live `notebooks` row's `parent_id` + fractional `position` — and one write, `placeNotebook(id, parent, before)`: a single row upsert in one transaction. Make top-level, Place under… and the menu drag all call it. There is no multi-row rewrite, so there is no partial state to be interrupted: a crash before the release writes nothing, a crash after it finds the complete row. A refused call (parent missing or a cycle through self/descendant, sibling not under that parent, no key between equal positions) is a pure read. Ink is keyed by notebook id, so no tree write can touch a page.
+Stored truth is each live `notebooks` row's `parent_id` + fractional `position`. Everything else is derived by three small pieces, each with a one-line argument:
 
-The menu lists every live row exactly once: a notebook whose parent pointer is missing, or that sits on a parent cycle, is shown at top level rather than hidden.
+- **One tree rule** — `RoomBoardRepository.shownParent`: a notebook is shown under its stored parent when that parent is live and the notebook is not above it; otherwise at top level. Shown parents cannot loop (a member of a loop is above its own parent, so it reads as top level), so they form a forest with exactly one place per live notebook, whatever sync left in the pointers. `notebooks()` reports these parents; the menu is a plain group-by on them.
+- **One write** — `placeNotebook(id, parent, before)`, called by Make top-level, Place under… and the menu drag. It refuses exactly the slots the menu never offers (`parent` gone, or shown at/below `id`, or `before` not shown under `parent`) and reads the slot from the shown siblings, so a slot the menu lists is a slot the write accepts. Then it writes `id`'s row (parent + fractional position) and, only when stored pointers still lead from `parent` up to `id` — which, since the shown chain does not, means a loop whose one ignored pointer sits on that chain — sets that pointer to the top level it already shows at. After that the stored chain from `parent` ends where the shown chain does, so `id` shows in the requested slot: the result is where the mark was. All rows go in one transaction; refusals are pure reads; a slot the notebook already shows in writes nothing (so a pointer to a parent that has not arrived yet still counts when it does). Ink is keyed by notebook id, so no tree write can touch a page.
+- **One gesture state** — `NotebookDrag.slot`: where a release now would file the held notebook, or null for nowhere (outside the panel, own subtree). The mark on screen and the release's `placeNotebook` call are both read from it, so what is marked is what is written. The hold is ended before the menu is rebuilt, so the framework's follow-up CANCEL meets nothing held and every end of a hold rebuilds the menu exactly once.
 
 | Test | Claim |
 | --- | --- |
+| `NotebookManagementTest.danglingAndLoopingParentsShowAtTopLevelAndAnyDropRepairsThem` | Dangling and looping pointers read as top level; a drop before/into such a notebook works as shown, including a loop member into its mate (the mate's ignored pointer is cut); a same-slot drop keeps a dangling pointer; nothing is ever listed twice or hidden |
 | `NotebookManagementTest.refusedPlacesLeaveEveryRowUntouched` | Every refusal leaves parent / position / updatedAt of every row byte-identical |
 | `NotebookManagementTest.placeReordersAmongSiblingsWithOneFractionalWrite` | One row write; siblings untouched |
-| `NotebookDragReorderTest.dropOnSelfOrOwnDescendantWritesNothing` / `releaseOutsideThePanelOrACancelWritesNothing` | Invalid drop is not a drop |
+| `NotebookDragReorderTest.dropOnSelfOrOwnDescendantWritesNothing` / `releaseOutsideThePanelOrACancelWritesNothing` | A null slot is not a drop |
 | `NotebookDragReorderTest.draggingTheOpenNotebookKeepsItOpenWithItsPages` | Tree write never touches ink |
-| `NotebookDragReorderTest.notebookWithUnknownParentIsListedAtTopLevel` | Dangling parent never hides a notebook |
-| `NotebookDragReorderTest.oneTapDismissesTheMenuAfterADrop` (+ every release in that suite) | The hold ends with the finger: after a drop there is exactly one menu, and the outside tap or chip closes it (v192 stacked a second, unclosable copy) |
+| `NotebookDragReorderTest.notebooksWithDanglingOrLoopingParentsAreListedAtTopLevelAndAreValidTargets` | The menu shows the repository's forest and every listed slot takes a drop |
+| `NotebookDragReorderTest.oneTapDismissesTheMenuAfterADrop` (+ every release in that suite) | After any end of a hold there is exactly one menu, and the outside tap or chip closes it (v192 stacked a second, unclosable copy) |
 
 ---
 

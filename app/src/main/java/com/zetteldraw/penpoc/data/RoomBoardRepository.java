@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.io.File;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -172,9 +173,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public List<NotebookInfo> notebooks() {
         synchronized (lock) {
+            LinkedHashMap<String, NotebookEntity> live = liveById();
             ArrayList<NotebookInfo> result = new ArrayList<>();
-            for (NotebookEntity row : dao.liveNotebooks()) {
-                result.add(new NotebookInfo(row.id, row.title, row.parentId));
+            for (NotebookEntity row : live.values()) {
+                result.add(new NotebookInfo(row.id, row.title, shownParent(live, row)));
             }
             return result;
         }
@@ -1259,35 +1261,60 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** False when {@code parentId} is this notebook or a descendant, or the chain is broken. */
-    private boolean wouldCycle(String notebookId, String parentId) {
+    /** Live rows by id in list order (position, id): the one read the tree rules below walk. */
+    private LinkedHashMap<String, NotebookEntity> liveById() {
+        LinkedHashMap<String, NotebookEntity> live = new LinkedHashMap<>();
+        for (NotebookEntity row : dao.liveNotebooks()) {
+            live.put(row.id, row);
+        }
+        return live;
+    }
+
+    /**
+     * True when {@code id} is {@code from} or above it along stored parents.
+     * Only live rows are followed and a repeat ends the walk, so a dangling or
+     * looping chain is just a chain that ends.
+     */
+    private static boolean isAbove(Map<String, NotebookEntity> live, String id, String from) {
         HashSet<String> seen = new HashSet<>();
-        String cursor = parentId;
-        while (cursor != null) {
-            if (!seen.add(cursor) || cursor.equals(notebookId)) {
+        for (NotebookEntity up = live.get(from); up != null && seen.add(up.id); up = live.get(up.parentId)) {
+            if (up.id.equals(id)) {
                 return true;
             }
-            NotebookEntity row = dao.notebook(cursor);
-            if (row == null || row.deletedAt != null) {
-                return true;
-            }
-            cursor = row.parentId;
         }
         return false;
+    }
+
+    /**
+     * The one tree rule. A notebook is shown under its stored parent when that
+     * parent is live and the notebook is not above it; otherwise at top level.
+     * Shown parents can hold no loop (a member of one is above its own parent),
+     * so they form a forest with one place per live notebook, however the
+     * stored pointers were left by sync.
+     */
+    private static String shownParent(Map<String, NotebookEntity> live, NotebookEntity row) {
+        return live.containsKey(row.parentId) && !isAbove(live, row.id, row.parentId) ? row.parentId : null;
     }
 
     @Override
     public boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId) {
         synchronized (lock) {
-            NotebookEntity row = dao.notebook(notebookId);
-            if (row == null || row.deletedAt != null || wouldCycle(notebookId, parentId)) {
+            LinkedHashMap<String, NotebookEntity> live = liveById();
+            NotebookEntity row = live.get(notebookId);
+            if (row == null || (parentId != null && !live.containsKey(parentId))) {
                 return false;
             }
-            // The slot is read from the live siblings without this notebook, so
-            // the same call works for a reorder, a nest, and an un-nest.
+            // The one slot the menu never offers: parentId shown below this notebook.
+            for (NotebookEntity up = live.get(parentId); up != null; up = live.get(shownParent(live, up))) {
+                if (up.id.equals(notebookId)) {
+                    return false;
+                }
+            }
+            // The slot is read from the shown siblings without this notebook,
+            // so one call does a reorder, a nest and an un-nest.
             ArrayList<NotebookEntity> siblings = new ArrayList<>();
-            for (NotebookEntity each : dao.liveNotebooks()) {
-                if (Objects.equals(each.parentId, parentId) && !each.id.equals(notebookId)) {
+            for (NotebookEntity each : live.values()) {
+                if (Objects.equals(shownParent(live, each), parentId) && !each.id.equals(notebookId)) {
                     siblings.add(each);
                 }
             }
@@ -1300,15 +1327,32 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             if (left != null && right != null && left.compareTo(right) >= 0) {
                 return false;
             }
-            if (Objects.equals(row.parentId, parentId)
+            // Already shown there: nothing to write. A dangling pointer is kept,
+            // so the parent it names still counts when it arrives.
+            if (Objects.equals(shownParent(live, row), parentId)
                     && (left == null || left.compareTo(row.position) < 0)
                     && (right == null || row.position.compareTo(right) < 0)) {
                 return true;
             }
+            // Stored pointers may still lead from parentId up to this notebook.
+            // The shown walk above did not, so that chain passes a pointer the
+            // tree rule ignores (a loop). Set it to the top level it shows at,
+            // and the written row shows under parentId.
+            ArrayList<NotebookEntity> writes = new ArrayList<>();
+            if (isAbove(live, notebookId, parentId)) {
+                NotebookEntity loop = live.get(parentId);
+                while (shownParent(live, loop) != null) {
+                    loop = live.get(loop.parentId);
+                }
+                loop.parentId = null;
+                loop.updatedAt = clock.getAsLong();
+                writes.add(loop);
+            }
             row.parentId = parentId;
             row.position = Positions.between(left, right);
             row.updatedAt = clock.getAsLong();
-            saveNotebookQueued(row);
+            writes.add(row);
+            saveNotebooksQueued(writes);
             return true;
         }
     }
@@ -1384,9 +1428,16 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /** Upsert notebook row + outbox UPSERT + Documents index. Caller set fields. */
     private void saveNotebookQueued(NotebookEntity row) {
+        saveNotebooksQueued(List.of(row));
+    }
+
+    /** One transaction for all of them: a crash finds every row written or none. */
+    private void saveNotebooksQueued(List<NotebookEntity> rows) {
         db.runInTransaction(() -> {
-            dao.upsertNotebook(row);
-            queueLocked(OutboxEntry.NOTEBOOK, row.id, OutboxEntry.UPSERT);
+            for (NotebookEntity row : rows) {
+                dao.upsertNotebook(row);
+                queueLocked(OutboxEntry.NOTEBOOK, row.id, OutboxEntry.UPSERT);
+            }
         });
         scheduleIndex();
     }

@@ -631,29 +631,14 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Children by parent, read once from the flat list — the one tree view.
-     * A notebook whose stored parent is not in the list, or that sits on a
-     * parent cycle, is listed at top level, so every live notebook appears in
-     * the menu exactly once no matter what a pointer says.
+     * Children by shown parent, read once from the flat list. The repository
+     * already resolved every parent to a live one or to top level, so this is
+     * a forest holding each live notebook exactly once.
      */
     private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> notebookTree() {
-        List<BoardRepository.NotebookInfo> all = shownNotebooks == null ? List.of() : shownNotebooks;
-        HashMap<String, BoardRepository.NotebookInfo> byId = new HashMap<>();
-        for (BoardRepository.NotebookInfo each : all) {
-            byId.put(each.id(), each);
-        }
         HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
-        for (BoardRepository.NotebookInfo each : all) {
-            String parent = byId.containsKey(each.parentId()) ? each.parentId() : null;
-            HashSet<String> seen = new HashSet<>();
-            for (BoardRepository.NotebookInfo up = byId.get(parent);
-                    up != null && seen.add(up.id()); up = byId.get(up.parentId())) {
-                if (up.id().equals(each.id())) {
-                    parent = null;
-                    break;
-                }
-            }
-            kids.computeIfAbsent(parent, k -> new ArrayList<>()).add(each);
+        for (BoardRepository.NotebookInfo each : shownNotebooks == null ? List.<BoardRepository.NotebookInfo>of() : shownNotebooks) {
+            kids.computeIfAbsent(each.parentId(), k -> new ArrayList<>()).add(each);
         }
         return kids;
     }
@@ -2015,9 +2000,8 @@ public final class CanvasActivity extends Activity {
         if (notebookId == null || notebookById(notebookId) == null) {
             return;
         }
-        HashSet<String> skip = descendantIds(notebookId);
-        skip.add(notebookId);
-        showNotebookHierarchyMenu(skip, false, null, parentId -> placeNotebook(notebookId, parentId, null));
+        showNotebookHierarchyMenu(subtreeIds(notebookId), false, null,
+                parentId -> placeNotebook(notebookId, parentId, null));
     }
 
     /**
@@ -2154,20 +2138,33 @@ public final class CanvasActivity extends Activity {
     /**
      * Hold a notebook row, drag, release. Upper half of a row = before it as a
      * sibling; lower half = into it as its last child; empty panel space =
-     * top-level, last. The pointer only paints a mark — nothing is written until
-     * the release, and the release is one {@link #placeNotebook} call. A cancel,
-     * or a release outside the panel or over the dragged subtree, writes nothing.
+     * top-level, last. While a row is held the pointer only moves {@link #slot},
+     * and both the mark on screen and the one {@link #placeNotebook} call on
+     * release are read from that slot alone. Every end of a hold — drop, drop
+     * nowhere, cancel — ends the hold first and then rebuilds the menu once.
      */
     private final class NotebookDrag implements View.OnTouchListener {
         private final ArrayList<Button> items = new ArrayList<>();
         private final View panel;
         private final Runnable reshow;
         private final int[] at = new int[2];
-        private Button source;
+        /** The held row; null when nothing is held. */
+        private Button held;
+        /** The held notebook and everything under it: never a target. */
         private HashSet<String> subtree;
-        private Button over;
-        private boolean into;
-        private boolean inPanel;
+        /** Where a release now would file the held notebook; null = nowhere. */
+        private Slot slot;
+
+        /** Into {@code row} as its last child, or before it; {@code row} null is the root (top-level, last). */
+        private record Slot(Button row, boolean into) {
+            String parentId() {
+                return row == null ? null : into ? rowOf(row).id() : rowOf(row).parentId();
+            }
+
+            String beforeId() {
+                return into ? null : rowOf(row).id();
+            }
+        }
 
         NotebookDrag(View panel, Runnable reshow) {
             this.panel = panel;
@@ -2177,15 +2174,16 @@ public final class CanvasActivity extends Activity {
         /** A notebook row: holdable, and a drop target. */
         void add(Button item, HierarchyRow row) {
             item.setTag(row);
-            item.setOnLongClickListener(v -> start(item));
+            item.setOnLongClickListener(v -> hold(item));
             item.setOnTouchListener(this);
             items.add(item);
         }
 
-        private boolean start(Button item) {
-            source = item;
-            subtree = descendantIds(rowOf(item).id());
-            subtree.add(rowOf(item).id());
+        private boolean hold(Button item) {
+            held = item;
+            subtree = subtreeIds(rowOf(item).id());
+            // The finger's events belong to this listener from here on; neither
+            // the button's pressed look nor the ScrollView may act on them.
             item.setPressed(false);
             item.getParent().requestDisallowInterceptTouchEvent(true);
             item.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -2203,71 +2201,61 @@ public final class CanvasActivity extends Activity {
             if (action == MotionEvent.ACTION_DOWN) {
                 UiClick.play(v.getContext());
             }
-            if (source == null) {
+            if (held == null) {
                 return false;
             }
             if (action == MotionEvent.ACTION_MOVE) {
-                hover(event.getRawX(), event.getRawY());
+                moveTo(slotAt(event.getRawX(), event.getRawY()));
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                drop(action == MotionEvent.ACTION_UP);
+                release(action == MotionEvent.ACTION_UP);
             }
             return true;
         }
 
-        private void hover(float x, float y) {
-            Button hit = null;
-            boolean lower = false;
+        /** The slot under a screen point: half a row, the panel's empty space, or nowhere. */
+        private Slot slotAt(float x, float y) {
+            if (!contains(panel, x, y)) {
+                return null;
+            }
             for (Button each : items) {
                 if (contains(each, x, y)) {
-                    hit = each;
-                    lower = y >= at[1] + each.getHeight() / 2f;
-                    break;
+                    return subtree.contains(rowOf(each).id()) ? null : new Slot(each, y >= at[1] + each.getHeight() / 2f);
                 }
             }
-            boolean onPanel = contains(panel, x, y);
-            if (hit == over && lower == into && onPanel == inPanel) {
+            return new Slot(null, true);
+        }
+
+        private void moveTo(Slot next) {
+            if (Objects.equals(next, slot)) {
                 return;
             }
-            Button was = marked();
-            over = hit;
-            into = lower;
-            inPanel = onPanel;
-            if (was != null) {
-                was.setBackground(null);
+            if (slot != null) {
+                markedRow(slot).setBackground(null);
             }
-            Button now = marked();
-            if (now != null) {
-                now.setBackground(over == null ? new Underline(dp(2), dp(8))
-                        : into ? outline()
-                        : new InsetDrawable(new ColorDrawable(Color.BLACK), dp(8), 0, dp(8), now.getHeight() - dp(2)));
+            slot = next;
+            if (slot != null) {
+                Button row = markedRow(slot);
+                row.setBackground(slot.row() == null ? new Underline(dp(2), dp(8))
+                        : slot.into() ? outline()
+                        : new InsetDrawable(new ColorDrawable(Color.BLACK), dp(8), 0, dp(8), row.getHeight() - dp(2)));
             }
         }
 
-        /** Over the panel, and not over the dragged notebook or anything under it. */
-        private boolean valid() {
-            return inPanel && (over == null || !subtree.contains(rowOf(over).id()));
-        }
-
-        /** Row carrying the drop mark: the hovered row, or the last row for "top-level, last". */
-        private Button marked() {
-            return !valid() || items.isEmpty() ? null : over != null ? over : items.get(items.size() - 1);
+        /** The row that carries the slot's mark: its own, or the last row for the root. */
+        private Button markedRow(Slot slot) {
+            return slot.row() != null ? slot.row() : items.get(items.size() - 1);
         }
 
         /**
-         * The hold ends here, before the menu is rebuilt: rebuilding removes
-         * this panel in the middle of the touch dispatch, and the framework
-         * answers that with one more CANCEL to this row. With the hold already
-         * over, that CANCEL is a plain button event (v192 kept the hold, so it
-         * rebuilt the menu a second time under the first — one nobody could close).
+         * Ends the hold before anything else: the rebuild removes this panel in
+         * the middle of the touch dispatch, and the framework answers that with
+         * one more CANCEL to this row, which must find nothing held.
          */
-        private void drop(boolean place) {
-            Button from = source;
-            source = null;
-            if (place && valid()) {
-                HierarchyRow row = over == null ? null : rowOf(over);
-                placeNotebook(rowOf(from).id(),
-                        row == null ? null : into ? row.id() : row.parentId(),
-                        row == null || into ? null : row.id());
+        private void release(boolean place) {
+            Button row = held;
+            held = null;
+            if (place && slot != null) {
+                placeNotebook(rowOf(row).id(), slot.parentId(), slot.beforeId());
             }
             reshow.run();
         }
@@ -2338,19 +2326,17 @@ public final class CanvasActivity extends Activity {
         return list;
     }
 
-    private HashSet<String> descendantIds(String id) {
+    /** {@code id} and everything shown under it. */
+    private HashSet<String> subtreeIds(String id) {
         HashMap<String, ArrayList<BoardRepository.NotebookInfo>> tree = notebookTree();
-        HashSet<String> out = new HashSet<>();
         ArrayList<String> queue = new ArrayList<>();
         queue.add(id);
         for (int i = 0; i < queue.size(); i++) {
             for (BoardRepository.NotebookInfo each : tree.getOrDefault(queue.get(i), new ArrayList<>())) {
-                if (out.add(each.id())) {
-                    queue.add(each.id());
-                }
+                queue.add(each.id());
             }
         }
-        return out;
+        return new HashSet<>(queue);
     }
 
     /**
@@ -2434,7 +2420,7 @@ public final class CanvasActivity extends Activity {
         box.addView(panelText(pages == 0
                 ? getString(R.string.delete_notebook_empty)
                 : getResources().getQuantityString(R.plurals.delete_notebook_pages, pages, pages), 13));
-        if (!descendantIds(id).isEmpty()) {
+        if (subtreeIds(id).size() > 1) {
             box.addView(panelText(getString(R.string.delete_notebook_children), 13));
         }
         addCancelConfirmRow(box, getString(R.string.delete), () -> {

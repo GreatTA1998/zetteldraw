@@ -308,6 +308,59 @@ public class NotebookManagementTest {
         assertEquals(10, repo.notebooks().size());
     }
 
+    /**
+     * Sync can leave a parent pointer dangling (parent never arrived, or
+     * tombstoned elsewhere) or looping (two devices nested A under B and B
+     * under A). The one tree rule shows such notebooks at top level, the menu
+     * and placeNotebook agree on that tree, and any drop repairs the pointer.
+     */
+    @Test
+    public void danglingAndLoopingParentsShowAtTopLevelAndAnyDropRepairsThem() {
+        BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
+        BoardRepository.NotebookInfo ringA = repo.createNotebook("ringA");
+        BoardRepository.NotebookInfo ringB = repo.createNotebook("ringB", ringA.id());
+        BoardRepository.NotebookInfo under = repo.createNotebook("under", ringB.id());
+        NotebookEntity orphan = device.db.dao().notebook(shelf.id()).copy();
+        orphan.id = "orphan";
+        orphan.parentId = "never-arrived";
+        orphan.position = Positions.after(device.db.dao().lastNotebookPosition());
+        device.db.dao().upsertNotebook(orphan);
+        NotebookEntity a = device.db.dao().notebook(ringA.id());
+        a.parentId = ringB.id();
+        device.db.dao().upsertNotebook(a);
+
+        assertNull("dangling pointer reads as top level", parentOf("orphan"));
+        assertNull("each member of the loop reads as top level", parentOf(ringA.id()));
+        assertNull(parentOf(ringB.id()));
+        assertEquals("a notebook below the loop stays where its pointer says", ringB.id(), parentOf(under.id()));
+        assertEquals("every live notebook listed once", 9, repo.notebooks().size());
+
+        assertTrue("before a dangling notebook, as shown", repo.placeNotebook(shelf.id(), null, "orphan"));
+        List<String> top = childIds(null);
+        assertEquals(shelf.id(), top.get(top.indexOf("orphan") - 1));
+        assertTrue("into a looping notebook, as shown", repo.placeNotebook(shelf.id(), ringA.id(), null));
+        assertEquals(List.of(shelf.id()), childIds(ringA.id()));
+        assertFalse("but never under its own subtree", repo.placeNotebook(ringB.id(), under.id(), null));
+
+        assertTrue("the slot already shown writes nothing", repo.placeNotebook("orphan", null, null));
+        assertEquals("so a parent that arrives later still counts", "never-arrived", device.db.dao().notebook("orphan").parentId);
+        assertTrue("a loop member into its loop-mate, as shown", repo.placeNotebook(ringB.id(), ringA.id(), null));
+        assertEquals("the mate's ignored pointer is cut", null, device.db.dao().notebook(ringA.id()).parentId);
+        assertEquals(List.of(shelf.id(), ringB.id()), childIds(ringA.id()));
+        assertNull(parentOf(ringA.id()));
+        assertEquals(ringB.id(), parentOf(under.id()));
+        assertEquals(9, repo.notebooks().size());
+    }
+
+    private String parentOf(String id) {
+        for (BoardRepository.NotebookInfo each : repo.notebooks()) {
+            if (each.id().equals(id)) {
+                return each.parentId();
+            }
+        }
+        throw new AssertionError("not listed: " + id);
+    }
+
     private List<String> childIds(String parentId) {
         ArrayList<String> ids = new ArrayList<>();
         for (BoardRepository.NotebookInfo each : repo.notebooks()) {
