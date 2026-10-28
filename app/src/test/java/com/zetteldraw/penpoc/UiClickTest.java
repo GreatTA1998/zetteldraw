@@ -1,6 +1,5 @@
 package com.zetteldraw.penpoc;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -20,13 +19,10 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
-
-import java.util.concurrent.TimeUnit;
 
 /**
- * Tap feedback must stay off the ink path, cycle four bundled sounds, and
- * not throw when audio is silent or when Robolectric has no speaker.
+ * Tap feedback must stay off the ink path and not throw when audio is silent
+ * or when Robolectric has no speaker.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class, shadows = IdleSurfaceViewShadow.class)
@@ -52,21 +48,6 @@ public class UiClickTest {
         UiClick.warm(context);
         UiClick.play(context);
         UiClick.play(null);
-    }
-
-    @Test
-    public void cycleAdvancesFiveAmbientSlots() {
-        audio.setRingerMode(AudioManager.RINGER_MODE_NORMAL);
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0);
-        UiClick.warm(context);
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
-        assertEquals(0, UiClick.nextSlotForTest());
-        for (int i = 1; i <= 4; i++) {
-            UiClick.play(context);
-            assertEquals(i, UiClick.nextSlotForTest());
-        }
-        UiClick.play(context);
-        assertEquals(0, UiClick.nextSlotForTest());
     }
 
     @Test

@@ -85,11 +85,6 @@ public final class UiClick {
         }
     }
 
-    /** Visible for tests: which slot plays next (0..4). */
-    static int nextSlotForTest() {
-        return nextIndex % RAW_IDS.length;
-    }
-
     private static synchronized void ensurePool(Context app) {
         if (loadedCount == RAW_IDS.length || loading) {
             return;

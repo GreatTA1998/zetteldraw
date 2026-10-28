@@ -10,7 +10,6 @@ import static org.junit.Assert.assertTrue;
 import android.app.Application;
 
 import com.zetteldraw.penpoc.Board;
-import com.zetteldraw.penpoc.data.db.BoardEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 import com.zetteldraw.penpoc.data.db.OutboxEntry;
 
@@ -62,14 +61,11 @@ public class ConflictTest {
         assertTrue("server wins a tie", Lww.remoteWins(100, 100));
         assertTrue(Lww.remoteWins(100, 101));
         assertFalse(Lww.remoteWins(101, 100));
-        BoardEntity a = row("a", 1);
-        BoardEntity b = row("b", 2);
-        assertTrue(Lww.needsConflictCopy(a, b));
-        assertFalse(Lww.needsConflictCopy(a, row("a", 3)));
-        assertFalse(Lww.needsConflictCopy(row(null, 1), b));
-        BoardEntity deleted = row(null, 5);
-        deleted.deletedAt = 5L;
-        assertTrue("an edit losing to a delete is kept", Lww.needsConflictCopy(a, deleted));
+        assertTrue(Lww.needsConflictCopy("a", null, "b", null));
+        assertFalse("same ink needs no copy", Lww.needsConflictCopy("a", null, "a", null));
+        assertFalse("blank loser needs no copy", Lww.needsConflictCopy(null, null, "b", null));
+        assertFalse("deleted loser needs no copy", Lww.needsConflictCopy("a", 5L, "b", null));
+        assertTrue("an edit losing to a delete is kept", Lww.needsConflictCopy("a", null, null, 5L));
     }
 
     @Test
@@ -220,14 +216,5 @@ public class ConflictTest {
             Thread.sleep(20);
         }
         assertEquals(0, target.pendingWrites());
-    }
-
-    private static BoardEntity row(String hash, long updatedAt) {
-        BoardEntity b = new BoardEntity();
-        b.id = "x";
-        b.position = "a0";
-        b.inkHash = hash;
-        b.updatedAt = updatedAt;
-        return b;
     }
 }

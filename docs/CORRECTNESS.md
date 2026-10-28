@@ -64,9 +64,9 @@ Not in that list → not claimed. See [Non-guarantees](#non-guarantees).
 | `WriteBehindTest.saveReturnsAndTheUiKeepsWorkingWhileTheDiskIsStuck` | UI never waits on encode/fsync |
 | `WriteBehindTest.undoToBlankWhileTheWriteIsStuckLeavesNoInkBehind` | Stuck write ≠ resurrection |
 | `WriteBehindTest.deletingAPageWhileItsWriteIsStuckKeepsItDeleted` | Same for delete |
-| `WriteBehindTest.pushOnlySendsInkThatIsOnDisk` | Push ⊆ disk |
-| `WriteBehindTest.aPullNeverOverwritesAnEditStillBeingWritten` | Pull skips dirty |
-| `ConflictTest.newerRemoteEditWinsAndLocalInkBecomesHiddenCopy` | LWW keeps loser ink |
+| `WriteBehindTest.pushOnlySendsLogThatIsOnDisk` | Push ⊆ disk |
+| `InkLogApplyTest.holdFlushBlocksEqualLengthReplaceOnly` / `LiveWriterInkPolicyTest.*` | Pull skips held / live sheets |
+| `ConflictTest.newerRemoteLogWinsAndLocalLogBecomesHiddenCopy` | LWW keeps loser ink |
 | `server/test/unit/lww.test.ts` — `shelves the other log whole and does not split it` | Log atomicity |
 
 ### Kill / crash windows (honest)
@@ -106,8 +106,8 @@ WorkManager → push (disk), then pull (skips `holdFlush` sheets).
 | `PageMoveScratchpadToSubNotebookTest.saveInkFlushBeforeDestPersistCannotDropLastScratchpadPage` | holdFlush vs saveInk |
 | `PageMoveScratchpadToSubNotebookTest.syncPullDuringHeldCrossNotebookMoveCannotDropPage` | holdFlush vs pull |
 | `PageMoveScratchpadToSubNotebookTest.placeIntoHomePageChildIgnoresStaleParentMidlineTarget` | Explicit dest notebook |
-| `MovePageTearTest.densePageMovesAtomicallyOntoDoodles` | Dense atomicity |
-| `MovePageTearTest.appendMovedFailureRollsBackDestinationAndTearMoveRestoresSource` | Failure → restore source |
+| `MovePageTearTest.densePageMovesAtomicallyOntoDoodles` / `PageReorderTest.densePlacePageBeforeKeepsEveryStroke` | Dense atomicity |
+| `PageDeleteTest.*` / `WriteBehindTest.deletingAPageWhileItsWriteIsStuckKeepsItDeleted` | Delete tears one slice; Undo restores; sync waits for commit |
 
 ---
 
@@ -144,7 +144,7 @@ Safe Play cutover requires **all of**: Boox **Prepare transfer** under Google G,
 | `server/test/unit/lww.test.ts` — `rejects untouched seed placeholders that would clobber a server notebook` | No seed clobber |
 | `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty` | Caught-up honesty |
 | `NotebookManagementTest.seedsLoseToAnyRealEditFromAnotherDevice` | Seeds lose to real data |
-| `ConflictTest.missingBlobStaysQueued` | Missing ink ≠ silent drop |
+| `ConflictTest.missingLogBlobStaysQueued` | Missing ink ≠ silent drop |
 | Integration roundtrip — loser ink kept as hidden copy | LWW safety net |
 
 ---

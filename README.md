@@ -4,8 +4,6 @@ Handwriting-first notes on Boox. Proven on a **Go 7 Color II**: a third-party ap
 
 Tip APK: [https://zetteldraw.com/apk](https://zetteldraw.com/apk). **Product behavior (UI + sync, regression checklist):** [docs/product-behavior.md](docs/product-behavior.md). Full correctness argument: [docs/CORRECTNESS.md](docs/CORRECTNESS.md).
 
-**Greenfield rewrite pack** → [docs/greenfield/](docs/greenfield/) — condensed product/architecture/sync **specs + screenshots** only. Implementation lives in the separate **zetteldraw rewritten** Project/repo — not in this tree. Tip v86 is reference behavior only; prefer greenfield over continued in-place refactor of the legacy tree.
-
 ---
 
 ## The only three irreversible bugs
@@ -43,7 +41,7 @@ UI bugs are recoverable. These three are not — they permanently lose or corrup
 - Intentional Wipe / Delete / Lasso Cut (by design). Pre-v63 wrong-dest Moves already synced.
 
 Tests that lock the guarantees (names encode the claim):  
-`InkNavigationTest.*`, `WriteBehindTest.aPullNeverOverwritesAnEditStillBeingWritten`, `PageMoveSafetyTest.staleSliceIndexStillMovesTheRequestedPageNotItsNeighbor`, `PageMoveScratchpadToSubNotebookTest.syncPullDuringHeldCrossNotebookMoveCannotDropPage`, `…placeIntoHomePageChildIgnoresStaleParentMidlineTarget`, `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty`, server `writer.test.ts` / `backup-status.test.ts` / `lww.test.ts` (`rejects untouched seed placeholders…`). Details and concurrency model: [docs/CORRECTNESS.md](docs/CORRECTNESS.md).
+`InkNavigationTest.*`, `WriteBehindTest.*`, `LiveWriterInkPolicyTest.*`, `PageMoveSafetyTest.staleSliceIndexStillMovesTheRequestedPageNotItsNeighbor`, `PageMoveScratchpadToSubNotebookTest.syncPullDuringHeldCrossNotebookMoveCannotDropPage`, `…placeIntoHomePageChildIgnoresStaleParentMidlineTarget`, `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty`, server `writer.test.ts` / `backup-status.test.ts` / `lww.test.ts` (`rejects untouched seed placeholders…`). Details and concurrency model: [docs/CORRECTNESS.md](docs/CORRECTNESS.md).
 
 ### Scale (honest limits — not race proofs)
 
@@ -65,7 +63,7 @@ Remaining gap: streaming **decode/open/pull-apply**, not the Prepare Base64 path
 
 Top to bottom:
 
-1. **Compact top bar** (one chrome strip): `[Scratchpad sheet icon] | active notebook | + | hint | Undo · Redo | Pen · Eraser · Lasso | Settings`. No persistent list of top-level notebooks and no child-notebook bars — more room for the page. Scratchpad stays pinned left. The active chip shows the open notebook title (or **Notebooks** on Scratchpad); tap it to open the **same wide multi-column hierarchy menu** used by Move / Place under, then pick any notebook (two taps to switch). **+** creates under the open notebook (top-level on Scratchpad). Hold the active chip to rename, place under, make top-level, or delete that notebook. The Scratchpad icon has no hold menu. Read the launch timeline from **Settings → Launch log** (same text as `files/launch-log.txt`).
+1. **Compact top bar** (one chrome strip): `[Scratchpad sheet icon] | active notebook | + | hint | Undo · Redo | Pen · Eraser · Lasso | Settings`. No persistent list of top-level notebooks and no child-notebook bars — more room for the page. Scratchpad stays pinned left. The active chip shows the open notebook title (on Scratchpad, the most recent notebook, not underlined); on Scratchpad one tap selects it, otherwise a tap opens the **same wide multi-column hierarchy menu** used by Move / Place under, then pick any notebook. **+** creates under the open notebook (top-level on Scratchpad). Hold the active chip to rename, place under, make top-level, or delete that notebook. The Scratchpad icon has no hold menu. Read the launch timeline from **Settings → Launch log** (same text as `files/launch-log.txt`).
    - Undo / Redo / tools / Settings share this same bar (Lucide icons, black on white). The active tool has a 2 dp black underline; Undo / Redo fade when empty. Tool chrome, `PageInkView` tool enum, and the TouchHelper brush share one `ToolController.setTool` path so the underline cannot stick on Pen while the stylus draws a lasso dash. After a lasso move the tool stays **Lasso** (Notes). Link / Reorder keep the bottom Confirm/Cancel snackbar — not folded into the top bar.
    - Style: controls are borderless (icons, +, Move, the page ⋯, menu rows), with tap targets of at least 48 dp. A menu or form is one thin frame with plain rows inside, never a box inside a box.
    - A stroke is points on the notebook's paper. It has an id and no page. Pages are slices of that paper. The dashed line is a mark at a slice edge, not a gap, and it does not cut a stroke. Pen-up appends one stroke however many slices it crosses. The lasso hit-tests in paper coordinates, including across the mark, and a drag adds one (dx, dy). Undo subtracts it. The eraser deletes whole strokes by id. The only cut is tear: Delete, Wipe, and Move.
@@ -94,13 +92,12 @@ Local-first. Day to day the live Boox is the source of truth; cloud is backup + 
 
 - **SQLite (Room)** holds the library on device. A pen-up appends one stroke to the notebook's in-memory log and returns. One writer thread appends only that tail to `files/ink/<notebook-id>.zdl` and then updates the log row. It does not rewrite the notebook on every pen-up. The UI thread never waits on ink writes, sync or the network.
 - **Strokes and navigation**: the Onyx SDK posts pen callbacks to the main thread, so each stroke is converted with the page layout and scroll that were on screen when it was drawn (`InkViewport`), and scrolls or page-list changes apply only after strokes already queued. Debug builds log main-thread I/O (StrictMode) and stalls (`adb logcat -s zd-stall zd-repo`).
-- **Ink files**: the notebook log is `files/ink/<notebook-id>.zdl` (magic `ZDL`). The pre-migration page files `files/ink/<board-id>.zdi` are left in place so installing v19 over v20 still opens the ink that existed before the switch. v19 does not read `.zdl`, so strokes created after migration are visible only to v20. Format version 2 `.zdi` stores a stable id per stroke (layout in `data/InkCodec`). The log's layout is `data/NotebookPaper`.
-- Tables `notebooks`, `boards`, `notebook_logs`, and `page_links` match Postgres column for column (`server/migrations/`). A page link is the two page ids. It syncs as its own row and copies no ink. **Delete page** tear-deletes the page (links tombstone when the undo window commits). A unit test fails if columns drift. `notebook_logs` is one append-only ink log per notebook. Two devices editing one notebook without Hand off are editing that one object under whole-log LWW: the loser is shelved as a hidden conflict copy (ink not silently deleted; not a merged CRDT). A pull replaces the log and cannot leave half a stroke. The old per-page blobs stay. Device-only tables: `outbox` (rows still to push) and `sync_state` (the pull cursor).
+- **Ink files**: the notebook log is `files/ink/<notebook-id>.zdl` (magic `ZDL`); its layout is `data/NotebookPaper`. The only ink SoT is this Ready log — there are no per-page `.zdi` files and no BoardStore JSON.
+- Tables `notebooks`, `boards`, `notebook_logs`, and `page_links` match Postgres column for column (`server/migrations/`). A page link is the two page ids. It syncs as its own row and copies no ink. **Delete page** tear-deletes the page (links tombstone when the undo window commits). A unit test fails if columns drift. `notebook_logs` is one append-only ink log per notebook. Two devices editing one notebook without Hand off are editing that one object under whole-log LWW: the loser is shelved as a hidden conflict copy (ink not silently deleted; not a merged CRDT). A pull replaces the log and cannot leave half a stroke. `boards` rows are identity only (no ink). Device-only tables: `outbox` (rows still to push) and `sync_state` (the pull cursor).
 - **Google accounts (v64):** one **live writer** per account. `POST /sync/push` is gated by `assertCanPush`; cutover uses web Settings → **Hand off** → new device `POST /sync/claim-writer`. Never-synced devices **pull before push**; untouched seeds are not uploaded until after restore.
 - Ids are client UUIDs. Order uses fractional `position` keys (`a0`, `a0V`, …), so appending as newest or moving a page touches one row.
-- Deletes are tombstones (`deleted_at`). Conflicts are last-write-wins per row. A losing board with different ink is kept as a hidden conflict copy (`conflict_of`), so ink is never dropped.
+- Deletes are tombstones (`deleted_at`). Conflicts are last-write-wins per row. A losing log with different ink is kept as a hidden conflict copy (`conflict_of`), so ink is never dropped.
 - **Backup without a server**: ink files plus `index.json` are mirrored to `Documents/zetteldraw/`, which survives an uninstall (not auto-imported after reinstall).
-- **First launch migration**: an existing `files/zetteldraw-boards.json` (v4/v5) is imported with the same board ids and order. It is then renamed to `zetteldraw-boards.json.migrated` and kept as a fallback.
 
 **Sync is off until a server URL is set.** Build with one:
 
@@ -125,7 +122,7 @@ Tests:
 ```bash
 cd server && npm ci && npm test                   # unit: LWW, validation, migrations
 WITH_ANDROID=1 npm run test:integration           # compose up, push/pull round trip, Android client end-to-end, compose down
-cd .. && ./gradlew :app:testDebugUnitTest         # Android: repository, migration, positions, conflicts, schema contract
+cd .. && ./gradlew :app:testDebugUnitTest         # Android: Ready log, Move/delete safety, sync policy, UI flows, schema contract
 ```
 
 Tested target: Boox Go 7 Color II (Android 13, Kaleido 3, optional InkSense stylus).
@@ -218,7 +215,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Sideload without adb: copy the APK to internal storage and open it in **Storage**. Allow install from that source if prompted.
 
-4. Open **Zetteldraw**. You land on the last blank Scratchpad page. Draw with the stylus; finger-scroll through pages. **Move** opens a bottom snackbar; navigate with the notebook bars and scroll, then Confirm places the page before the midline target (or appends on a trailing blank) in the **open** collection. A dense page Moves in one step: either both notebooks update, or neither does — ink is not dropped mid-move. **Eraser** deletes strokes; a page's **⋯** wipes or deletes it.
+4. Open **Zetteldraw**. You land on the last Scratchpad page (or an empty sheet with **Create new page**). Draw with the stylus; finger-scroll through pages. **Move** opens the notebook hierarchy menu and appends the page there; **Reorder** opens a bottom snackbar and Confirm places the page before the midline target in the **open** collection. A dense page Moves in one step: either both notebooks update, or neither does — ink is not dropped mid-move. **Eraser** deletes strokes; a page's **⋮** wipes or deletes it.
 
 If the screen stays white and nothing appears under the pen:
 
@@ -245,10 +242,8 @@ Then point `implementation` at `files("libs/onyxsdk-pen-1.5.5.aar")` plus the tr
 - `Lasso` — lasso hit-test, offset clamping, move (rewrites points, keeps ids).
 - `InkHistory` — undo / redo stack of stroke edits by id (add, remove, move), capped at 50.
 - `InkRenderer` — pressure + end-taper freeze strokes and eraser hit-tests.
-- `data/BoardRepository` — what the UI calls: one `pages(notebookId)` list for the Scratchpad (`null`) and each notebook, always ending with a blank page; save ink, move, wipe, delete pages, and create / rename / delete notebooks. `RoomBoardRepository` implements it with Room, ink files and the Documents mirror.
-- `data/LegacyBoardImporter` — one-time import of the old `zetteldraw-boards.json`.
+- `data/BoardRepository` — what the UI calls: one `pages(notebookId)` list for the Scratchpad (`null`) and each notebook (Ready slices only); save ink, move, wipe, delete pages, and create / rename / delete notebooks. `RoomBoardRepository` implements it with Room, the `.zdl` ink log (`InkSheetStore` / `NotebookPaper`) and the Documents mirror.
 - `sync/` — `SyncEngine` (on a never-synced device: pull, claim live writer, then push; otherwise claim → push → pull), `SyncClient` (HTTP, including `/sync/claim-writer`), `SyncWorker` / `SyncScheduler` (WorkManager), `SyncConfig`.
 - `server/` — sync service, shared SQL migrations, live-writer lease, web endpoints (Ready ink bytes), docker-compose.
 - `web/` — Next.js read-only overview + Hand off Settings ceremony.
 - `docs/CORRECTNESS.md` — invariants, concurrency model, tests, non-guarantees, and **Scale** (heap / sync payload / OOM envelope) for the three irreversible bugs.
-- `docs/greenfield/` — **Greenfield rewrite pack** (specs + screenshots only; implementation is in the separate **zetteldraw rewritten** Project).

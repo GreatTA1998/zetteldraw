@@ -172,8 +172,6 @@ public final class CanvasActivity extends Activity {
     /** Not-Ready / empty / failed open retries on this interval until shown or superseded. */
     private static final long LOAD_RETRY_MS = 1_000;
     private static final String TAG = "zd-canvas";
-    /** Times a drawing-area resize threw the page list away. Link must not move this. */
-    static final java.util.concurrent.atomic.AtomicInteger pageReflows = new java.util.concurrent.atomic.AtomicInteger();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable remoteChanged = this::onRemoteChange;
     /** The page list on screen, for re-laying it out when the page height changes. */
@@ -408,7 +406,6 @@ public final class CanvasActivity extends Activity {
                     openScratchpad(null);
                 }
             } else if (currentPages != null && !loading()) {
-                pageReflows.incrementAndGet();
                 // Hold place across a size change; pending target wins over ScrollView lag.
                 startLoad(collectionId, effectiveScrollY(), false);
             }

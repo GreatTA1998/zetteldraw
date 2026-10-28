@@ -1,27 +1,21 @@
 package com.zetteldraw.penpoc;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
 import android.view.View;
-import android.view.ViewGroup;
 
 import androidx.test.core.app.ApplicationProvider;
 
-import com.onyx.android.sdk.data.note.TouchPoint;
-import com.zetteldraw.penpoc.data.BoardRepository;
 import com.zetteldraw.penpoc.data.ZettelData;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
-import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
@@ -109,46 +103,6 @@ public class CreatePageAppendTest {
                 r.run();
             }
             ShadowLooper.idleMainLooper();
-        }
-    }
-
-    private static void idle() {
-        ShadowLooper.idleMainLooper();
-    }
-
-    private static PageInkView findInk(View view) {
-        if (view instanceof PageInkView) {
-            return (PageInkView) view;
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                PageInkView found = findInk(group.getChildAt(i));
-                if (found != null) {
-                    return found;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static List<String> pageLabels(View root) {
-        ArrayList<String> labels = new ArrayList<>();
-        collectPageLabels(root, labels);
-        return labels;
-    }
-
-    private static void collectPageLabels(View view, List<String> out) {
-        CharSequence desc = view.getContentDescription();
-        if (desc != null && desc.toString().startsWith("Page ") && desc.toString().contains(" of ")) {
-            String text = desc.toString().replace("Page ", "").replace(" of ", "/");
-            out.add(text);
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                collectPageLabels(group.getChildAt(i), out);
-            }
         }
     }
 }

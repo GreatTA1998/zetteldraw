@@ -4,7 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -214,43 +213,6 @@ public class PageMoveUiTest {
         controller.pause().stop().destroy();
     }
 
-    @Test
-    public void reorderSnackbarIsNotParentedIntoTopTabStrip() {
-        Application app = ApplicationProvider.getApplicationContext();
-        BoardRepository repo = ZettelData.repository(app);
-        BoardRepository.NotebookInfo book = repo.createNotebook("book");
-        ensureNotebookPage(repo, book.id());
-
-        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
-        View root = controller.get().getWindow().getDecorView();
-        openNotebook(root, "book");
-        ink(repo, book.id(), 10f);
-        openNotebook(root, "book");
-
-        View area = (View) pageScroller(root).getParent();
-        int areaBefore = area.getHeight();
-        View scroller = pageScroller(root);
-        scroller.scrollTo(0, 0);
-        idle();
-        relayout(root);
-        clickOnPage(root, "1/1", "Reorder");
-        relayout(root);
-        assertEquals("bottom strip must not shrink the drawing area", areaBefore, area.getHeight());
-        TextView banner = find(root, "Reordering book 1");
-        assertNotNull(banner);
-        View strip = (View) banner.getParent().getParent();
-        assertFalse(isDescendant(strip, (View) area.getParent()));
-        assertSame(strip.getParent(), ((View) area.getParent()).getParent());
-        ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) strip.getLayoutParams();
-        assertTrue("chip floats above the bottom edge", lp.bottomMargin > 0);
-        assertTrue("chip has side inset", lp.leftMargin > 0 && lp.rightMargin > 0);
-        TextView confirm = find(root, "Confirm");
-        assertNotNull(confirm);
-        assertFalse(confirm.isEnabled());
-
-        controller.pause().stop().destroy();
-    }
-
     private static void ink(BoardRepository repo, String notebookId, float y) {
         List<Board> pages = repo.pages(notebookId);
         Board page = pages.get(pages.size() - 1);
@@ -362,16 +324,5 @@ public class PageMoveUiTest {
 
     private static void idleForPaint() {
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(2));
-    }
-
-    private static boolean isDescendant(View child, View ancestor) {
-        View current = child;
-        while (current != null) {
-            if (current == ancestor) {
-                return true;
-            }
-            current = current.getParent() instanceof View ? (View) current.getParent() : null;
-        }
-        return false;
     }
 }

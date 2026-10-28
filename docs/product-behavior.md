@@ -5,8 +5,8 @@ Short description of **what Zetteldraw does** and **how the Boox UI works**. Use
 | Deeper topic | Spec |
 | --- | --- |
 | Irreversible bugs + enforced guarantees | [CORRECTNESS.md](./CORRECTNESS.md) |
-| Live writer, Prepare transfer, Hand off | Prefer [CORRECTNESS.md](./CORRECTNESS.md) + README sync sections; store design notes if present |
-| Ink / sync architecture (locked) | [ink-sot-rewrite.md](./ink-sot-rewrite.md), [server-slim-plan.md](./server-slim-plan.md) |
+| Live writer, Prepare transfer, Hand off | [CORRECTNESS.md](./CORRECTNESS.md) + README sync sections |
+| Web ink preview | [web-ready-stroke-preview.md](./web-ready-stroke-preview.md) |
 
 Tip APK: [https://zetteldraw.com/apk](https://zetteldraw.com/apk). Target device: **Boox Go 7 Color II**.
 
@@ -24,13 +24,13 @@ Seed top-level notebooks: comedy, journal, actions.life, miscellaneous. Scratchp
 
 ## Main UI chrome
 
-**Top bars.** Scratchpad (sheet icon) | top-level notebooks | **+**. Selecting a notebook with children opens another bar of **only those children**; deeper selection adds more bars. **Underline is leaf-only** (the open notebook, not ancestors). Long-press a tab: rename, **Place under…**, make top-level, or delete. Delete promotes children to the deleted notebook’s parent (or top-level) and sends that notebook’s own pages to Scratchpad.
+**Compact top bar** (one strip). Scratchpad (sheet icon) | active-notebook chip | **+** | Undo · Redo | Pen · Eraser · Lasso | Settings. No persistent list of top-level notebooks and no child bars. On Scratchpad the chip shows the most recent notebook; one tap selects it, a second tap opens the **shared hierarchy menu** (same one Move / Place under use) to pick any notebook or **+ New notebook**. Long-press the chip: rename, **Place under…**, make top-level, or delete. Delete promotes children to the deleted notebook’s parent (or top-level) and sends that notebook’s own pages to Scratchpad.
 
-**Tool row.** Undo · Redo | Pen · Eraser · Lasso. Active tool gets the same 2 dp underline. Pen is **black only** (fountain ~4.75 px). Eraser deletes whole strokes; Wipe clears a page (via **⋮**). One `ToolController.setTool` path keeps chrome, `PageInkView`, and the raw brush aligned. Root overlays must not cover the tool row.
+**Tools.** Active tool gets a 2 dp underline; Undo / Redo fade when empty. Pen is **black only** (fountain, 0.50 mm). Eraser deletes whole strokes; Wipe clears a page (via **⋮**). One `ToolController.setTool` path keeps chrome, `PageInkView`, and the raw brush aligned (no pen-draws-dash). Root overlays must not cover the top bar.
 
 **Drawing area.** Continuous vertical scroll of pages split by a dashed line. Finger scrolls; stylus draws. Ready slices only; append via **Create new page** (not a soft trailing blank). Page chrome: top-left **k/n**; bottom-left link refs then **Link · Reorder**; bottom-right **Move · ⋮**.
 
-**Mode UIs.** Link and Reorder use a **bottom snackbar** with Confirm/Cancel and normal nav (bars + scroll). Do **not** fold temporary mode chrome into the top bars or rename the standing Link / Move / Reorder labels. Move and Place under use the **shared hierarchy notebook menu** (wide multi-column packed tree over the drawing area), not snackbar+nav.
+**Mode UIs.** Link and Reorder use a **bottom snackbar** with Confirm/Cancel and normal nav (chip menu + scroll). Do **not** fold temporary mode chrome into the top bar or rename the standing Link / Move / Reorder labels. Move and Place under use the **shared hierarchy notebook menu** (wide multi-column packed tree over the drawing area), not snackbar+nav.
 
 **Pages.** Every Ready slice is a real page — blank or inked — with the same Link / Reorder / Move / ⋮ actions. Create-new-page is a control, not a page.
 
@@ -88,7 +88,7 @@ Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit
 
 ## Web companion (read-only)
 
-https://zetteldraw.com — notebook bars (nested children), dense thumbnail grid, full-page viewer with neighbor peeks and tappable page links. No drawing; no rename/move/reorder from the browser. Intentional web writes: Hand off / Cancel / lost-device only.
+https://zetteldraw.com — notebook sidebar (nested children), text-only page list, full-page viewer that replays Ready `.zdl` strokes on a canvas (neighbor peeks, tappable page links). No thumbnails pipeline, no drawing, no rename/move/reorder from the browser. Intentional web writes: Hand off / Cancel / lost-device only.
 
 ---
 
@@ -103,9 +103,9 @@ Use this as a smoke list against tip/Play builds. Prefer failing closed over shi
 
 **Chrome / tools**
 
-- [ ] Leaf-only underline on nested notebooks; child bar lists only children.
+- [ ] Chip shows the open notebook (underlined) or the MRU notebook on Scratchpad (not underlined); no child bars, no stray tabs.
 - [ ] Parent ↔ child switch does not leave the other sheet’s ink painted while not Ready.
-- [ ] Pen / Eraser / Lasso underline matches what the stylus does (single tool path).
+- [ ] Pen / Eraser / Lasso underline matches what the stylus does (single tool path); pen never draws a lasso dash; no added pen lag.
 - [ ] After lasso drag, tool stays **Lasso**; selection remains until tap-outside.
 - [ ] Link · Reorder stay bottom-left snackbar flows; Move · Place under stay hierarchy menu; labels unchanged.
 - [ ] Blank Ready slices: Link / Reorder / Move / ⋮ enabled (same as inked).
@@ -136,5 +136,5 @@ Use this as a smoke list against tip/Play builds. Prefer failing closed over shi
 - Web library editing or drawing.
 - Pen color menu / multi-color live ink (removed; black only).
 - Edge-scroll while dragging a lasso selection; top tap-anywhere paste bar.
-- Folding Link/Reorder/Move mode chrome into the top notebook bars.
+- Folding Link/Reorder/Move mode chrome into the top bar.
 - Silent cloud “heal” that shortens or overwrites the live writer’s local ink.

@@ -55,16 +55,7 @@ import java.util.function.LongSupplier;
  * {@code notebook_logs} only. Documents index catalogs Ready {@code .zdl} only.
  */
 public final class RoomBoardRepository implements BoardRepository, SyncStore {
-    /**
-     * Calls that read a notebook's pages or open its ink log.
-     * Pressing Link must not move this: that work is what froze the screen.
-     */
-    public static final AtomicInteger notebookReads = new AtomicInteger();
-
-    /**
-     * Ink logs actually replayed. A cache hit does not count: the first Link
-     * press used to pay this, and every press after it was cheap.
-     */
+    /** Ink logs actually replayed (a cache hit does not count). Concurrent ensures must share one. */
     public static final AtomicInteger logReplays = new AtomicInteger();
     private static final String TAG = "zd-repo";
 
@@ -196,7 +187,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      */
     @Override
     public List<Board> pages(String notebookId) {
-        notebookReads.incrementAndGet();
         synchronized (lock) {
             if (notebookId != null) {
                 NotebookEntity notebook = dao.notebook(notebookId);
@@ -629,7 +619,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     @Override
     public PagePlace placeOf(String pageId) {
-        notebookReads.incrementAndGet();
         if (pageId == null) {
             return null;
         }
@@ -1579,7 +1568,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     @Override
     public boolean ensureSheet(String notebookId, int pageHeight) {
-        notebookReads.incrementAndGet();
         if (pageHeight <= 0) {
             return false;
         }
