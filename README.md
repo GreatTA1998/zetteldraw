@@ -152,7 +152,7 @@ ZD_SERVER_URL=http://127.0.0.1:8787 npm run dev            # http://localhost:43
 npm test && npm run lint && npm run typecheck
 ```
 
-**Ink preview.** There is no separate thumbnail / ZDI picture pipeline. The companion fetches the Ready notebook log (`GET /web/notebooks/:id/ink`) and the browser replays strokes onto a canvas (same APPEND/DELETE/TRANSLATE/TEAR/EXTEND rules as `NotebookPaper`). Lists are text-only; opening a page shows real Ready ink, not a blank placeholder or a parallel `.zdi` PNG SoT. See [docs/web-ready-stroke-preview.md](docs/web-ready-stroke-preview.md).
+**Ink preview.** There is no separate thumbnail / ZDI picture pipeline. The companion fetches the Ready notebook log (`GET /web/notebooks/:id/ink`) and the browser replays strokes onto a canvas (same APPEND/DELETE/TRANSLATE/TEAR/EXTEND rules as `NotebookPaper`). Lists are text-only; opening a page shows real Ready ink, not a blank placeholder or a parallel `.zdi` PNG SoT. Do not resurrect `.zdi` thumbnails as a second picture SoT.
 
 Web endpoints (bearer device token, no schema header):
 
@@ -184,7 +184,7 @@ Play App Bundle (unsigned unless `keystore.properties` or `ZETTELDRAW_STORE_*` i
   -Pzetteldraw.googleWebClientId=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com
 ```
 
-The hosted sync URL is the one in `render.yaml`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
+The hosted sync URL is the one in `render.yaml`. Upload signing reads `-P` properties, then a gitignored repo-root `keystore.properties` (template: `keystore.properties.example`), then `ZETTELDRAW_STORE_*` env vars; with none set the release bundle is unsigned.
 
 APK:
 
