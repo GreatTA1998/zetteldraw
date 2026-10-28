@@ -133,27 +133,6 @@ public class ToolSwitchTest {
         assertTrue(pen.lastStyle > pen.lastEnable);
     }
 
-    /** Pen→lasso after ink must take the same full-frame path as eraser (underline refresh). */
-    @Test
-    public void afterPenStrokeLassoFullFramesLikeEraser() {
-        PageInkView ink = show(laidOut(paperPage()));
-        settle();
-        ArrayList<TouchPoint> path = points(120f, 180f);
-        ink.rawInput().onBeginRawDrawing(false, path.get(0));
-        ink.rawInput().onRawDrawingTouchPointListReceived(list(path));
-        ink.rawInput().onPenUpRefresh(null);
-        ShadowLooper.idleMainLooper();
-        settle();
-        int frames = ink.fullFramesPainted();
-        ink.setTool(PageInkView.Tool.LASSO);
-        ShadowLooper.idleMainLooper();
-        settle();
-        assertEquals(PageInkView.Tool.LASSO, ink.tool());
-        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
-        assertTrue(ink.fullFramesPainted() > frames);
-        assertTrue(pen.lastStyle > pen.lastEnable);
-    }
-
     @Test
     public void finishingALassoMoveKeepsLassoToolAndDash() {
         Board page = paperPage();
@@ -239,23 +218,23 @@ public class ToolSwitchTest {
     }
 
     @Test
-    public void sideButtonIsASnapshotChangeWhileDown() {
-        PageInkView ink = show(laidOut(paperPage()));
+    public void sideButtonIsASnapshotChangeAndDoesNotEnableRawDrawing() {
+        PageInkView ink = show(laidOut(new Board("a", 1L)));
         settle();
         int enable = pen.lastEnable;
         TouchPoint point = points(40f, 40f).get(0);
         ink.rawInput().onBeginRawDrawing(true, point);
         settle();
-        assertEquals("side button must not cycle raw while the stroke is down", enable, pen.lastEnable);
+        assertEquals(enable, pen.lastEnable);
         assertTrue(pen.raw);
+        assertTrue(pen.brush);
         assertFalse(pen.render);
 
         ink.rawInput().onRawDrawingTouchPointListReceived(list(points(40f, 40f)));
         ink.rawInput().onPenUpRefresh(null);
-        ShadowLooper.idleMainLooper();
         settle();
-        // Lift → same pushToolStyle as any tool apply.
-        assertTrue(ink.penOn());
+        assertEquals(enable, pen.lastEnable);
+        assertTrue(pen.brush);
         assertTrue(pen.render);
     }
 

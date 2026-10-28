@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v182: one pushToolStyle path (no side-button restore fork).
-        versionCode = 182
-        versionName = "4.61"
+        // Tip v183: rollback tool-apply to v179 (undo v180–v182 pen/lasso cure).
+        versionCode = 183
+        versionName = "4.62"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

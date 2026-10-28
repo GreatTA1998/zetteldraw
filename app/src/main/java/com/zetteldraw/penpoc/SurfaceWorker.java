@@ -131,11 +131,7 @@ final class SurfaceWorker {
                 merged = new Rect(area);
                 merged.union(newer.area);
             }
-            // Keep a full frame's id so onFramePainted can release the pen hold.
-            // A trailing dirty pen-up merge must not steal the id (tool-apply path).
-            boolean keepFull = full || newer.full;
-            long keepId = newer.full ? newer.id : (full ? id : newer.id);
-            return new Frame(keepId, keepFull, merged, newer.mode != null ? newer.mode : mode,
+            return new Frame(newer.id, full || newer.full, merged, newer.mode != null ? newer.mode : mode,
                     newer.bitmaps, newer.lefts, newer.tops, newer.box, newer.boxPaint);
         }
     }

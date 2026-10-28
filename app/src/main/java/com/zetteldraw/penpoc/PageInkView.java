@@ -475,24 +475,35 @@ final class PageInkView extends FrameLayout {
         if (next != tool) {
             return;
         }
-        // Apply only when idle; strokeTool already latched the open stroke.
-        if (strokeOpen) {
-            return;
-        }
+        // The button and the firmware style stay the same tool. A stroke already
+        // down keeps the tool it started with via strokeTool, captured at pen-down.
         pushToolStyle();
     }
 
     /**
-     * The only way a tool reaches TouchHelper / e-ink. Same for pen, eraser,
-     * and lasso: full frame (raw off → frozen ink → style on). No per-tool
-     * branches. See docs/pen-lasso-tool-switch.md.
+     * The firmware follows the button. Raw drawing stays as it is; only the
+     * snapshot changes — except when that snapshot turns scribble render off.
+     * On Boox, {@code setRawDrawingRenderEnabled(false)} drops the live overlay
+     * (and often refreshes the panel). Without a full bitmap frame in the same
+     * breath, every stroke vanishes from the glass while still sitting in
+     * memory. Keep the two display layers in lockstep: suppress scribble only
+     * together with a re-push of frozen ink.
      */
     private void pushToolStyle() {
+        boolean droppingScribble = scribbleRenderOn() && tool == Tool.ERASER;
         firmwareTool = tool;
-        requestFrame(true, null, null);
-        if (fullFrameId == 0) {
+        if (droppingScribble && surfaceVisible() && surfaceView.getWidth() > 0) {
+            // Full frame holds raw drawing off until the bitmaps are painted,
+            // then onFramePainted syncs the eraser style with drawing back on.
+            requestFrame(true, null, null);
+        } else {
             syncRaw();
         }
+    }
+
+    /** Whether the current firmware snapshot would leave the scribble overlay painting. */
+    private boolean scribbleRenderOn() {
+        return firmwareTool != Tool.ERASER && !eraseRenderOff;
     }
 
     Tool tool() {
@@ -909,15 +920,16 @@ final class PageInkView extends FrameLayout {
         }
     }
 
-    /** Pen up: if style drifted (side button or deferred tool tap), same pushToolStyle path. */
+    /** The pen is up. Turn fountain render back on after the side button. */
     private void closeStroke() {
-        boolean needsPush = eraseRenderOff || firmwareTool != tool;
+        boolean renderOff = eraseRenderOff;
+        boolean toolLag = firmwareTool != tool;
         strokeOpen = false;
         strokeTool = null;
         penLifted = false;
         pointsCommitted = false;
         eraseRenderOff = false;
-        if (needsPush) {
+        if (renderOff || toolLag) {
             pushToolStyle();
         }
     }
