@@ -2976,19 +2976,23 @@ public final class CanvasActivity extends Activity {
             int mark = page.paper != null ? dp(2) : pageGap;
             // Comfortable inset from dashed edge / page rim (hit pad stays 0).
             int chromeBottom = (page.paper != null ? 0 : pageGap) + dp(16);
+            // ⋮ is a Noto Symbols fallback glyph (Roboto has no U+22EE): its dots
+            // run baseline→cap height, so their midline sits higher above the
+            // shared bottom line than a 14sp word's. Lift the words by the
+            // measured difference; ⋮ itself stays put.
+            Rect dots = inkBounds(moreButton);
+            int lift = inkMidlineAboveBottom(moreButton, dots)
+                    - inkMidlineAboveBottom(moveButton, inkBounds(moveButton));
 
             // Left: references above Link · Reorder (both navigate-to-target).
             LinearLayout left = new LinearLayout(context);
             left.setOrientation(LinearLayout.VERTICAL);
-            left.setGravity(Gravity.START);
             LinearLayout lines = new LinearLayout(context);
             lines.setOrientation(LinearLayout.VERTICAL);
             fillLinkLines(lines);
             left.addView(lines, wrap());
             LinearLayout leftRow = new LinearLayout(context);
             leftRow.setOrientation(LinearLayout.HORIZONTAL);
-            leftRow.setGravity(Gravity.CENTER_VERTICAL);
-            leftRow.setBaselineAligned(true);
             leftRow.addView(linkButton, wrap());
             // Pre-v173 optical gaps used pad+margin; pad is 0 now — put the
             // same space in margin so interstitial hits stay drawable (lasso).
@@ -3001,16 +3005,18 @@ public final class CanvasActivity extends Activity {
                     FrameLayout.LayoutParams.WRAP_CONTENT);
             leftLp.gravity = Gravity.BOTTOM | Gravity.START;
             leftLp.leftMargin = dp(22); // farther from left edge (was 14)
-            leftLp.bottomMargin = chromeBottom;
+            leftLp.bottomMargin = chromeBottom + lift;
             addView(left, leftLp);
 
-            // Right: Move + ⋮. Row bottoms with Link/Reorder. Host is 40dp for
-            // finger hit; ⋮ glyph sits on the host bottom so all four share one line.
+            // Right: Move + ⋮. Host is 40dp for finger hit with the glyph on its
+            // bottom; Move is lifted like Link/Reorder so word and dot midlines meet.
             actions = new LinearLayout(context);
             actions.setOrientation(LinearLayout.HORIZONTAL);
             actions.setGravity(Gravity.BOTTOM);
             actions.setBaselineAligned(false);
-            actions.addView(moveButton, wrap());
+            LinearLayout.LayoutParams moveLp = wrap();
+            moveLp.bottomMargin = lift;
+            actions.addView(moveButton, moveLp);
             FrameLayout moreHost = new FrameLayout(context);
             moreHost.addView(moreButton, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -3023,7 +3029,9 @@ public final class CanvasActivity extends Activity {
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT);
             actionsLp.gravity = Gravity.BOTTOM | Gravity.END;
-            actionsLp.rightMargin = dp(24); // farther from right edge (was 18)
+            // The dots' ink sits 22dp from the rim, mirroring Link's left inset;
+            // the glyph stays centred in the host so the finger box straddles it.
+            actionsLp.rightMargin = dp(22) - (dp(40) - dots.width()) / 2;
             actionsLp.bottomMargin = chromeBottom;
             addView(actions, actionsLp);
 
@@ -3089,28 +3097,43 @@ public final class CanvasActivity extends Activity {
      */
     private void chromeWord(Button button) {
         button.setMinimumWidth(0);
-        button.setMinWidth(0);
         button.setMinimumHeight(0);
-        button.setMinHeight(0);
         button.setPadding(0, 0, 0, 0);
         button.setIncludeFontPadding(false);
         button.setGravity(Gravity.CENTER);
     }
 
     /**
-     * Page ⋮: pad 0 + finger min box in a host FrameLayout. Glyph gravity is
-     * BOTTOM so ⋮ shares Link/Reorder/Move’s bottom line; host extends upward
-     * for the tap (v179 centered the glyph and left it floating above Move).
+     * Page ⋮: pad 0, filling its 40dp finger host (the host, not a min size,
+     * is the hit box). Glyph gravity is BOTTOM so the dots sit on the host
+     * bottom; the host extends upward for the tap. Fallback line spacing is
+     * off so the line box ends a Roboto descent below the baseline on every
+     * Android version (13+ would otherwise grow it to the Noto Symbols
+     * descent), which {@link #inkMidlineAboveBottom} relies on.
      */
     private void chromeMore(Button button) {
-        int finger = dp(40);
-        button.setMinimumWidth(finger);
-        button.setMinWidth(finger);
-        button.setMinimumHeight(finger);
-        button.setMinHeight(finger);
-        button.setPadding(0, 0, 0, 0);
-        button.setIncludeFontPadding(false);
+        chromeWord(button);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            button.setFallbackLineSpacing(false);
+        }
         button.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    }
+
+    /** Ink bounds of a label's text, relative to its baseline (y grows downward). */
+    private static Rect inkBounds(TextView label) {
+        Rect ink = new Rect();
+        String text = label.getText().toString();
+        label.getPaint().getTextBounds(text, 0, text.length(), ink);
+        return ink;
+    }
+
+    /**
+     * How far the label's ink midline sits above the view's bottom edge. With
+     * includeFontPadding off the line box ends {@code descent} below the
+     * baseline, and the ink midline is half the text bounds above it.
+     */
+    private static int inkMidlineAboveBottom(TextView label, Rect ink) {
+        return label.getPaint().getFontMetricsInt().descent - (ink.top + ink.bottom) / 2;
     }
 
     private static final class DashedRule extends View {
