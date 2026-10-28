@@ -475,7 +475,7 @@ final class PageInkView extends FrameLayout {
         if (next != tool) {
             return;
         }
-        // strokeTool keeps an open stroke; closeStroke pushes on toolLag.
+        // Apply only when idle; strokeTool already latched the open stroke.
         if (strokeOpen) {
             return;
         }
@@ -483,15 +483,15 @@ final class PageInkView extends FrameLayout {
     }
 
     /**
-     * One path for every tool (no eraser twin): full frame holds raw off and
-     * re-pushes frozen ink; {@link #onFramePainted} then syncs the new style.
-     * Also refreshes e-ink tool underlines after a stroke (pen-lasso-tool-switch).
+     * The only way a tool reaches TouchHelper / e-ink. Same for pen, eraser,
+     * and lasso: full frame (raw off → frozen ink → style on). No per-tool
+     * branches. See docs/pen-lasso-tool-switch.md.
      */
     private void pushToolStyle() {
         firmwareTool = tool;
         requestFrame(true, null, null);
         if (fullFrameId == 0) {
-            syncRaw(); // surface not ready — style only
+            syncRaw();
         }
     }
 
@@ -909,19 +909,16 @@ final class PageInkView extends FrameLayout {
         }
     }
 
-    /** The pen is up. Side-button only restores render; a deferred tool tap full-frames. */
+    /** Pen up: if style drifted (side button or deferred tool tap), same pushToolStyle path. */
     private void closeStroke() {
-        boolean renderOff = eraseRenderOff;
-        boolean toolLag = firmwareTool != tool;
+        boolean needsPush = eraseRenderOff || firmwareTool != tool;
         strokeOpen = false;
         strokeTool = null;
         penLifted = false;
         pointsCommitted = false;
         eraseRenderOff = false;
-        if (toolLag) {
+        if (needsPush) {
             pushToolStyle();
-        } else if (renderOff) {
-            syncRaw();
         }
     }
 

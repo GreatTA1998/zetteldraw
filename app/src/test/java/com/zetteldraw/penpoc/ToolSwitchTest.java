@@ -239,23 +239,23 @@ public class ToolSwitchTest {
     }
 
     @Test
-    public void sideButtonIsASnapshotChangeAndDoesNotEnableRawDrawing() {
-        PageInkView ink = show(laidOut(new Board("a", 1L)));
+    public void sideButtonIsASnapshotChangeWhileDown() {
+        PageInkView ink = show(laidOut(paperPage()));
         settle();
         int enable = pen.lastEnable;
         TouchPoint point = points(40f, 40f).get(0);
         ink.rawInput().onBeginRawDrawing(true, point);
         settle();
-        assertEquals(enable, pen.lastEnable);
+        assertEquals("side button must not cycle raw while the stroke is down", enable, pen.lastEnable);
         assertTrue(pen.raw);
-        assertTrue(pen.brush);
         assertFalse(pen.render);
 
         ink.rawInput().onRawDrawingTouchPointListReceived(list(points(40f, 40f)));
         ink.rawInput().onPenUpRefresh(null);
+        ShadowLooper.idleMainLooper();
         settle();
-        assertEquals(enable, pen.lastEnable);
-        assertTrue(pen.brush);
+        // Lift → same pushToolStyle as any tool apply.
+        assertTrue(ink.penOn());
         assertTrue(pen.render);
     }
 
