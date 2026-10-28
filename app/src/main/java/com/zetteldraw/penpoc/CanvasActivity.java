@@ -227,11 +227,10 @@ public final class CanvasActivity extends Activity {
         root.addView(modeBar, modeLp);
         deleteUndoBar = buildDeleteUndoBar();
         FrameLayout.LayoutParams undoLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
-        undoLp.gravity = Gravity.BOTTOM;
+        undoLp.gravity = Gravity.BOTTOM | Gravity.START;
         undoLp.leftMargin = dp(10);
-        undoLp.rightMargin = dp(10);
         undoLp.bottomMargin = dp(12);
         root.addView(deleteUndoBar, undoLp);
         lassoMenu = buildLassoMenu();
@@ -1281,7 +1280,7 @@ public final class CanvasActivity extends Activity {
         return stack;
     }
 
-    /** Bottom chip after real Delete: message + Undo (not Confirm/Cancel). */
+    /** Bottom-left pill after real Delete: message + Undo. Content width, so + on the last page stays reachable. */
     private LinearLayout buildDeleteUndoBar() {
         LinearLayout stack = new LinearLayout(this);
         stack.setOrientation(LinearLayout.HORIZONTAL);
@@ -1300,8 +1299,7 @@ public final class CanvasActivity extends Activity {
         deleteUndoText.setText(R.string.page_deleted);
         // Tap the message to dismiss (commit) without Undo.
         onTap(deleteUndoText, v -> commitDeleteUndo());
-        stack.addView(deleteUndoText, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        stack.addView(deleteUndoText, wrap());
         Button undo = tinyButton(getString(R.string.undo), 15);
         styleButton(undo, true);
         onTap(undo, v -> undoPendingDelete());
@@ -1941,11 +1939,10 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Real delete (no confirm). Defers sync for ~5s so Undo can restore;
-     * timeout / dismiss / next delete / next ink edit commits. Everything here
-     * is one in-memory tear on the open sheet — no other notebook is opened
-     * (v171–v188 verified the tear with {@code placeOf}, which replayed every
-     * notebook's log on the main thread: seconds frozen, then OOM/ANR).
+     * Real delete (no confirm): one in-memory tear on the open sheet, then the
+     * ~5s Undo chip. Timeout / dismiss / next delete / next ink edit commits.
+     * Never verify with {@code placeOf} here — it replays every notebook on
+     * the main thread (the v171–v188 delete freeze).
      */
     private void deletePage(PageSlot slot) {
         String pageId = slot.page.id;

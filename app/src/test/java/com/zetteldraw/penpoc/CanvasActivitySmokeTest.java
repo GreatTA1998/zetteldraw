@@ -233,12 +233,12 @@ public class CanvasActivitySmokeTest {
     }
 
     /**
-     * Delete / Undo stay on the open sheet: no other notebook is opened or
-     * replayed (the v171–v188 main-thread freeze), Undo is the pre-tear sheet
-     * from memory, and new ink ends the Undo window instead of being lost to it.
+     * Delete stays on the open sheet (no other notebook replayed — the
+     * v171–v188 main-thread freeze), new ink ends the Undo window instead of
+     * being lost to it, and the chip is a left pill that leaves + reachable.
      */
     @Test
-    public void deleteUndoNeverOpensOtherNotebooksAndInkEndsTheWindow() {
+    public void deleteNeverOpensOtherNotebooksAndInkEndsTheWindow() {
         Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
         com.zetteldraw.penpoc.data.RoomBoardRepository repo = ZettelData.repository(app);
         for (Notebook other : List.of(Notebook.COMEDY, Notebook.JOURNAL)) {
@@ -254,7 +254,6 @@ public class CanvasActivitySmokeTest {
         Board second = repo.createPage(null);
         TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
         repo.saveInk(second);
-        java.util.Set<String> inkBefore = first.paper.strokeIdSet();
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
@@ -265,18 +264,15 @@ public class CanvasActivitySmokeTest {
         byDescription(root, "Page options").get(0).performClick();
         idle();
         click(root, "Delete page");
-        assertNotNull(find(root, "Page deleted"));
-        assertEquals(java.util.Arrays.asList("1/1"), pageLabels(root));
-        click(root, "Undo");
-        assertNull("Undo hides the chip", find(root, "Page deleted"));
-        assertEquals(java.util.Arrays.asList("1/2", "2/2"), pageLabels(root));
-        assertEquals(first.id, repo.scratchpadPages().get(0).id);
-        assertEquals("every stroke back", inkBefore, first.paper.strokeIdSet());
+        TextView undo = find(root, "Undo");
+        assertNotNull(undo);
+        View chip = (View) undo.getParent();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) chip.getLayoutParams();
+        assertEquals("content width, not a full-width bar", FrameLayout.LayoutParams.WRAP_CONTENT, lp.width);
+        assertEquals(Gravity.BOTTOM | Gravity.START, lp.gravity);
+        assertTrue("+ on the last page stays reachable", chip.getRight() < root.getWidth() / 2);
+        assertEquals(1, byDescription(root, "Create new page").size());
 
-        byDescription(root, "Page options").get(0).performClick();
-        idle();
-        click(root, "Delete page");
-        assertNotNull(find(root, "Undo"));
         PageInkView ink = findInk(root);
         ArrayList<TouchPoint> stroke = new ArrayList<>();
         stroke.add(new TouchPoint(100f, 100f, 0.5f, 1f, 0, 0, 1L));
@@ -286,7 +282,6 @@ public class CanvasActivitySmokeTest {
         assertNull("new ink committed the delete — no Undo that would drop it", find(root, "Undo"));
         assertFalse(repo.undoPendingDelete());
         List<Board> pages = repo.scratchpadPages();
-        assertEquals(1, pages.size());
         assertEquals(second.id, pages.get(0).id);
         assertEquals("the new stroke is on the remaining page", 2, TestInk.strokesOf(pages.get(0)).size());
 

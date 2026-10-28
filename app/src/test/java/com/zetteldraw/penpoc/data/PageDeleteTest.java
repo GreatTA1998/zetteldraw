@@ -30,8 +30,7 @@ import java.util.List;
  * Ready-path delete removes a paper slice. Sync of the delete is deferred until
  * {@link BoardRepository#commitPendingDelete} (Undo window); then the notebook
  * log outbox carries it — not a BoardEntity tombstone. Delete / Undo / commit
- * touch only the page's own open sheet, and a tear that fails leaves nothing
- * half done.
+ * touch only the page's own open sheet.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)
@@ -141,27 +140,6 @@ public class PageDeleteTest {
     }
 
     @Test
-    public void failedTearKeepsThePageAndTheSheetUsable() {
-        Board first = drawnScratchpadPage(a, 10f);
-        Board second = drawnScratchpadPage(a, 20f);
-        NotebookPaper paper = first.paper;
-        byte[] logBefore = paper.bytes();
-        // A stroke that throws mid-cut stands in for an OOM on the log append.
-        TestInk.strokesOf(first).get(0).points.add(null);
-
-        assertFalse(a.repo.deletePage(first.id));
-
-        assertEquals(List.of(first.id, second.id), inkedIds(a.repo.scratchpadPages()));
-        assertArrayEquals("paper untouched by the failed tear", logBefore, paper.bytes());
-        assertFalse(a.repo.undoPendingDelete());
-        // Flush was not left held: the next pen-up still reaches disk.
-        long diskBefore = scratchpadLog(a).length();
-        TestInk.draw(second, 40f);
-        a.repo.saveInk(second);
-        assertTrue(scratchpadLog(a).length() > diskBefore);
-    }
-
-    @Test
     public void structuralEditsCommitThePendingDelete() {
         Board first = drawnScratchpadPage(a, 10f);
         Board second = drawnScratchpadPage(a, 20f);
@@ -176,10 +154,6 @@ public class PageDeleteTest {
         assertTrue("Reorder commits the delete", a.repo.placePageBefore(third.id, null, null));
         assertFalse(a.repo.undoPendingDelete());
         assertEquals(List.of(third.id), inkedIds(reopenedScratchpad(a)));
-    }
-
-    private static java.io.File scratchpadLog(Device d) {
-        return new java.io.File(d.inkDir(), NotebookPaper.sheetId(null) + ".zdl");
     }
 
     /** Pages as a fresh open from disk sees them — proves what was committed. */

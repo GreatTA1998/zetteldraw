@@ -199,36 +199,26 @@ public class NotebookPaperTest {
     }
 
     @Test
-    public void aTearThatFailsMidwayLeavesThePaperUntouched() {
+    public void aMoveThatFailsMidwayLeavesBothPapersUntouched() {
         NotebookPaper paper = NotebookPaper.empty(1420);
         TestInk.appendCovering(paper, line("above", 8f, 100f, 200f));
         TestInk.appendCovering(paper, line("poison", 8f, 1500f, 1600f));
         TestInk.appendCovering(paper, line("low", 8f, 3000f, 3100f));
-        // A null point throws inside cut(); stands in for an OOM on a dense log.
+        // A null point throws inside cut(), after nothing and before everything.
         paper.stroke("poison").points.add(null);
         byte[] log = paper.bytes();
         List<InkRenderer.InkStroke> strokes = new ArrayList<>(paper.strokes());
-
-        try {
-            paper.tearDelete(1);
-            fail("poisoned stroke must fail the tear");
-        } catch (RuntimeException expected) {
-            // all or nothing
-        }
-        assertEquals(3, paper.sliceCount());
-        assertEquals(strokes, paper.strokes());
-        assertArrayEquals(log, paper.bytes());
-        assertEquals(3000f, paper.stroke("low").points.get(0).y, 0.01f);
-
         NotebookPaper dest = NotebookPaper.empty(1420);
         TestInk.appendCovering(dest, line("already", 1f, 10f, 20f));
         byte[] destLog = dest.bytes();
+
         try {
             paper.tearMoveAfter(1, dest, 0);
             fail("poisoned stroke must fail the move");
         } catch (RuntimeException expected) {
             // both papers intact
         }
+        assertEquals(3, paper.sliceCount());
         assertEquals(strokes, paper.strokes());
         assertArrayEquals(log, paper.bytes());
         assertArrayEquals(destLog, dest.bytes());

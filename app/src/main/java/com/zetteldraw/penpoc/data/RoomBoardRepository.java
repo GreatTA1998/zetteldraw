@@ -503,14 +503,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 return false;
             }
             NotebookPaper.State before = sheet.paper.snapshot();
-            try {
-                sheet.paper.tearDelete(sheet.paper.indexOfSliceId(boardId));
-            } catch (RuntimeException e) {
-                // tear() already restored the paper; nothing changed on disk either.
-                Log.e(TAG, "deletePage tear failed; page kept", e);
-                LaunchLog.mark("deletePage tear failed; page kept: " + e);
-                return false;
-            }
+            sheet.paper.tearDelete(sheet.paper.indexOfSliceId(boardId));
             sheetStore.setSheetFlushHeld(sheet.sheetId, true);
             syncAllSliceIndices(sheet.paper);
             pendingDelete = new PendingDelete(boardId, sheet, before);
@@ -518,7 +511,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** Pre-tear snapshot wins; no disk read. Caller may hold {@link #lock}. */
     @Override
     public boolean undoPendingDelete() {
         synchronized (lock) {
@@ -530,7 +522,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             sheetStore.setSheetFlushHeld(pending.sheet.sheetId, false);
             InkSheetStore.OpenSheet open = sheetStore.get(pending.sheet.sheetId);
             if (open != pending.sheet || open.paper != pending.paper) {
-                // A pull / reload replaced the paper; the snapshot no longer applies.
                 LaunchLog.mark("undo delete refused: sheet replaced " + pending.pageId);
                 return false;
             }
@@ -1414,13 +1405,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             return false;
         }
         commitPendingDeleteLocked();
-        try {
-            sheet.paper.tearWipe(sheet.paper.indexOfSliceId(boardId));
-        } catch (RuntimeException e) {
-            Log.e(TAG, "wipePage tear failed; ink kept", e);
-            LaunchLog.mark("wipePage tear failed; ink kept: " + e);
-            return false;
-        }
+        sheet.paper.tearWipe(sheet.paper.indexOfSliceId(boardId));
         writer.execute(() -> sheetStore.flushSheetOrFalse(sheet.sheetId));
         return true;
     }
@@ -1624,10 +1609,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /**
-     * Deferred delete slot. Disk stays pre-tear (holdFlush) until commit; Undo
-     * restores {@link #before} onto the same {@link #paper} it was taken from.
-     */
+    /** Deferred delete slot: disk stays pre-tear (holdFlush) until commit; Undo restores {@link #before}. */
     private static final class PendingDelete {
         final String pageId;
         final InkSheetStore.OpenSheet sheet;

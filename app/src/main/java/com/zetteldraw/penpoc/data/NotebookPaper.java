@@ -380,11 +380,9 @@ public final class NotebookPaper {
     }
 
     /**
-     * Everything a mutation can change, captured by reference. Strokes and log
-     * arrays are never edited in place (every op builds new ones), so a snapshot
-     * is a handful of list copies, not a copy of the ink, and {@link #restore}
-     * puts the paper back exactly — the page-delete Undo window and the
-     * rollback after a failed tear or Move both rely on that.
+     * Everything a mutation can change, captured by reference: strokes and the
+     * log are never edited in place, so this is a few list copies, not the ink.
+     * {@link #restore} is the page-delete Undo and the failed-Move rollback.
      */
     public static final class State {
         private final ArrayList<Integer> heights;
@@ -575,39 +573,20 @@ public final class NotebookPaper {
             // Prefer both notebooks intact over dropping a dense page mid-move.
             restore(sourceBefore);
             destination.restore(destBefore);
-            throw rethrow(failed);
+            throw failed instanceof RuntimeException ? (RuntimeException) failed : new IllegalStateException(failed);
         }
     }
 
-    /**
-     * All or nothing: a tear that fails midway (e.g. no heap for the log
-     * append on a dense sheet) leaves the paper exactly as it was, never cut
-     * strokes beside an uncut log.
-     */
     private Tear tear(int slice, int kind) {
-        State before = snapshot();
-        try {
-            Tear cut = cut(slice, null);
-            if (kind != TEAR_WIPE) {
-                closeGap(slice);
-            }
-            rememberTear(slice, kind, cut);
-            // Wipe keeps the slice (pages under it do not move). Empty trailing
-            // slices are real Create-new-page blanks — never auto-trim.
-            refreshLastInked();
-            return cut;
-        } catch (Throwable failed) {
-            restore(before);
-            throw rethrow(failed);
+        Tear cut = cut(slice, null);
+        if (kind != TEAR_WIPE) {
+            closeGap(slice);
         }
-    }
-
-    /** Callers refuse on RuntimeException; an Error (e.g. OOM) is wrapped so they refuse too. */
-    private static RuntimeException rethrow(Throwable failed) {
-        if (failed instanceof RuntimeException) {
-            return (RuntimeException) failed;
-        }
-        return new IllegalStateException(failed);
+        rememberTear(slice, kind, cut);
+        // Wipe keeps the slice (pages under it do not move). Empty trailing
+        // slices are real Create-new-page blanks — never auto-trim.
+        refreshLastInked();
+        return cut;
     }
 
     private void rememberTear(int slice, int kind, Tear cut) {

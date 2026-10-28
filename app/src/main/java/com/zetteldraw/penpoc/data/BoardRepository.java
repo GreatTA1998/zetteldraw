@@ -105,29 +105,25 @@ public interface BoardRepository {
     void wipePage(String boardId);
 
     /**
-     * Tear-delete one Ready page (real remove, not Move) in memory only; disk,
-     * outbox and link tombstones wait for {@link #commitPendingDelete} so the
-     * UI can offer one Undo. Touches only this page's sheet — never opens or
-     * replays another notebook. A new delete commits any prior pending delete
-     * first, as do Move / Reorder / Wipe / Create page on any sheet.
+     * Tear-delete one Ready page in memory, on its own sheet only (no other
+     * notebook is opened). Disk, outbox and link tombstones wait for
+     * {@link #commitPendingDelete} so the UI can offer one Undo. A new delete,
+     * Move, Reorder, Wipe or Create page commits any pending delete first.
      *
-     * @return false when the page is not on a Ready sheet or the tear failed;
-     *     the sheet is then exactly as before
+     * @return false when the page is not on a Ready sheet
      */
     boolean deletePage(String boardId);
 
     /**
-     * Put the one pending deleted page back (most recent {@link #deletePage}
-     * that has not been committed) from its in-memory pre-tear snapshot — no
-     * disk read, no replay. False when nothing is pending or the sheet was
-     * replaced meanwhile.
+     * Put the pending deleted page back from its in-memory pre-tear snapshot
+     * (no disk read). False when nothing is pending or the sheet was replaced.
      */
     boolean undoPendingDelete();
 
     /**
      * Flush the deferred tear to disk/outbox and tombstone links. No-op when
      * nothing is pending. Call on undo-window timeout, dismiss, next delete,
-     * or any ink edit (the window ends when the user moves on).
+     * or any ink edit.
      */
     void commitPendingDelete();
 
