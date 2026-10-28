@@ -99,6 +99,20 @@ public class PageChromeOpticalTest {
         assertTrue("⋮ finger min height", more.getMinimumHeight() >= dp(root, 40));
         assertEquals(20f, more.getTextSize() / root.getResources().getDisplayMetrics().scaledDensity, 0.01f);
 
+        // Host bottoms with Move; ⋮ glyph gravity BOTTOM (not centered mid-host).
+        int[] moveLoc = new int[2];
+        int[] moreLoc = new int[2];
+        move.getLocationOnScreen(moveLoc);
+        more.getLocationOnScreen(moreLoc);
+        assertEquals("Move/⋮ share bottom",
+                moveLoc[1] + move.getHeight(), moreLoc[1] + more.getHeight());
+        assertEquals(android.view.Gravity.BOTTOM,
+                more.getGravity() & android.view.Gravity.VERTICAL_GRAVITY_MASK);
+        // Glyph feet near the shared bottom (not mid finger-box).
+        float moreFeet = moreLoc[1] + more.getBaseline();
+        float midHost = moreLoc[1] + more.getHeight() / 2f;
+        assertTrue("⋮ glyph below host mid", moreFeet > midHost);
+
         View pageSlot = pageSlotOf(link);
         assertNotNull(pageSlot);
         // v176: larger edge insets; Link↔Reorder / Move↔⋮ gutters unchanged.

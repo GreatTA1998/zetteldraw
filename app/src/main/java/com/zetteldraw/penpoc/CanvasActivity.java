@@ -517,8 +517,8 @@ public final class CanvasActivity extends Activity {
         onTap(settingsButton, v -> toggleSettings());
         bar.addView(undoButton, iconLp(0));
         bar.addView(redoButton, iconLp(4));
-        bar.addView(rule(), barDividerLp());
-        bar.addView(penButton, iconLp(0));
+        // No rule between history and tools — one continuous icon cluster.
+        bar.addView(penButton, iconLp(6));
         bar.addView(eraserButton, iconLp(6));
         bar.addView(lassoButton, iconLp(6));
         bar.addView(rule(), barDividerLp());
@@ -3007,9 +3007,8 @@ public final class CanvasActivity extends Activity {
             leftLp.bottomMargin = chromeBottom;
             addView(left, leftLp);
 
-            // Right: Move + ⋮. Bottom-align the row so Move shares Link/Reorder's
-            // text baseline; wrap ⋮ in a finger host so its 40dp minHeight cannot
-            // baseline-pull Move (v178 side effect).
+            // Right: Move + ⋮. Row bottoms with Link/Reorder. Host is 40dp for
+            // finger hit; ⋮ glyph sits on the host bottom so all four share one line.
             actions = new LinearLayout(context);
             actions.setOrientation(LinearLayout.HORIZONTAL);
             actions.setGravity(Gravity.BOTTOM);
@@ -3018,7 +3017,8 @@ public final class CanvasActivity extends Activity {
             FrameLayout moreHost = new FrameLayout(context);
             moreHost.addView(moreButton, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT));
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
             LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(40), dp(40));
             moreLp.leftMargin = dp(20); // was Move pad 4 + 6 + ⋮ pad 10
             actions.addView(moreHost, moreLp);
@@ -3101,11 +3101,9 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Page ⋮: same pad-0 rule as {@link #chromeWord}, but a finger-usable min
-     * box. Hit ≈ 40×40 dp with Gravity.CENTER (glyph 20sp); no pad into
-     * Move/edge gaps (those stay layout margin). The button lives in a host
-     * FrameLayout so the actions row can bottom-align Move with Link/Reorder
-     * without baseline-pull from this minHeight.
+     * Page ⋮: pad 0 + finger min box in a host FrameLayout. Glyph gravity is
+     * BOTTOM so ⋮ shares Link/Reorder/Move’s bottom line; host extends upward
+     * for the tap (v179 centered the glyph and left it floating above Move).
      */
     private void chromeMore(Button button) {
         int finger = dp(40);
@@ -3115,7 +3113,7 @@ public final class CanvasActivity extends Activity {
         button.setMinHeight(finger);
         button.setPadding(0, 0, 0, 0);
         button.setIncludeFontPadding(false);
-        button.setGravity(Gravity.CENTER);
+        button.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
     }
 
     private static final class DashedRule extends View {
