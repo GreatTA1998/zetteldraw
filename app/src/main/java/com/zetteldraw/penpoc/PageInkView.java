@@ -138,7 +138,6 @@ final class PageInkView extends FrameLayout {
     private volatile Tool firmwareTool = Tool.PEN;
     /** Captured at pen-down. The point list is committed as this, not as whatever the buttons say later. */
     private Tool strokeTool;
-    private boolean strokeOpen;
     private boolean pointsCommitted;
     private boolean penLifted;
     private List<Rect> extraExcludeRects = new ArrayList<>();
@@ -893,7 +892,6 @@ final class PageInkView extends FrameLayout {
 
     private void beginStroke(Tool mode) {
         strokeTool = mode;
-        strokeOpen = true;
         pointsCommitted = false;
         penLifted = false;
         // Side button while the pen is the firmware tool: render off for this stroke.
@@ -924,7 +922,6 @@ final class PageInkView extends FrameLayout {
     private void closeStroke() {
         boolean renderOff = eraseRenderOff;
         boolean toolLag = firmwareTool != tool;
-        strokeOpen = false;
         strokeTool = null;
         penLifted = false;
         pointsCommitted = false;

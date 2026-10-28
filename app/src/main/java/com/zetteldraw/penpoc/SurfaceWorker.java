@@ -62,6 +62,9 @@ final class SurfaceWorker {
         void setRawDrawingRenderEnabled(boolean enabled);
 
         void enableSideBtnErase(boolean enabled);
+
+        /** A stroke leaves the panel dropping every non-ink update until this is called. */
+        void leaveScribbleMode();
     }
 
     /** How live ink looks; applied as a whole whenever it changes or the pen comes on. */
@@ -386,7 +389,12 @@ final class SurfaceWorker {
             write = new Style(write.strokeStyle, write.width, write.color, write.brush, false);
         }
         if (write != null && !write.equals(style)) {
-            writeStyle(h, write);
+            // A stroke leaves the panel dropping every non-ink update (scribble mode), and the
+            // SDK leaves that mode only when render goes off — so without this a pen↔lasso
+            // switch never shows its toolbar underline on glass.
+            h.leaveScribbleMode();
+            h.setStyle(write);
+            style = write;
         }
     }
 
@@ -424,11 +432,6 @@ final class SurfaceWorker {
         h.setRawDrawingRenderEnabled(false);
         enabled = false;
         style = null;
-    }
-
-    private void writeStyle(RawPen h, Style st) {
-        h.setStyle(st);
-        style = st;
     }
 
     /** TouchHelper behind {@link RawPen}. Every call is timed like the old direct path. */
@@ -489,6 +492,11 @@ final class SurfaceWorker {
         @Override
         public void enableSideBtnErase(boolean on) {
             call("enableSideBtnErase", () -> helper.enableSideBtnErase(on));
+        }
+
+        @Override
+        public void leaveScribbleMode() {
+            call("leaveScribbleMode", () -> EpdController.leaveScribbleMode(surfaceView));
         }
     }
 
