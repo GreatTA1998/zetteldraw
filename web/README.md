@@ -1,6 +1,6 @@
 # zetteldraw web overview
 
-Every notebook and page from the Boox on one screen. Setup, the endpoints, and how thumbnails work are in the [root README](../README.md#web-overview-web).
+Every notebook and page from the Boox on one screen. Setup, the endpoints, and how the ink preview works are in the [root README](../README.md#web-overview-web).
 
 ```bash
 npm ci

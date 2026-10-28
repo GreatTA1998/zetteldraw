@@ -24,7 +24,7 @@ Seed top-level notebooks: comedy, journal, actions.life, miscellaneous. Scratchp
 
 ## Main UI chrome
 
-**Compact top bar** (one strip). Scratchpad (sheet icon) | active-notebook chip | **+** | Undo · Redo | Pen · Eraser · Lasso | Settings. No persistent list of top-level notebooks and no child bars. On Scratchpad the chip shows the most recent notebook; one tap selects it, a second tap opens the **shared hierarchy menu** (same one Move / Place under use) to pick any notebook or **+ New notebook**. Long-press the chip: rename, **Place under…**, make top-level, or delete. Delete promotes children to the deleted notebook’s parent (or top-level) and sends that notebook’s own pages to Scratchpad.
+**Compact top bar** (one strip). Scratchpad (sheet icon) | active-notebook chip | Undo · Redo | Pen · Eraser · Lasso | Settings. No persistent list of top-level notebooks, no child bars, no bar **+**. On Scratchpad the chip shows the most recent notebook; one tap selects it, a second tap opens the **shared hierarchy menu** (same one Move / Place under use) to pick any notebook or **+ New notebook**. Long-press the chip: rename, **Place under…**, make top-level, or delete. Delete promotes children to the deleted notebook’s parent (or top-level) and sends that notebook’s own pages to Scratchpad.
 
 **Tools.** Active tool gets a 2 dp underline; Undo / Redo fade when empty. Pen is **black only** (fountain, 0.50 mm). Eraser deletes whole strokes; Wipe clears a page (via **⋮**). One `ToolController.setTool` path keeps chrome, `PageInkView`, and the raw brush aligned (no pen-draws-dash). Root overlays must not cover the top bar.
 
@@ -82,7 +82,7 @@ Move / reorder resolve by **page id**; cross-notebook dest rewrite before source
 
 **Ceremony:** live Boox Settings → **Prepare transfer** (final sync + server ack; stays on device) → computer web Settings → **Hand off** → new device signs in and **claims**. Hand off stays **disabled** until Prepare transfer **or** higher-friction lost-device confirm, and backup is ready. Cancel Hand off restores the previous live writer. Never-synced device: pull before push; untouched seeds must not clobber cloud.
 
-Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
+Web titles are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
 
 ---
 

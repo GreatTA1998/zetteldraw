@@ -94,7 +94,7 @@ Answers below match the code in this repo, not a generic notes app. "Collected" 
 The sync server (`server/`) stores, when sync is on:
 
 - `users`: Google subject (`id`) and `email`
-- Notebooks, pages, page links, ink blobs, and server-rendered thumbnails
+- Notebooks, pages, page links, and ink blobs
 - `live_writers`: app-generated `device_id`, `device_label` (`Build.MODEL`, or `"Boox"` if the model is empty), and timestamps including transfer-prepared
 
 The app also POSTs a launch timeline to `/sync/device-log` after a successful sync (`SyncWorker.uploadDeviceLog`: device id, versionCode, launch text). This repo's server has no route for that path, so the service does not write the log to the database. The bytes still leave the device. Declare them, or remove the call before you answer "not collected".
@@ -105,7 +105,7 @@ Not collected: advertising ID, Android ID, IMEI, serial, location, contacts, SMS
 | --- | --- | --- | --- | --- | --- | --- |
 | Email address | Personal info → Email address | Yes | No | Optional (sync) | No | Account management, App functionality |
 | Google subject | Personal info → User IDs | Yes | No | Optional | No | Account management, App functionality |
-| Notebook titles, page order, links, ink, thumbnails | Files and docs | Yes | No | Optional | No | App functionality |
+| Notebook titles, page order, links, ink | Files and docs | Yes | No | Optional | No | App functionality |
 | Random device id | Device or other IDs | Yes | No | Optional | No | App functionality |
 | Device model name | Device or other IDs | Yes | No | Optional | No | App functionality |
 | Launch timeline | App info and performance → Diagnostics | Yes (sent) | No | Optional | Not stored by app code | App functionality |
@@ -159,8 +159,6 @@ sign-in can still be reviewed. Pen latency cannot be reviewed without a Boox.
 
 ## Graphics checklist
 
-The manifest icon is still the platform drawable `@android:drawable/ic_menu_edit`. The 512 icon you upload in Play Console does not change the icon on the device. Replace the launcher icon before you ship if you want a branded one on the Boox.
-
 | Asset | Spec | Status |
 | --- | --- | --- |
 | Hi-res icon | 512×512 PNG, 32-bit, under 1024 KB | Not in the repo. Upload in Play Console. |
@@ -173,7 +171,7 @@ Suggested shots: scratchpad with ink and the notebook tabs; lasso selection; Set
 
 ## Device catalog and policy notes
 
-- `minSdk` 26, `targetSdk` 35, `compileSdk` 35. ABI filter `arm64-v8a` only.
+- `minSdk` 26, `targetSdk` 36, `compileSdk` 36 (Play rejected target 35). ABI filter `arm64-v8a` only.
 - The manifest does not require an Onyx feature flag (there isn't one). In Play Console → Device catalog, exclude devices that are not Boox/Onyx if the catalog lets you, and keep the listing text anyway.
 - No ads, no billing, no news or health declaration.
 - Target 35 opts out of forced edge-to-edge (`android:windowOptOutEdgeToEdgeEnforcement`) so page height stays the pre-35 fullscreen window. The activity also pads by system-bar insets on API 35 if that opt-out is ignored. The opt-out is ignored once the app targets API 36; insets have to be handled for real then.

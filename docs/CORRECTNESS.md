@@ -12,7 +12,7 @@ For the short version, see the [README](../README.md#the-only-three-irreversible
 | --- | --- |
 | **1. Corrupted data** | A stroke bound to the wrong page, a torn log, or a half-applied LWW merge cannot be “undone” by the user. The ink they thought they drew is gone or lies in the wrong place. |
 | **2. Lost data from pages** | Move / reorder / tear that drops a page (or files it into the wrong notebook so it looks gone) permanently removes that slice from where the user expects it. Intentional Wipe / Delete / Lasso Cut are out of scope — those ask first. |
-| **3. Lost data from bad sync / restore** | Empty seeds overwriting cloud, a second Boox pushing while another is live, or Play cutover without a complete S3 backup permanently lose or clobber the library. Web titles/thumbs alone do not prove ink is safe. |
+| **3. Lost data from bad sync / restore** | Empty seeds overwriting cloud, a second Boox pushing while another is live, or Play cutover without a complete S3 backup permanently lose or clobber the library. Web titles alone do not prove ink is safe. |
 
 Everything else (chrome, sounds, scroll memory, tool underline) can be fixed in a later build without losing notes.
 
@@ -129,7 +129,7 @@ WorkManager → push (disk), then pull (skips `holdFlush` sheets).
 
 Safe Play cutover requires **all of**: Boox **Prepare transfer** under Google G, web banner **backup ready**, web **Hand off**, Play build same `SYNC_URL`, sign-in as G, then open ink on the new device before discarding Documents.
 
-**Web list/thumbs alone are not a hydrate proof** — they can reflect Postgres metadata and cached PNGs while a `notebook_log` blob is missing.
+**Web lists alone are not a hydrate proof** — they can reflect Postgres metadata while a `notebook_log` blob is missing.
 
 ### Tests that lock this
 
@@ -225,7 +225,7 @@ State these out loud; do not paper over them.
 | **Kill after dest rewrite, before source flush** | Brief duplicate on disk possible; not silent drop, but not “exactly once” either. |
 | **Crash in the write-behind window** | Newest unflushed snapshot per page can be lost. |
 | **Unbounded library size** | Open/replay keeps whole `.zdl` + strokes; flush re-reads full file; pull still materializes large blobs as `byte[]`. v69 fixed Prepare Base64 OOM (~75 MB on ≤v68), not unbounded heap. |
-| **Web titles / thumbs ⇒ restore-safe** | Metadata and cached PNGs ≠ `notebook_logs` in S3. |
+| **Web titles ⇒ restore-safe** | Metadata ≠ `notebook_logs` in S3. |
 | **Partial outbox + uninstall** | Pending uploads die with the app data. |
 | **Missing S3 objects** | Pull refuses to advance; stuck until a device that still has the file re-pushes. |
 | **Documents mirror auto-import after uninstall** | Written on pull; manual last resort only. |
