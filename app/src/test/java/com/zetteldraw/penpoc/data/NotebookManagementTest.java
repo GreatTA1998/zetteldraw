@@ -200,72 +200,132 @@ public class NotebookManagementTest {
     }
 
     @Test
-    public void reorderNotebookMovesAmongSiblingsAndQueuesUpsert() {
+    public void placeReordersAmongSiblingsWithOneFractionalWrite() {
         BoardRepository.NotebookInfo alpha = repo.createNotebook("alpha");
         BoardRepository.NotebookInfo beta = repo.createNotebook("beta");
         BoardRepository.NotebookInfo gamma = repo.createNotebook("gamma");
-        List<String> top = topLevelIds();
+        List<String> top = childIds(null);
         assertTrue(top.indexOf(alpha.id()) < top.indexOf(beta.id()));
         assertTrue(top.indexOf(beta.id()) < top.indexOf(gamma.id()));
+        String alphaPos = device.db.dao().notebook(alpha.id()).position;
+        String betaPos = device.db.dao().notebook(beta.id()).position;
 
-        assertTrue(repo.reorderNotebook(gamma.id(), alpha.id()));
-        top = topLevelIds();
+        assertTrue(repo.placeNotebook(gamma.id(), null, alpha.id()));
+        top = childIds(null);
         assertEquals(gamma.id(), top.get(top.indexOf(alpha.id()) - 1));
         NotebookEntity moved = device.db.dao().notebook(gamma.id());
-        assertTrue(moved.position.compareTo(device.db.dao().notebook(alpha.id()).position) < 0);
+        assertTrue(moved.position.compareTo(alphaPos) < 0);
         assertEquals(OutboxEntry.UPSERT, device.db.dao().outbox(OutboxEntry.NOTEBOOK, gamma.id()).op);
+        assertEquals("siblings are never rewritten", alphaPos, device.db.dao().notebook(alpha.id()).position);
+        assertEquals(betaPos, device.db.dao().notebook(beta.id()).position);
 
-        assertTrue("already before alpha is a no-op", repo.reorderNotebook(gamma.id(), alpha.id()));
-        assertTrue(repo.reorderNotebook(gamma.id(), null));
-        top = topLevelIds();
+        assertTrue(repo.placeNotebook(gamma.id(), null, null));
+        top = childIds(null);
         assertEquals(gamma.id(), top.get(top.size() - 1));
     }
 
     @Test
-    public void reorderNotebookStaysInsideParentAndRejectsCrossParent() {
+    public void placeNestsBeforeASiblingAndUnnestsBeforeATopLevel() {
         BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
         BoardRepository.NotebookInfo chapter = repo.createNotebook("chapter", shelf.id());
         BoardRepository.NotebookInfo notes = repo.createNotebook("notes", shelf.id());
         BoardRepository.NotebookInfo other = repo.createNotebook("other");
 
-        assertTrue(repo.reorderNotebook(notes.id(), chapter.id()));
-        List<BoardRepository.NotebookInfo> kids = new ArrayList<>();
-        for (BoardRepository.NotebookInfo each : repo.notebooks()) {
-            if (shelf.id().equals(each.parentId())) {
-                kids.add(each);
-            }
-        }
-        assertEquals(notes.id(), kids.get(0).id());
-        assertEquals(chapter.id(), kids.get(1).id());
-        assertFalse(repo.reorderNotebook(notes.id(), other.id()));
-        assertFalse(repo.reorderNotebook(notes.id(), notes.id()));
-        assertFalse(repo.reorderNotebook("missing", chapter.id()));
+        assertTrue(repo.placeNotebook(notes.id(), shelf.id(), chapter.id()));
+        assertEquals(List.of(notes.id(), chapter.id()), childIds(shelf.id()));
+
+        // Nest a top-level notebook as the first child of shelf.
+        assertTrue(repo.placeNotebook(other.id(), shelf.id(), notes.id()));
+        assertEquals(List.of(other.id(), notes.id(), chapter.id()), childIds(shelf.id()));
+
+        // Un-nest chapter to top level, right before shelf.
+        assertTrue(repo.placeNotebook(chapter.id(), null, shelf.id()));
+        assertEquals(List.of(other.id(), notes.id()), childIds(shelf.id()));
+        List<String> top = childIds(null);
+        assertEquals(chapter.id(), top.get(top.indexOf(shelf.id()) - 1));
+
+        // Into shelf, last.
+        assertTrue(repo.placeNotebook(chapter.id(), shelf.id(), null));
+        assertEquals(List.of(other.id(), notes.id(), chapter.id()), childIds(shelf.id()));
     }
 
-    private List<String> topLevelIds() {
+    @Test
+    public void placeAlreadyInSlotWritesNothing() {
+        BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
+        BoardRepository.NotebookInfo chapter = repo.createNotebook("chapter", shelf.id());
+        BoardRepository.NotebookInfo notes = repo.createNotebook("notes", shelf.id());
+        NotebookEntity before = device.db.dao().notebook(chapter.id()).copy();
+        device.tick();
+
+        assertTrue(repo.placeNotebook(chapter.id(), shelf.id(), notes.id()));
+        assertTrue(repo.placeNotebook(notes.id(), shelf.id(), null));
+        assertTrue("already top-level is a no-op", repo.placeNotebook(shelf.id(), null, null));
+
+        NotebookEntity after = device.db.dao().notebook(chapter.id());
+        assertEquals(before.position, after.position);
+        assertEquals(before.updatedAt, after.updatedAt);
+        assertEquals(before.parentId, after.parentId);
+    }
+
+    /**
+     * The no-lost-notebook invariant: a refused place is a pure read. Every
+     * row (parent, position, updatedAt) and the live id set are byte-identical
+     * after the whole list of bad drops.
+     */
+    @Test
+    public void refusedPlacesLeaveEveryRowUntouched() {
+        BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
+        BoardRepository.NotebookInfo chapter = repo.createNotebook("chapter", shelf.id());
+        BoardRepository.NotebookInfo scene = repo.createNotebook("scene", chapter.id());
+        BoardRepository.NotebookInfo other = repo.createNotebook("other");
+        BoardRepository.NotebookInfo gone = repo.createNotebook("gone");
+        repo.deleteNotebook(gone.id());
+        // Two siblings sharing one position key (a sync artefact): no key fits between them.
+        BoardRepository.NotebookInfo twinA = repo.createNotebook("twinA", other.id());
+        BoardRepository.NotebookInfo twinB = repo.createNotebook("twinB", other.id());
+        NotebookEntity twin = device.db.dao().notebook(twinB.id());
+        twin.position = device.db.dao().notebook(twinA.id()).position;
+        device.db.dao().upsertNotebook(twin);
+        String secondTwin = childIds(other.id()).get(1);
+        String snapshot = treeSnapshot();
+        device.tick();
+
+        assertFalse("onto itself", repo.placeNotebook(shelf.id(), shelf.id(), null));
+        assertFalse("into a child", repo.placeNotebook(shelf.id(), chapter.id(), null));
+        assertFalse("into a grandchild", repo.placeNotebook(shelf.id(), scene.id(), null));
+        assertFalse("before a child (parent would be itself)", repo.placeNotebook(shelf.id(), shelf.id(), chapter.id()));
+        assertFalse("missing parent", repo.placeNotebook(chapter.id(), "not-a-notebook", null));
+        assertFalse("into a deleted notebook", repo.placeNotebook(scene.id(), gone.id(), null));
+        assertFalse("before a deleted sibling", repo.placeNotebook(scene.id(), null, gone.id()));
+        assertFalse("sibling under another parent", repo.placeNotebook(chapter.id(), shelf.id(), other.id()));
+        assertFalse("before itself", repo.placeNotebook(chapter.id(), shelf.id(), chapter.id()));
+        assertFalse("missing sibling", repo.placeNotebook(chapter.id(), shelf.id(), "missing"));
+        assertFalse("missing notebook", repo.placeNotebook("missing", null, null));
+        assertFalse("no key between equal positions", repo.placeNotebook(scene.id(), other.id(), secondTwin));
+
+        assertEquals(snapshot, treeSnapshot());
+        // 4 seeds + shelf, chapter, scene, other, twinA, twinB
+        assertEquals(10, repo.notebooks().size());
+    }
+
+    private List<String> childIds(String parentId) {
         ArrayList<String> ids = new ArrayList<>();
         for (BoardRepository.NotebookInfo each : repo.notebooks()) {
-            if (each.parentId() == null) {
+            if (java.util.Objects.equals(each.parentId(), parentId)) {
                 ids.add(each.id());
             }
         }
         return ids;
     }
 
-    @Test
-    public void placeRejectsSelfParentAndDescendants() {
-        BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
-        BoardRepository.NotebookInfo chapter = repo.createNotebook("chapter", shelf.id());
-        BoardRepository.NotebookInfo scene = repo.createNotebook("scene", chapter.id());
-        assertFalse(repo.placeNotebook(shelf.id(), shelf.id()));
-        assertFalse(repo.placeNotebook(shelf.id(), chapter.id()));
-        assertFalse(repo.placeNotebook(shelf.id(), scene.id()));
-        assertFalse(repo.placeNotebook(chapter.id(), "not-a-notebook"));
-        assertEquals(shelf.id(), device.db.dao().notebook(chapter.id()).parentId);
-        assertTrue(repo.placeNotebook(chapter.id(), null));
-        assertNull(device.db.dao().notebook(chapter.id()).parentId);
-        assertEquals(chapter.id(), device.db.dao().notebook(scene.id()).parentId);
-        assertTrue("already top-level is a no-op", repo.placeNotebook(chapter.id(), null));
+    /** Every live row's identity, parent, position and updatedAt, in list order. */
+    private String treeSnapshot() {
+        StringBuilder out = new StringBuilder();
+        for (NotebookEntity row : device.db.dao().liveNotebooks()) {
+            out.append('|').append(row.id).append(':').append(row.parentId).append(':')
+                    .append(row.position).append(':').append(row.updatedAt);
+        }
+        return out.toString();
     }
 
     @Test

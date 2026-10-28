@@ -16,6 +16,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -61,6 +62,7 @@ import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -628,15 +630,30 @@ public final class CanvasActivity extends Activity {
         }
     }
 
-    private List<BoardRepository.NotebookInfo> childrenOf(String parentId) {
-        ArrayList<BoardRepository.NotebookInfo> kids = new ArrayList<>();
-        if (shownNotebooks == null) {
-            return kids;
+    /**
+     * Children by parent, read once from the flat list — the one tree view.
+     * A notebook whose stored parent is not in the list, or that sits on a
+     * parent cycle, is listed at top level, so every live notebook appears in
+     * the menu exactly once no matter what a pointer says.
+     */
+    private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> notebookTree() {
+        List<BoardRepository.NotebookInfo> all = shownNotebooks == null ? List.of() : shownNotebooks;
+        HashMap<String, BoardRepository.NotebookInfo> byId = new HashMap<>();
+        for (BoardRepository.NotebookInfo each : all) {
+            byId.put(each.id(), each);
         }
-        for (BoardRepository.NotebookInfo each : shownNotebooks) {
-            if (Objects.equals(each.parentId(), parentId)) {
-                kids.add(each);
+        HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
+        for (BoardRepository.NotebookInfo each : all) {
+            String parent = byId.containsKey(each.parentId()) ? each.parentId() : null;
+            HashSet<String> seen = new HashSet<>();
+            for (BoardRepository.NotebookInfo up = byId.get(parent);
+                    up != null && seen.add(up.id()); up = byId.get(up.parentId())) {
+                if (up.id().equals(each.id())) {
+                    parent = null;
+                    break;
+                }
             }
+            kids.computeIfAbsent(parent, k -> new ArrayList<>()).add(each);
         }
         return kids;
     }
@@ -667,8 +684,7 @@ public final class CanvasActivity extends Activity {
         if (shownNotebooks == null) {
             shownNotebooks = repository.notebooks();
         }
-        showNotebookHierarchyMenu(activeNotebookButton, drawingArea, null, true, null,
-                id -> openNotebook(id, null));
+        showNotebookHierarchyMenu(null, true, null, id -> openNotebook(id, null));
     }
 
     /**
@@ -1768,25 +1784,6 @@ public final class CanvasActivity extends Activity {
         return targetIndex > 0 && sourceIndex == targetIndex - 1;
     }
 
-    /**
-     * Valid Place under target: a different notebook that is not a descendant
-     * and not already the source's parent.
-     */
-    private boolean canPlaceUnder(String sourceId, String targetId) {
-        if (sourceId == null || targetId == null || sourceId.equals(targetId)) {
-            return false;
-        }
-        BoardRepository.NotebookInfo source = notebookById(sourceId);
-        BoardRepository.NotebookInfo target = notebookById(targetId);
-        if (source == null || target == null) {
-            return false;
-        }
-        if (targetId.equals(source.parentId())) {
-            return false;
-        }
-        return !descendantIds(sourceId).contains(targetId);
-    }
-
     /** Confirm stays visible while the mode chip is up; greyed when the action is a no-op. */
     private void setModeConfirmEnabled(boolean enabled) {
         modeConfirm.setVisibility(View.VISIBLE);
@@ -1986,14 +1983,8 @@ public final class CanvasActivity extends Activity {
         LinearLayout menu = panel();
         menu.setMinimumWidth(Math.max(dp(200), anchor.getWidth()));
         addPanelButton(menu, getString(R.string.rename), 0, () -> showNameForm(id, anchor, null, null));
-        addPanelButton(menu, getString(R.string.place_under), 0, () -> showPlaceUnderMenu(id, anchor));
-        addPanelButton(menu, getString(R.string.make_top_level), 0, () -> {
-            if (repository.placeNotebook(id, null) && trail.contains(id)) {
-                openNotebook(id, null);
-            } else {
-                rebuildNotebookTabs(repository.notebooks());
-            }
-        });
+        addPanelButton(menu, getString(R.string.place_under), 0, () -> showPlaceUnderMenu(id));
+        addPanelButton(menu, getString(R.string.make_top_level), 0, () -> placeNotebook(id, null, null));
         addPanelButton(menu, getString(R.string.delete), 0, () -> confirmDelete(id, anchor));
         showOverlay(menu, anchoredLp(anchor, menu), root);
     }
@@ -2013,43 +2004,42 @@ public final class CanvasActivity extends Activity {
         cancelMode();
         commitDeleteUndo();
         hideLassoMenu();
-        showNotebookHierarchyMenu(slot.moveButton, drawingArea, null, true, slot,
-                notebookId -> movePageToNotebook(live.id, notebookId));
+        showNotebookHierarchyMenu(null, true, slot, notebookId -> movePageToNotebook(live.id, notebookId));
     }
 
     /**
      * Place under parent picker — same hierarchy menu as Move, with self and
      * descendants omitted.
      */
-    private void showPlaceUnderMenu(String notebookId, View anchor) {
+    private void showPlaceUnderMenu(String notebookId) {
         if (notebookId == null || notebookById(notebookId) == null) {
             return;
         }
         HashSet<String> skip = descendantIds(notebookId);
         skip.add(notebookId);
-        showNotebookHierarchyMenu(anchor, root, skip, false, null, parentId -> {
-            if (!canPlaceUnder(notebookId, parentId)) {
-                return;
-            }
-            if (repository.placeNotebook(notebookId, parentId)) {
-                if (trail.contains(notebookId) || notebookId.equals(collectionId)) {
-                    openNotebook(notebookId, null);
-                } else {
-                    rebuildNotebookTabs(repository.notebooks());
-                }
-            }
-        });
+        showNotebookHierarchyMenu(skip, false, null, parentId -> placeNotebook(notebookId, parentId, null));
     }
 
     /**
-     * Shared indented notebook hierarchy for Move destination and Place-under
-     * parent. Panel spans nearly the full drawing-area width; rows pack into
-     * ~180dp columns when the tree is taller than one screen so large libraries
-     * need far less vertical scrolling (v145; lost in v148 tip rollback).
+     * The one tree write from the UI: Make top-level, Place under… and the
+     * menu drag all land here. The repository call is a single row write, so a
+     * refusal leaves every notebook where it was; the tabs reread the truth.
+     */
+    private void placeNotebook(String notebookId, String parentId, String beforeId) {
+        if (!repository.placeNotebook(notebookId, parentId, beforeId)) {
+            showHint(getString(R.string.place_failed), true);
+        }
+        rebuildNotebookTabs(repository.notebooks());
+    }
+
+    /**
+     * Shared indented notebook hierarchy for the chip switcher, Move destination
+     * and Place-under parent. Panel spans nearly the full drawing-area width;
+     * rows pack into ~180dp columns when the tree is taller than one screen so
+     * large libraries need far less vertical scrolling (v145; lost in v148 tip
+     * rollback). Hold a row to drag it: see {@link NotebookDrag}.
      */
     private void showNotebookHierarchyMenu(
-            View anchor,
-            FrameLayout host,
             HashSet<String> skipIds,
             boolean includeNewNotebook,
             PageSlot moveAfter,
@@ -2058,20 +2048,19 @@ public final class CanvasActivity extends Activity {
             shownNotebooks = repository.notebooks();
         }
         // Always lay out in the drawing band so height is the ink area, not the
-        // full window (top bars / Place-under tab anchor must not shrink it).
-        FrameLayout layoutHost = drawingArea != null ? drawingArea : host;
+        // full window (top bars must not shrink it).
         LinearLayout list = hierarchyPanel();
         int margin = dp(8);
-        int hostW = layoutHost.getWidth() > 0 ? layoutHost.getWidth() : root.getWidth();
-        int hostH = layoutHost.getHeight() > 0 ? layoutHost.getHeight() : root.getHeight();
+        int hostW = drawingArea.getWidth() > 0 ? drawingArea.getWidth() : root.getWidth();
+        int hostH = drawingArea.getHeight() > 0 ? drawingArea.getHeight() : root.getHeight();
         int panelW = Math.max(dp(280), hostW - 2 * margin);
         int maxH = Math.max(dp(280), hostH - 2 * margin - list.getPaddingTop() - list.getPaddingBottom());
         int innerW = Math.max(dp(200), panelW - list.getPaddingLeft() - list.getPaddingRight());
 
         ArrayList<HierarchyRow> rows = new ArrayList<>();
-        collectNotebookHierarchy(rows, null, 0, skipIds, onPick);
+        collectNotebookHierarchy(rows, notebookTree(), null, 0, skipIds, onPick);
         if (rows.isEmpty()) {
-            rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null));
+            rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null, null, null));
         }
         if (includeNewNotebook) {
             // Switcher: nest under the open notebook (top-level on Scratchpad).
@@ -2079,8 +2068,10 @@ public final class CanvasActivity extends Activity {
             String parent = moveAfter == null ? notebookKey(collectionId) : null;
             String createParent = parent;
             rows.add(new HierarchyRow(getString(R.string.new_notebook_item), 0,
-                    () -> showNameForm(null, null, createParent, moveAfter)));
+                    () -> showNameForm(null, null, createParent, moveAfter), null, null));
         }
+        NotebookDrag drag = new NotebookDrag(list,
+                () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, onPick));
 
         int colMin = dp(180);
         int rowH = dp(48);
@@ -2100,10 +2091,13 @@ public final class CanvasActivity extends Activity {
             int end = Math.min(rows.size(), start + perCol);
             for (int i = start; i < end; i++) {
                 HierarchyRow row = rows.get(i);
-                if (row.action == null) {
-                    col.addView(panelText(row.label, 14));
+                if (row.action() == null) {
+                    col.addView(panelText(row.label(), 14));
                 } else {
-                    addPanelButton(col, row.label, row.depth, row.action);
+                    Button item = addPanelButton(col, row.label(), row.depth(), row.action());
+                    if (row.id() != null) {
+                        drag.add(item, row);
+                    }
                 }
             }
             columns.addView(col, new LinearLayout.LayoutParams(colW, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -2128,48 +2122,165 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 treeH > maxH ? maxH : LinearLayout.LayoutParams.WRAP_CONTENT);
         list.addView(scroll, scrollLp);
-        showOverlay(list, hierarchyMenuLp(list, layoutHost, panelW, margin), layoutHost);
-    }
-
-    /** Wide multi-column panel: top-centered over the drawing area. */
-    private FrameLayout.LayoutParams hierarchyMenuLp(
-            View content, FrameLayout host, int panelW, int margin) {
-        content.measure(
-                View.MeasureSpec.makeMeasureSpec(panelW, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(host.getHeight(), View.MeasureSpec.AT_MOST));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
+        // Wide multi-column panel: top-centered over the drawing area.
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         lp.topMargin = margin;
-        return lp;
+        showOverlay(list, lp, drawingArea);
     }
 
     private void collectNotebookHierarchy(
             ArrayList<HierarchyRow> rows,
+            HashMap<String, ArrayList<BoardRepository.NotebookInfo>> tree,
             String parentId,
             int depth,
             HashSet<String> skipIds,
             NotebookPick onPick) {
-        for (BoardRepository.NotebookInfo each : childrenOf(parentId)) {
+        for (BoardRepository.NotebookInfo each : tree.getOrDefault(parentId, new ArrayList<>())) {
             if (skipIds != null && skipIds.contains(each.id())) {
                 // skipIds already includes Place-under source descendants.
                 continue;
             }
             String id = each.id();
-            rows.add(new HierarchyRow(each.title(), depth, () -> onPick.onPick(id)));
-            collectNotebookHierarchy(rows, each.id(), depth + 1, skipIds, onPick);
+            rows.add(new HierarchyRow(each.title(), depth, () -> onPick.onPick(id), id, parentId));
+            collectNotebookHierarchy(rows, tree, id, depth + 1, skipIds, onPick);
         }
     }
 
-    private static final class HierarchyRow {
-        final String label;
-        final int depth;
-        final Runnable action;
+    /** {@code id} is null for "+ New notebook" and the empty hint; {@code parentId} is the parent as shown. */
+    private record HierarchyRow(String label, int depth, Runnable action, String id, String parentId) {
+    }
 
-        HierarchyRow(String label, int depth, Runnable action) {
-            this.label = label;
-            this.depth = depth;
-            this.action = action;
+    /**
+     * Hold a notebook row, drag, release. Upper half of a row = before it as a
+     * sibling; lower half = into it as its last child; empty panel space =
+     * top-level, last. The pointer only paints a mark — nothing is written until
+     * the release, and the release is one {@link #placeNotebook} call. A cancel,
+     * or a release outside the panel or over the dragged subtree, writes nothing.
+     */
+    private final class NotebookDrag implements View.OnTouchListener {
+        private final ArrayList<Button> items = new ArrayList<>();
+        private final View panel;
+        private final Runnable reshow;
+        private final int[] at = new int[2];
+        private Button source;
+        private HashSet<String> subtree;
+        private Button over;
+        private boolean into;
+        private boolean inPanel;
+
+        NotebookDrag(View panel, Runnable reshow) {
+            this.panel = panel;
+            this.reshow = reshow;
+        }
+
+        /** A notebook row: holdable, and a drop target. */
+        void add(Button item, HierarchyRow row) {
+            item.setTag(row);
+            item.setOnLongClickListener(v -> start(item));
+            item.setOnTouchListener(this);
+            items.add(item);
+        }
+
+        private boolean start(Button item) {
+            source = item;
+            subtree = descendantIds(rowOf(item).id());
+            subtree.add(rowOf(item).id());
+            item.setPressed(false);
+            item.getParent().requestDisallowInterceptTouchEvent(true);
+            item.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            for (Button each : items) {
+                if (each != item && subtree.contains(rowOf(each).id())) {
+                    each.setAlpha(0.4f);
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                UiClick.play(v.getContext());
+            }
+            if (source == null) {
+                return false;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                hover(event.getRawX(), event.getRawY());
+            } else if (action == MotionEvent.ACTION_UP) {
+                drop();
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                reshow.run();
+            }
+            return true;
+        }
+
+        private void hover(float x, float y) {
+            Button hit = null;
+            boolean lower = false;
+            for (Button each : items) {
+                if (contains(each, x, y)) {
+                    hit = each;
+                    lower = y >= at[1] + each.getHeight() / 2f;
+                    break;
+                }
+            }
+            boolean onPanel = contains(panel, x, y);
+            if (hit == over && lower == into && onPanel == inPanel) {
+                return;
+            }
+            Button was = marked();
+            over = hit;
+            into = lower;
+            inPanel = onPanel;
+            if (was != null) {
+                was.setBackground(null);
+            }
+            Button now = marked();
+            if (now != null) {
+                now.setBackground(over == null ? new Underline(dp(2), dp(8))
+                        : into ? outline()
+                        : new InsetDrawable(new ColorDrawable(Color.BLACK), dp(8), 0, dp(8), now.getHeight() - dp(2)));
+            }
+        }
+
+        /** Over the panel, and not over the dragged notebook or anything under it. */
+        private boolean valid() {
+            return inPanel && (over == null || !subtree.contains(rowOf(over).id()));
+        }
+
+        /** Row carrying the drop mark: the hovered row, or the last row for "top-level, last". */
+        private Button marked() {
+            return !valid() || items.isEmpty() ? null : over != null ? over : items.get(items.size() - 1);
+        }
+
+        private void drop() {
+            if (valid()) {
+                HierarchyRow row = over == null ? null : rowOf(over);
+                placeNotebook(rowOf(source).id(),
+                        row == null ? null : into ? row.id() : row.parentId(),
+                        row == null || into ? null : row.id());
+            }
+            reshow.run();
+        }
+
+        private static HierarchyRow rowOf(Button item) {
+            return (HierarchyRow) item.getTag();
+        }
+
+        /** Screen hit test; leaves the view's screen origin in {@link #at}. */
+        private boolean contains(View view, float x, float y) {
+            view.getLocationOnScreen(at);
+            return x >= at[0] && x < at[0] + view.getWidth() && y >= at[1] && y < at[1] + view.getHeight();
+        }
+
+        private Drawable outline() {
+            GradientDrawable box = new GradientDrawable();
+            box.setCornerRadius(dp(4));
+            box.setColor(Color.WHITE);
+            box.setStroke(dp(1), Color.BLACK);
+            return box;
         }
     }
 
@@ -2221,18 +2332,18 @@ public final class CanvasActivity extends Activity {
     }
 
     private HashSet<String> descendantIds(String id) {
-        HashSet<String> skip = new HashSet<>();
+        HashMap<String, ArrayList<BoardRepository.NotebookInfo>> tree = notebookTree();
+        HashSet<String> out = new HashSet<>();
         ArrayList<String> queue = new ArrayList<>();
         queue.add(id);
         for (int i = 0; i < queue.size(); i++) {
-            for (BoardRepository.NotebookInfo each : childrenOf(queue.get(i))) {
-                if (skip.add(each.id())) {
+            for (BoardRepository.NotebookInfo each : tree.getOrDefault(queue.get(i), new ArrayList<>())) {
+                if (out.add(each.id())) {
                     queue.add(each.id());
                 }
             }
         }
-        skip.remove(id);
-        return skip;
+        return out;
     }
 
     /**
@@ -2316,7 +2427,7 @@ public final class CanvasActivity extends Activity {
         box.addView(panelText(pages == 0
                 ? getString(R.string.delete_notebook_empty)
                 : getResources().getQuantityString(R.plurals.delete_notebook_pages, pages, pages), 13));
-        if (!childrenOf(id).isEmpty()) {
+        if (!descendantIds(id).isEmpty()) {
             box.addView(panelText(getString(R.string.delete_notebook_children), 13));
         }
         addCancelConfirmRow(box, getString(R.string.delete), () -> {
@@ -2676,7 +2787,7 @@ public final class CanvasActivity extends Activity {
         addPanelButton(list, label, 0, action);
     }
 
-    private void addPanelButton(LinearLayout list, String label, int depth, Runnable action) {
+    private Button addPanelButton(LinearLayout list, String label, int depth, Runnable action) {
         Button item = tinyButton(label, 16);
         // Hierarchy indent: 20dp/level (was 16) so nested notebooks read clearly.
         item.setPadding(dp(12 + 20 * depth), 0, dp(12), 0);
@@ -2694,6 +2805,7 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         list.addView(item, lp);
+        return item;
     }
 
     private FrameLayout.LayoutParams centeredLp() {

@@ -109,6 +109,20 @@ WorkManager → push (disk), then pull (skips `holdFlush` sheets).
 | `MovePageTearTest.densePageMovesAtomicallyOntoDoodles` / `PageReorderTest.densePlacePageBeforeKeepsEveryStroke` | Dense atomicity |
 | `PageDeleteTest.*` / `WriteBehindTest.deletingAPageWhileItsWriteIsStuckKeepsItDeleted` | Delete tears one slice; Undo restores; sync waits for commit |
 
+### Notebook tree (a notebook that cannot be reached looks lost)
+
+The tree has one source of truth — each live `notebooks` row's `parent_id` + fractional `position` — and one write, `placeNotebook(id, parent, before)`: a single row upsert in one transaction. Make top-level, Place under… and the menu drag all call it. There is no multi-row rewrite, so there is no partial state to be interrupted: a crash before the release writes nothing, a crash after it finds the complete row. A refused call (parent missing or a cycle through self/descendant, sibling not under that parent, no key between equal positions) is a pure read. Ink is keyed by notebook id, so no tree write can touch a page.
+
+The menu lists every live row exactly once: a notebook whose parent pointer is missing, or that sits on a parent cycle, is shown at top level rather than hidden.
+
+| Test | Claim |
+| --- | --- |
+| `NotebookManagementTest.refusedPlacesLeaveEveryRowUntouched` | Every refusal leaves parent / position / updatedAt of every row byte-identical |
+| `NotebookManagementTest.placeReordersAmongSiblingsWithOneFractionalWrite` | One row write; siblings untouched |
+| `NotebookDragReorderTest.dropOnSelfOrOwnDescendantWritesNothing` / `releaseOutsideThePanelWritesNothing` | Invalid drop is not a drop |
+| `NotebookDragReorderTest.draggingTheOpenNotebookKeepsItOpenWithItsPages` | Tree write never touches ink |
+| `NotebookDragReorderTest.notebookWithUnknownParentIsListedAtTopLevel` | Dangling parent never hides a notebook |
+
 ---
 
 ## Bug 3 — Lost data from bad sync / restore

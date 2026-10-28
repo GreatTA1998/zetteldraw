@@ -163,20 +163,15 @@ public interface BoardRepository {
     void deleteNotebook(String notebookId);
 
     /**
-     * Files the notebook under {@code parentId}, or makes it top-level when
-     * that is null. False when the parent is missing, or is this notebook or
-     * one of its descendants. Already being there changes nothing.
+     * The one tree/order write. Files the notebook under {@code parentId}
+     * (null = top-level) immediately before {@code beforeSiblingId}, or last
+     * among those siblings when that is null. One row (parent + fractional
+     * position) in one transaction, so a refused or failed call leaves the
+     * tree exactly as it was. False when the notebook is gone, the parent is
+     * missing or would close a cycle (self / descendant), or the sibling is
+     * not live under that parent. Already in that slot changes nothing.
      */
-    boolean placeNotebook(String notebookId, String parentId);
-
-    /**
-     * Reorders {@code notebookId} among its siblings so it sits immediately
-     * before {@code beforeSiblingId}, or last among those siblings when that
-     * is null. Uses one fractional {@code position} write (no sibling rewrite).
-     * False when either id is missing, parents differ, or {@code beforeSiblingId}
-     * is the notebook itself. Already in that slot is a no-op success.
-     */
-    boolean reorderNotebook(String notebookId, String beforeSiblingId);
+    boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId);
 
     /**
      * Runs on the UI thread after sync pulled changes in, once per sync pass.

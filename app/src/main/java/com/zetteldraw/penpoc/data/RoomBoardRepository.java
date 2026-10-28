@@ -1277,74 +1277,36 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public boolean placeNotebook(String notebookId, String parentId) {
+    public boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId) {
         synchronized (lock) {
             NotebookEntity row = dao.notebook(notebookId);
-            if (row == null || row.deletedAt != null) {
+            if (row == null || row.deletedAt != null || wouldCycle(notebookId, parentId)) {
                 return false;
             }
-            if (parentId != null) {
-                NotebookEntity parent = dao.notebook(parentId);
-                if (parent == null || parent.deletedAt != null || wouldCycle(notebookId, parentId)) {
-                    return false;
-                }
-            }
-            if (Objects.equals(row.parentId, parentId)) {
-                return true;
-            }
-            row.parentId = parentId;
-            row.position = Positions.after(dao.lastNotebookPosition());
-            row.updatedAt = clock.getAsLong();
-            saveNotebookQueued(row);
-            return true;
-        }
-    }
-
-    @Override
-    public boolean reorderNotebook(String notebookId, String beforeSiblingId) {
-        if (notebookId == null || notebookId.equals(beforeSiblingId)) {
-            return false;
-        }
-        synchronized (lock) {
-            NotebookEntity row = dao.notebook(notebookId);
-            if (row == null || row.deletedAt != null) {
-                return false;
-            }
+            // The slot is read from the live siblings without this notebook, so
+            // the same call works for a reorder, a nest, and an un-nest.
             ArrayList<NotebookEntity> siblings = new ArrayList<>();
             for (NotebookEntity each : dao.liveNotebooks()) {
-                if (Objects.equals(each.parentId, row.parentId)) {
+                if (Objects.equals(each.parentId, parentId) && !each.id.equals(notebookId)) {
                     siblings.add(each);
                 }
             }
-            int from = indexOfNotebook(siblings, notebookId);
-            if (from < 0) {
+            int at = beforeSiblingId == null ? siblings.size() : indexOfNotebook(siblings, beforeSiblingId);
+            if (at < 0) {
                 return false;
             }
-            int insertAt = siblings.size();
-            if (beforeSiblingId != null) {
-                NotebookEntity before = dao.notebook(beforeSiblingId);
-                if (before == null || before.deletedAt != null
-                        || !Objects.equals(before.parentId, row.parentId)) {
-                    return false;
-                }
-                insertAt = indexOfNotebook(siblings, beforeSiblingId);
-                if (insertAt < 0) {
-                    return false;
-                }
+            String left = at > 0 ? siblings.get(at - 1).position : null;
+            String right = at < siblings.size() ? siblings.get(at).position : null;
+            if (left != null && right != null && left.compareTo(right) >= 0) {
+                return false;
             }
-            // Destination index in the list with {@code row} removed.
-            int dest = insertAt > from ? insertAt - 1 : insertAt;
-            if (dest == from) {
+            if (Objects.equals(row.parentId, parentId)
+                    && (left == null || left.compareTo(row.position) < 0)
+                    && (right == null || row.position.compareTo(right) < 0)) {
                 return true;
             }
-            siblings.remove(from);
-            String left = dest > 0 ? siblings.get(dest - 1).position : null;
-            String right = dest < siblings.size() ? siblings.get(dest).position : null;
-            String next = Positions.between(left, right);
-            if (next.equals(row.position)) {
-                return true;
-            }
-            row.position = next;
+            row.parentId = parentId;
+            row.position = Positions.between(left, right);
             row.updatedAt = clock.getAsLong();
             saveNotebookQueued(row);
             return true;
