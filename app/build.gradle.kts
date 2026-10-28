@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v192: hold-and-drag a notebook in the hierarchy menu; one placeNotebook(id, parent, before) tree write.
-        versionCode = 192
-        versionName = "4.71"
+        // Tip v193: the notebook hold ends with the finger, so the menu is rebuilt once and closes again.
+        versionCode = 193
+        versionName = "4.72"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

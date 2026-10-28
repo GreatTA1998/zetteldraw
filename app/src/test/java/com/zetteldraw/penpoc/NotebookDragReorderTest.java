@@ -8,9 +8,11 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
+import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -55,6 +57,7 @@ public class NotebookDragReorderTest {
     private BoardRepository.NotebookInfo notes;
     private ActivityController<CanvasActivity> controller;
     private View root;
+    private long downTime;
 
     @Before
     public void freshRepository() {
@@ -135,9 +138,8 @@ public class NotebookDragReorderTest {
         View panel = panelOf(row);
         int[] at = new int[2];
         panel.getLocationOnScreen(at);
-        assertTrue(row.performLongClick());
-        idle();
-        release(row, at[0] + 2f, at[1] + 2f);
+        hold(row);
+        release(at[0] + 2f, at[1] + 2f);
 
         List<String> top = childIds(null);
         assertEquals(scene.id(), top.get(top.size() - 1));
@@ -146,14 +148,36 @@ public class NotebookDragReorderTest {
     }
 
     @Test
-    public void releaseOutsideThePanelWritesNothing() {
+    public void releaseOutsideThePanelOrACancelWritesNothing() {
         openSwitcherMenu();
         String before = treeSnapshot();
-        TextView row = last(root, "notes");
-        assertTrue(row.performLongClick());
-        idle();
-        release(row, -5f, -5f);
+        hold(last(root, "notes"));
+        release(-5f, -5f);
         assertEquals(before, treeSnapshot());
+
+        hold(last(root, "notes"));
+        long t = SystemClock.uptimeMillis();
+        assertTrue(root.dispatchTouchEvent(MotionEvent.obtain(downTime, t, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)));
+        settle();
+        assertEquals(before, treeSnapshot());
+        controller.pause().stop().destroy();
+    }
+
+    /** Elton, v192: after a drop neither the outside tap nor the chip could close the menu. */
+    @Test
+    public void oneTapDismissesTheMenuAfterADrop() {
+        openSwitcherMenu();
+        drag("notes", "shelf", 0.25f);
+        int[] at = new int[2];
+        panelOf(last(root, "scene")).getLocationOnScreen(at);
+        tap(at[0] - 2f, at[1] + 20f);
+        assertNull("outside tap closes the menu", find(root, "scene"));
+
+        openSwitcherMenu();
+        drag("notes", "shelf", 0.75f);
+        assertTrue(NavClicks.byDescription(root, "Switch notebook").performClick());
+        idle();
+        assertNull("chip tap closes the menu", find(root, "scene"));
         controller.pause().stop().destroy();
     }
 
@@ -234,23 +258,52 @@ public class NotebookDragReorderTest {
         relayout(root);
     }
 
-    /** Long-press the {@code from} row, move onto {@code to} at {@code yFraction} of its height, release. */
+    /** Hold the {@code from} row, move onto {@code to} at {@code yFraction} of its height, release. */
     private void drag(String from, String to, float yFraction) {
-        TextView source = last(root, from);
         TextView target = last(root, to);
-        assertTrue(source.performLongClick());
-        idle();
+        hold(last(root, from));
         int[] at = new int[2];
         target.getLocationOnScreen(at);
-        release(source, at[0] + target.getWidth() / 2f, at[1] + target.getHeight() * yFraction);
+        release(at[0] + target.getWidth() / 2f, at[1] + target.getHeight() * yFraction);
     }
 
-    private void release(View source, float x, float y) {
+    /**
+     * A finger lands on {@code row} through the window and stays past the
+     * long-press timeout, so the row is held the way the framework holds it
+     * (touch targets down the whole view chain), not by calling the listener.
+     */
+    private void hold(TextView row) {
+        int[] at = new int[2];
+        row.getLocationOnScreen(at);
+        downTime = SystemClock.uptimeMillis();
+        assertTrue(root.dispatchTouchEvent(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN,
+                at[0] + row.getWidth() / 2f, at[1] + row.getHeight() / 2f, 0)));
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 50));
+        assertEquals("row is held", Typeface.BOLD, row.getTypeface().getStyle() & Typeface.BOLD);
+    }
+
+    /** The held finger moves to screen point ({@code x}, {@code y}) and lifts. */
+    private void release(float x, float y) {
         long t = SystemClock.uptimeMillis();
-        assertTrue(source.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_MOVE, x, y, 0)));
-        assertTrue(source.dispatchTouchEvent(MotionEvent.obtain(t, t + 1, MotionEvent.ACTION_UP, x, y, 0)));
+        assertTrue(root.dispatchTouchEvent(MotionEvent.obtain(downTime, t, MotionEvent.ACTION_MOVE, x, y, 0)));
+        assertTrue(root.dispatchTouchEvent(MotionEvent.obtain(downTime, t + 1, MotionEvent.ACTION_UP, x, y, 0)));
+        settle();
+    }
+
+    private void tap(float x, float y) {
+        long t = SystemClock.uptimeMillis();
+        assertTrue(root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)));
+        assertTrue(root.dispatchTouchEvent(MotionEvent.obtain(t, t + 1, MotionEvent.ACTION_UP, x, y, 0)));
+        idle();
+    }
+
+    /** After any end of a hold the menu is back exactly once: never a stacked copy nobody can close. */
+    private void settle() {
         idle();
         relayout(root);
+        ArrayList<TextView> copies = new ArrayList<>();
+        collectText(root, "scene", copies);
+        assertEquals("menus on screen", 1, copies.size());
     }
 
     /** The menu frame: parent of the first ScrollView above a row. */

@@ -55,7 +55,7 @@ Seed top-level notebooks: comedy, journal, actions.life, miscellaneous. Scratchp
 | **Reorder** | Snackbar; target = page under viewport midline; Confirm places source **before** target (cross-notebook allowed). Midline past last page (over Create new page) → append. Dest = **open collection**. |
 | **Move** | Hierarchy menu; pick notebook or **+ New notebook**; page appends as newest (page id + move safety kept). |
 | **Place under…** | Same hierarchy menu; pick parent (self/descendants omitted). Sets `parent_id` only — does not merge sheets. |
-| **Hold a notebook row** (any hierarchy menu) | Drag to reorganize: release on the **upper half** of a row = before it (same parent); **lower half** = into it as last child; **empty panel space** = top-level, last. Dragged notebook and its subtree are never targets. One `placeNotebook(id, parent, before)` row write on release; nothing is written before it. |
+| **Hold a notebook row** (any hierarchy menu) | Drag to reorganize: release on the **upper half** of a row = before it (same parent); **lower half** = into it as last child; **empty panel space** = top-level, last. Dragged notebook and its subtree are never targets. One `placeNotebook(id, parent, before)` row write on release; nothing is written before it. The menu reopens once with the new order; outside tap / chip close it as always. |
 | **⋮** | Wipe (confirm) / **Delete page** — real tear-delete (no confirm) + one ~5s Undo snackbar; sync deferred until commit. |
 
 Move / reorder resolve by **page id**; cross-notebook dest rewrite before source tear; Confirm disabled while lists load or on invalid source.

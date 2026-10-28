@@ -2208,10 +2208,8 @@ public final class CanvasActivity extends Activity {
             }
             if (action == MotionEvent.ACTION_MOVE) {
                 hover(event.getRawX(), event.getRawY());
-            } else if (action == MotionEvent.ACTION_UP) {
-                drop();
-            } else if (action == MotionEvent.ACTION_CANCEL) {
-                reshow.run();
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                drop(action == MotionEvent.ACTION_UP);
             }
             return true;
         }
@@ -2255,10 +2253,19 @@ public final class CanvasActivity extends Activity {
             return !valid() || items.isEmpty() ? null : over != null ? over : items.get(items.size() - 1);
         }
 
-        private void drop() {
-            if (valid()) {
+        /**
+         * The hold ends here, before the menu is rebuilt: rebuilding removes
+         * this panel in the middle of the touch dispatch, and the framework
+         * answers that with one more CANCEL to this row. With the hold already
+         * over, that CANCEL is a plain button event (v192 kept the hold, so it
+         * rebuilt the menu a second time under the first — one nobody could close).
+         */
+        private void drop(boolean place) {
+            Button from = source;
+            source = null;
+            if (place && valid()) {
                 HierarchyRow row = over == null ? null : rowOf(over);
-                placeNotebook(rowOf(source).id(),
+                placeNotebook(rowOf(from).id(),
                         row == null ? null : into ? row.id() : row.parentId(),
                         row == null || into ? null : row.id());
             }

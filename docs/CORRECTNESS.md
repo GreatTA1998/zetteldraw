@@ -119,9 +119,10 @@ The menu lists every live row exactly once: a notebook whose parent pointer is m
 | --- | --- |
 | `NotebookManagementTest.refusedPlacesLeaveEveryRowUntouched` | Every refusal leaves parent / position / updatedAt of every row byte-identical |
 | `NotebookManagementTest.placeReordersAmongSiblingsWithOneFractionalWrite` | One row write; siblings untouched |
-| `NotebookDragReorderTest.dropOnSelfOrOwnDescendantWritesNothing` / `releaseOutsideThePanelWritesNothing` | Invalid drop is not a drop |
+| `NotebookDragReorderTest.dropOnSelfOrOwnDescendantWritesNothing` / `releaseOutsideThePanelOrACancelWritesNothing` | Invalid drop is not a drop |
 | `NotebookDragReorderTest.draggingTheOpenNotebookKeepsItOpenWithItsPages` | Tree write never touches ink |
 | `NotebookDragReorderTest.notebookWithUnknownParentIsListedAtTopLevel` | Dangling parent never hides a notebook |
+| `NotebookDragReorderTest.oneTapDismissesTheMenuAfterADrop` (+ every release in that suite) | The hold ends with the finger: after a drop there is exactly one menu, and the outside tap or chip closes it (v192 stacked a second, unclosable copy) |
 
 ---
 
