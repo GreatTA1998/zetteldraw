@@ -475,9 +475,7 @@ final class PageInkView extends FrameLayout {
         if (next != tool) {
             return;
         }
-        // Chrome already moved. A stroke already down keeps classification via
-        // strokeTool; bouncing raw here would drop the live overlay. closeStroke
-        // pushes when firmwareTool lags tool (toolLag).
+        // strokeTool keeps an open stroke; closeStroke pushes on toolLag.
         if (strokeOpen) {
             return;
         }
@@ -485,32 +483,16 @@ final class PageInkView extends FrameLayout {
     }
 
     /**
-     * Pushes {@link #tool} to TouchHelper. Eraser dropping scribble uses a full
-     * frozen-ink frame (overlay blanking). Other style changes go through
-     * {@link #syncRaw}; {@link SurfaceWorker} bounces raw off→on when stroke
-     * identity changes so Boox cannot keep fountain after a pen stroke
-     * (pen→lasso). Do not reintroduce a second chrome flag — {@link ToolController}
-     * remains the only selected-tool entry.
+     * One path for every tool (no eraser twin): full frame holds raw off and
+     * re-pushes frozen ink; {@link #onFramePainted} then syncs the new style.
+     * Also refreshes e-ink tool underlines after a stroke (pen-lasso-tool-switch).
      */
     private void pushToolStyle() {
-        // Boox: after ink, in-place setStyle while raw stays on can leave fountain.
-        // Any tool style change with !strokeOpen must reach SurfaceWorker (eraser
-        // full-frame already bounces via raw off). Tests:
-        // ToolSwitchTest.afterPenStrokeLassoBouncesRawAndGetsDash.
-        boolean droppingScribble = scribbleRenderOn() && tool == Tool.ERASER;
         firmwareTool = tool;
-        if (droppingScribble && surfaceVisible() && surfaceView.getWidth() > 0) {
-            // Full frame holds raw drawing off until the bitmaps are painted,
-            // then onFramePainted syncs the eraser style with drawing back on.
-            requestFrame(true, null, null);
-        } else {
-            syncRaw();
+        requestFrame(true, null, null);
+        if (fullFrameId == 0) {
+            syncRaw(); // surface not ready — style only
         }
-    }
-
-    /** Whether the current firmware snapshot would leave the scribble overlay painting. */
-    private boolean scribbleRenderOn() {
-        return firmwareTool != Tool.ERASER && !eraseRenderOff;
     }
 
     Tool tool() {
@@ -927,7 +909,7 @@ final class PageInkView extends FrameLayout {
         }
     }
 
-    /** The pen is up. Turn fountain render back on after the side button. */
+    /** The pen is up. Side-button only restores render; a deferred tool tap full-frames. */
     private void closeStroke() {
         boolean renderOff = eraseRenderOff;
         boolean toolLag = firmwareTool != tool;
@@ -936,8 +918,10 @@ final class PageInkView extends FrameLayout {
         penLifted = false;
         pointsCommitted = false;
         eraseRenderOff = false;
-        if (renderOff || toolLag) {
+        if (toolLag) {
             pushToolStyle();
+        } else if (renderOff) {
+            syncRaw();
         }
     }
 

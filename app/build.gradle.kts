@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v180: pen→lasso after stroke bounces raw so Boox gets DASH.
-        versionCode = 180
-        versionName = "4.59"
+        // Tip v181: one full-frame tool path (delete eraser-only twin).
+        versionCode = 181
+        versionName = "4.60"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

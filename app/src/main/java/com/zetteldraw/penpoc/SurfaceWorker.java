@@ -368,16 +368,6 @@ final class SurfaceWorker {
         // and the stroke style the firmware last had (the lasso dash survives a
         // disable). The snapshot style is written after every enable and every
         // disable, so it is never left behind and an enable is never last.
-        //
-        // Boox also ignores in-place setStyle after ink while raw stays on
-        // (pen→lasso after a stroke leaves fountain). When stroke identity
-        // changes with raw already on, bounce disable→enable so the next
-        // enable rewrites the snapshot. Render-only changes (side-button
-        // erase) must not bounce — disabling would drop the live stroke.
-        // See docs/pen-lasso-tool-switch.md; ToolSwitchTest.afterPenStroke…
-        if (enabled && on && st != null && strokeIdentityDiffers(st, style)) {
-            disableRaw(h);
-        }
         if (on && !enabled) {
             h.setRawDrawingEnabled(true);
             // Enabling raw drawing resets the side-button eraser channel.
@@ -398,20 +388,6 @@ final class SurfaceWorker {
         if (write != null && !write.equals(style)) {
             writeStyle(h, write);
         }
-    }
-
-    /** Fountain/dash/brush/width/color — not render-only (side-button erase). */
-    private static boolean strokeIdentityDiffers(Style next, Style applied) {
-        if (applied == null) {
-            return next != null;
-        }
-        if (next == null) {
-            return true;
-        }
-        return next.strokeStyle != applied.strokeStyle
-                || next.brush != applied.brush
-                || next.color != applied.color
-                || Float.compare(next.width, applied.width) != 0;
     }
 
     private void ensureDevice(Rect lim, List<Rect> exc) {
