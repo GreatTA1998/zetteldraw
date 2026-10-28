@@ -367,7 +367,7 @@ public final class CanvasActivity extends Activity {
 
         setContentView(root);
         repository.addRemoteChangeListener(remoteChanged);
-        tools.bind(penButton, eraserButton, lassoButton);
+        tools.bind(penButton, eraserButton, lassoButton, topBar);
         tools.setTool(PageInkView.Tool.PEN);
         syncHistory();
         // (1) App shell only. Default selection = Scratchpad chrome; no open yet.
@@ -499,7 +499,11 @@ public final class CanvasActivity extends Activity {
         });
         onTap(penButton, v -> {
             dismissOverlay();
-            tools.setTool(PageInkView.Tool.PEN);
+            if (tools.tool() == PageInkView.Tool.PEN) {
+                tools.reassert();
+            } else {
+                tools.setTool(PageInkView.Tool.PEN);
+            }
         });
         onTap(eraserButton, v -> {
             dismissOverlay();
@@ -3217,13 +3221,18 @@ public final class CanvasActivity extends Activity {
 
     /**
      * A black bar along the bottom edge when selected. When not selected, paints
-     * the same slot white so e-ink clears the previous mark.
+     * the same slot white so e-ink clears the previous mark (drawing nothing
+     * left a stuck Pen underline while Lasso was active).
      */
     private static final class Underline extends Drawable {
         private final Paint paint = new Paint();
         private final int thickness;
         private final int inset;
         private final boolean selected;
+
+        Underline(int thickness, int inset) {
+            this(thickness, inset, true);
+        }
 
         Underline(int thickness, int inset, boolean selected) {
             this.thickness = thickness;

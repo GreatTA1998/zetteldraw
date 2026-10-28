@@ -62,9 +62,6 @@ final class SurfaceWorker {
         void setRawDrawingRenderEnabled(boolean enabled);
 
         void enableSideBtnErase(boolean enabled);
-
-        /** A stroke leaves the panel dropping every non-ink update until this is called. */
-        void leaveScribbleMode();
     }
 
     /** How live ink looks; applied as a whole whenever it changes or the pen comes on. */
@@ -134,7 +131,10 @@ final class SurfaceWorker {
                 merged = new Rect(area);
                 merged.union(newer.area);
             }
-            return new Frame(newer.id, full || newer.full, merged, newer.mode != null ? newer.mode : mode,
+            // onFramePainted releases the pen only for the full frame's id; a pen-up
+            // partial folded in after it must not take that id, or the pen stays off.
+            return new Frame(full && !newer.full ? id : newer.id, full || newer.full, merged,
+                    newer.mode != null ? newer.mode : mode,
                     newer.bitmaps, newer.lefts, newer.tops, newer.box, newer.boxPaint);
         }
     }
@@ -389,12 +389,7 @@ final class SurfaceWorker {
             write = new Style(write.strokeStyle, write.width, write.color, write.brush, false);
         }
         if (write != null && !write.equals(style)) {
-            // A stroke leaves the panel dropping every non-ink update (scribble mode), and the
-            // SDK leaves that mode only when render goes off — so without this a pen↔lasso
-            // switch never shows its toolbar underline on glass.
-            h.leaveScribbleMode();
-            h.setStyle(write);
-            style = write;
+            writeStyle(h, write);
         }
     }
 
@@ -432,6 +427,11 @@ final class SurfaceWorker {
         h.setRawDrawingRenderEnabled(false);
         enabled = false;
         style = null;
+    }
+
+    private void writeStyle(RawPen h, Style st) {
+        h.setStyle(st);
+        style = st;
     }
 
     /** TouchHelper behind {@link RawPen}. Every call is timed like the old direct path. */
@@ -492,11 +492,6 @@ final class SurfaceWorker {
         @Override
         public void enableSideBtnErase(boolean on) {
             call("enableSideBtnErase", () -> helper.enableSideBtnErase(on));
-        }
-
-        @Override
-        public void leaveScribbleMode() {
-            call("leaveScribbleMode", () -> EpdController.leaveScribbleMode(surfaceView));
         }
     }
 

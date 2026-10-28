@@ -1,5 +1,6 @@
 package com.zetteldraw.penpoc;
 
+import android.view.View;
 import android.widget.ImageButton;
 
 /**
@@ -7,9 +8,7 @@ import android.widget.ImageButton;
  *
  * <p>Chrome underline, {@link PageInkView#tool()}, and the TouchHelper stroke style
  * (via {@link PageInkView#setTool}) all change through {@link #setTool}. There is no
- * separate "button selected" flag that can drift from the ink tool enum. Getting the
- * restyled buttons onto e-ink glass after a stroke is the surface worker's job (it leaves
- * scribble mode on every style write), not extra view invalidation here.
+ * separate "button selected" flag that can drift from the ink tool enum.
  */
 final class ToolController {
     interface Host {
@@ -24,16 +23,18 @@ final class ToolController {
     private ImageButton penButton;
     private ImageButton eraserButton;
     private ImageButton lassoButton;
+    private View toolbar;
 
     ToolController(PageInkView ink, Host host) {
         this.ink = ink;
         this.host = host;
     }
 
-    void bind(ImageButton pen, ImageButton eraser, ImageButton lasso) {
+    void bind(ImageButton pen, ImageButton eraser, ImageButton lasso, View toolbar) {
         this.penButton = pen;
         this.eraserButton = eraser;
         this.lassoButton = lasso;
+        this.toolbar = toolbar;
     }
 
     /** Authoritative selected tool — same value chrome and {@link PageInkView} share. */
@@ -56,6 +57,15 @@ final class ToolController {
         syncChrome();
     }
 
+    /**
+     * Re-push the current tool to TouchHelper without changing selection.
+     * Used when Pen is re-tapped so a stuck lasso dash cannot linger.
+     */
+    void reassert() {
+        ink.setTool(tool());
+        syncChrome();
+    }
+
     /** Restyle buttons from {@link PageInkView#tool()} (e.g. after a test-only ink change). */
     void syncChrome() {
         PageInkView.Tool selected = ink.tool();
@@ -65,5 +75,19 @@ final class ToolController {
         host.styleToolButton(penButton, selected == PageInkView.Tool.PEN);
         host.styleToolButton(eraserButton, selected == PageInkView.Tool.ERASER);
         host.styleToolButton(lassoButton, selected == PageInkView.Tool.LASSO);
+        // Style changes can briefly disable raw drawing; keep the toolbar pressable.
+        penButton.setEnabled(true);
+        penButton.setClickable(true);
+        eraserButton.setEnabled(true);
+        eraserButton.setClickable(true);
+        lassoButton.setEnabled(true);
+        lassoButton.setClickable(true);
+        penButton.invalidate();
+        eraserButton.invalidate();
+        lassoButton.invalidate();
+        if (toolbar != null) {
+            toolbar.invalidate();
+            toolbar.postInvalidate();
+        }
     }
 }

@@ -480,20 +480,19 @@ final class PageInkView extends FrameLayout {
     }
 
     /**
-     * The firmware follows the button. Raw drawing stays as it is; only the
-     * snapshot changes — except when that snapshot turns scribble render off.
-     * On Boox, {@code setRawDrawingRenderEnabled(false)} drops the live overlay
-     * (and often refreshes the panel). Without a full bitmap frame in the same
-     * breath, every stroke vanishes from the glass while still sitting in
-     * memory. Keep the two display layers in lockstep: suppress scribble only
-     * together with a re-push of frozen ink.
+     * The firmware follows the button. Leaving live ink for another tool goes
+     * through a full frame, for every tool the same way: on Boox a stroke leaves
+     * the panel ignoring the toolbar until raw drawing goes off, and
+     * {@code setRawDrawingRenderEnabled(false)} drops the live overlay — without a
+     * full bitmap frame in the same breath, every stroke vanishes from the glass
+     * while still sitting in memory.
      */
     private void pushToolStyle() {
-        boolean droppingScribble = scribbleRenderOn() && tool == Tool.ERASER;
+        boolean droppingScribble = scribbleRenderOn() && tool != firmwareTool;
         firmwareTool = tool;
         if (droppingScribble && surfaceVisible() && surfaceView.getWidth() > 0) {
             // Full frame holds raw drawing off until the bitmaps are painted,
-            // then onFramePainted syncs the eraser style with drawing back on.
+            // then onFramePainted syncs the new style with drawing back on.
             requestFrame(true, null, null);
         } else {
             syncRaw();

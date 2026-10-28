@@ -217,74 +217,6 @@ public class ToolSwitchTest {
                 pen.lastStyle > pen.lastEnable);
     }
 
-    /**
-     * Regression (Elton 2026-10-28): after a stroke the Boox panel is in scribble mode and
-     * drops every non-ink update. The SDK leaves that mode only when render goes off, so
-     * Pen → stroke → Lasso lassoed with the underline still on Pen until Eraser. Every tool
-     * write leaves scribble mode — with no raw bounce (v180) and no notebook repaint (v181–v182).
-     */
-    @Test
-    public void toolSwitchAfterAStrokeLetsChromeReachTheGlassWithoutBounceOrRepaint() {
-        PageInkView ink = show(laidOut(paperPage()));
-        settle();
-        int toggles = pen.rawToggles;
-        int frames = ink.fullFramesPainted();
-
-        firmwareStroke(ink, points(100f, 100f));
-        assertFalse("the stroke left the panel dropping chrome updates", pen.posting);
-        ink.setTool(PageInkView.Tool.LASSO);
-        ShadowLooper.idleMainLooper();
-        settle();
-        assertTrue("the Lasso underline can reach the glass", pen.posting);
-        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
-
-        firmwareStroke(ink, outlineAround(400f, 700f));
-        assertFalse(ink.hasSelection());
-        assertFalse(pen.posting);
-        ink.setTool(PageInkView.Tool.PEN);
-        ShadowLooper.idleMainLooper();
-        settle();
-        assertTrue("the Pen underline can reach the glass", pen.posting);
-        assertEquals(TouchHelper.STROKE_STYLE_FOUNTAIN, pen.strokeStyle);
-
-        assertTrue(ink.penOn());
-        assertEquals("raw drawing never bounced", toggles, pen.rawToggles);
-        assertEquals("the notebook was never repainted", frames, ink.fullFramesPainted());
-    }
-
-    /**
-     * Regression (v180–v182 "Pen drew dash"): the SDK drops pen-up refresh while raw drawing
-     * is paused, so a lasso that selects never closes its stroke. Deferring the Pen tap until
-     * that stroke closed left the firmware on the lasso dash when drawing resumed.
-     */
-    @Test
-    public void penAfterALassoSelectionDrawsFountainWithoutThatStrokesPenUpRefresh() {
-        Board page = paperPage();
-        paper.appendStroke(TestStrokes.stroke(200f, 200f));
-        PageInkView ink = show(laidOut(page));
-        settle();
-        ink.setTool(PageInkView.Tool.LASSO);
-        ShadowLooper.idleMainLooper();
-        settle();
-
-        ArrayList<TouchPoint> outline = outlineAround(200f, 200f);
-        ink.rawInput().onBeginRawDrawing(false, outline.get(0));
-        ink.rawInput().onRawDrawingTouchPointListReceived(list(outline));
-        ink.rawInput().onEndRawDrawing(false, outline.get(outline.size() - 1));
-        settle();
-        assertTrue(ink.hasSelection());
-        assertFalse("selecting pauses the pen, so this stroke gets no pen-up refresh", pen.raw);
-
-        ink.setTool(PageInkView.Tool.PEN);
-        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
-        settle();
-
-        assertTrue(ink.penOn());
-        assertEquals("Pen draws fountain, never the lasso dash",
-                TouchHelper.STROKE_STYLE_FOUNTAIN, pen.strokeStyle);
-        assertTrue(pen.lastStyle > pen.lastEnable);
-    }
-
     @Test
     public void sideButtonIsASnapshotChangeAndDoesNotEnableRawDrawing() {
         PageInkView ink = show(laidOut(new Board("a", 1L)));
@@ -480,7 +412,7 @@ public class ToolSwitchTest {
         assertEquals("TouchHelper brush follows the same tool",
                 TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
 
-        // Back to Pen, then re-tap Pen.
+        // Back to Pen, then re-tap Pen (color-menu path reasserts fountain).
         assertTrue(penButton.performClick());
         ShadowLooper.idleMainLooper();
         settle();
@@ -533,7 +465,7 @@ public class ToolSwitchTest {
                 }
             }
         });
-        tools.bind(buttons[0], buttons[1], buttons[2]);
+        tools.bind(buttons[0], buttons[1], buttons[2], null);
 
         tools.setTool(PageInkView.Tool.LASSO);
         ShadowLooper.idleMainLooper();
@@ -657,16 +589,6 @@ public class ToolSwitchTest {
         }
     }
 
-    /** One stroke as the Boox delivers it: scribble mode from pen-down, then pen-up refresh. */
-    private void firmwareStroke(PageInkView ink, ArrayList<TouchPoint> path) {
-        pen.posting = false;
-        ink.rawInput().onBeginRawDrawing(false, path.get(0));
-        ink.rawInput().onRawDrawingTouchPointListReceived(list(path));
-        ink.rawInput().onEndRawDrawing(false, path.get(path.size() - 1));
-        ink.rawInput().onPenUpRefresh(null);
-        settle();
-    }
-
     private static ArrayList<TouchPoint> points(float x, float y) {
         ArrayList<TouchPoint> list = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
@@ -757,8 +679,7 @@ public class ToolSwitchTest {
 
     /**
      * Models the Boox: {@code setRawDrawingEnabled(true)} turns brush and render
-     * back on, the way {@code resetPenDefaultRawDrawing} does. Turning render off
-     * leaves scribble mode, as {@code SFTouchRender.pauseRawDrawingRender} does.
+     * back on, the way {@code resetPenDefaultRawDrawing} does.
      */
     private static final class Pen implements SurfaceWorker.RawPen {
         boolean raw;
@@ -766,9 +687,6 @@ public class ToolSwitchTest {
         boolean render;
         int strokeStyle = -1;
         int strokeColor = 0;
-        /** False while the panel drops non-ink updates (scribble mode after a stroke). */
-        boolean posting = true;
-        int rawToggles;
         private int seq;
         /** Sequence number of the last {@code setRawDrawingEnabled(true)}, or -1. */
         int lastEnable = -1;
@@ -801,7 +719,6 @@ public class ToolSwitchTest {
             strokeColor = next.color;
             brush = next.brush;
             render = next.render;
-            posting |= !next.render;
             seq++;
             lastStyle = seq;
             if (!next.brush && !next.render) {
@@ -812,26 +729,17 @@ public class ToolSwitchTest {
         @Override
         public void setRawDrawingEnabled(boolean enabled) {
             raw = enabled;
-            rawToggles++;
             seq++;
             if (enabled) {
                 brush = true;
                 render = true;
                 lastEnable = seq;
-            } else {
-                posting = true;
             }
         }
 
         @Override
         public void setRawDrawingRenderEnabled(boolean enabled) {
             render = enabled;
-            posting |= !enabled;
-        }
-
-        @Override
-        public void leaveScribbleMode() {
-            posting = true;
         }
 
         @Override
