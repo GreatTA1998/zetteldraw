@@ -475,21 +475,28 @@ final class PageInkView extends FrameLayout {
         if (next != tool) {
             return;
         }
-        // The button and the firmware style stay the same tool. A stroke already
-        // down keeps the tool it started with via strokeTool, captured at pen-down.
+        // Chrome already moved. A stroke already down keeps classification via
+        // strokeTool; bouncing raw here would drop the live overlay. closeStroke
+        // pushes when firmwareTool lags tool (toolLag).
+        if (strokeOpen) {
+            return;
+        }
         pushToolStyle();
     }
 
     /**
-     * The firmware follows the button. Raw drawing stays as it is; only the
-     * snapshot changes — except when that snapshot turns scribble render off.
-     * On Boox, {@code setRawDrawingRenderEnabled(false)} drops the live overlay
-     * (and often refreshes the panel). Without a full bitmap frame in the same
-     * breath, every stroke vanishes from the glass while still sitting in
-     * memory. Keep the two display layers in lockstep: suppress scribble only
-     * together with a re-push of frozen ink.
+     * Pushes {@link #tool} to TouchHelper. Eraser dropping scribble uses a full
+     * frozen-ink frame (overlay blanking). Other style changes go through
+     * {@link #syncRaw}; {@link SurfaceWorker} bounces raw off→on when stroke
+     * identity changes so Boox cannot keep fountain after a pen stroke
+     * (pen→lasso). Do not reintroduce a second chrome flag — {@link ToolController}
+     * remains the only selected-tool entry.
      */
     private void pushToolStyle() {
+        // Boox: after ink, in-place setStyle while raw stays on can leave fountain.
+        // Any tool style change with !strokeOpen must reach SurfaceWorker (eraser
+        // full-frame already bounces via raw off). Tests:
+        // ToolSwitchTest.afterPenStrokeLassoBouncesRawAndGetsDash.
         boolean droppingScribble = scribbleRenderOn() && tool == Tool.ERASER;
         firmwareTool = tool;
         if (droppingScribble && surfaceVisible() && surfaceView.getWidth() > 0) {

@@ -133,6 +133,46 @@ public class ToolSwitchTest {
         assertTrue(pen.lastStyle > pen.lastEnable);
     }
 
+    /**
+     * Regression (Elton ~v179): Pen → draw → Lasso left fountain on Boox because
+     * style was written in place while raw stayed on. Eraser “fixed” it by
+     * bouncing raw via the full-frame path. Pen→lasso after a stroke must
+     * disable→enable so DASH is rewritten after enable.
+     */
+    @Test
+    public void afterPenStrokeLassoBouncesRawAndGetsDash() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        assertEquals(TouchHelper.STROKE_STYLE_FOUNTAIN, pen.strokeStyle);
+        assertTrue(ink.penOn());
+        int enableBeforeStroke = pen.lastEnable;
+
+        ArrayList<TouchPoint> path = points(120f, 180f);
+        ink.rawInput().onBeginRawDrawing(false, path.get(0));
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(path));
+        ink.rawInput().onPenUpRefresh(null);
+        ShadowLooper.idleMainLooper();
+        settle();
+        assertEquals(PageInkView.Tool.PEN, ink.tool());
+        assertEquals(1, paper.strokes().size());
+        assertEquals(enableBeforeStroke, pen.lastEnable);
+
+        int enableAfterStroke = pen.lastEnable;
+        ink.setTool(PageInkView.Tool.LASSO);
+        ShadowLooper.idleMainLooper();
+        settle();
+
+        assertEquals(PageInkView.Tool.LASSO, ink.tool());
+        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
+        assertTrue("pen→lasso after a stroke must bounce raw (disable→enable)",
+                pen.lastEnable > enableAfterStroke);
+        assertTrue("DASH must be written after the bounce enable",
+                pen.lastStyle > pen.lastEnable);
+        assertTrue(ink.penOn());
+        assertTrue(pen.raw);
+    }
+
     @Test
     public void finishingALassoMoveKeepsLassoToolAndDash() {
         Board page = paperPage();
