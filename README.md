@@ -247,3 +247,4 @@ Then point `implementation` at `files("libs/onyxsdk-pen-1.5.5.aar")` plus the tr
 - `server/` — sync service, shared SQL migrations, live-writer lease, web endpoints (Ready ink bytes), docker-compose.
 - `web/` — Next.js read-only overview + Hand off Settings ceremony.
 - `docs/CORRECTNESS.md` — invariants, concurrency model, tests, non-guarantees, and **Scale** (heap / sync payload / OOM envelope) for the three irreversible bugs.
+- `docs/compact-backup.md` — Settings → Compact & back-up to cloud: the sidecar / fixed-point / swap gate and the INSERT-only Supabase bucket.

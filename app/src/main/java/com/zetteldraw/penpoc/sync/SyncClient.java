@@ -270,7 +270,8 @@ public final class SyncClient {
         return text;
     }
 
-    private static String readAll(InputStream in) throws IOException {
+    /** Drains a response body (null when there is none) as UTF-8; shared with GoogleAuth and SupabaseBackup. */
+    static String readAll(InputStream in) throws IOException {
         return new String(readBytes(in), StandardCharsets.UTF_8.name());
     }
 

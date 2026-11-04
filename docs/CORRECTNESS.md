@@ -200,7 +200,7 @@ Orders of magnitude for **one notebook** (Scratchpad counts). “Strokes” = in
 | **~1 000 pages** or dense ink (log ~10–20 MB; prod Scratchpad ~14 MB) | **Degrades** — full log + stroke list resident; multiple opened notebooks stack | **OK for Prepare/push heap** (streamed PUT) — still pays full upload time; pull holds one ~14 MB `byte[]` | **Degrades** — paper lasso/erase O(all strokes); may hitch on lift | **Degrades** — tear/appendMoved copies grow with density + log size; still prefer both-intact over drop | **Mostly OK** — 3 bitmaps; dense-page rebuild O(page strokes) | **Degrades** — whole-log re-upload each change; minutes possible on slow links |
 | **~10 000 pages** or log tens of MB→100 MB+ | **Likely fail / severe degrade** — open/replay + retained sheets vs ~256 MB heap | **Push path OK-ish** (stream); **open / pull / flush still OOM risk** when a full `byte[]` + stroke list + copies coexist | **Degrades → unusable** — O(n) walks on huge stroke lists | **Fail risk** — large intermediate arrays during tear/rewrite | Open/replay may OOM before UI settles | Drain can take very long; process may die on flush/pull before `outbox == 0` |
 
-**Beyond:** no compaction/GC of notebook logs; append-only `.zdl` only grows. Splitting Scratchpad / archiving pages is an operational mitigation, not a product guarantee.
+**Beyond:** the append-only `.zdl` only grows between runs of Settings → **Compact & back-up to cloud** (v195, manual; sidecar + proven-equal swap, see [compact-backup.md](compact-backup.md)); there is no automatic GC. Splitting Scratchpad / archiving pages remains an operational mitigation, not a product guarantee.
 
 ### Guaranteed vs degrades vs fails (scale)
 

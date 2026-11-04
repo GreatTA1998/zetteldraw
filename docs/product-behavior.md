@@ -85,6 +85,8 @@ Move / reorder resolve by **page id**; cross-notebook dest rewrite before source
 
 Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
 
+**Compact & back-up to cloud** (Settings, v195, manual): rewrites each log to header + live strokes in a sidecar, uploads it to the private Supabase `backup` bucket (INSERT-only key fetched at run time), and swaps the live `.zdl` only when the sidecar replayed to the same ink and the upload echoed its sha — otherwise nothing changes. Ends with `before → after (n% smaller) · x of y backed up`. Details: [compact-backup.md](./compact-backup.md).
+
 ---
 
 ## Web companion (read-only)

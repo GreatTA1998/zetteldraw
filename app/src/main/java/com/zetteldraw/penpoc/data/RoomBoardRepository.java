@@ -1154,6 +1154,25 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    /**
+     * Settings → Compact &amp; back-up over every live ink log. Blocks the
+     * calling background thread for the whole pass; the gate that keeps live
+     * ink safe is {@link InkCompaction}. {@code cloudPrefix} is this run's
+     * folder ({@code <deviceId>/<utc time>}).
+     */
+    public InkCompaction.Report compactAndBackUp(InkCompaction.Uploader uploader, String cloudPrefix,
+                                                 Consumer<String> progress) {
+        LinkedHashMap<String, String> labels = new LinkedHashMap<>();
+        synchronized (lock) {
+            for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                NotebookEntity notebook = row.notebookId == null ? null : dao.notebook(row.notebookId);
+                labels.put(row.id, row.notebookId == null ? "Scratchpad"
+                        : notebook == null || notebook.title.isEmpty() ? row.notebookId : notebook.title);
+            }
+        }
+        return new InkCompaction(sheetStore, ink, writer, uploader, progress).run(labels, cloudPrefix);
+    }
+
     @Override
     public void queuePlaceholderSeedsForUpload() {
         synchronized (lock) {

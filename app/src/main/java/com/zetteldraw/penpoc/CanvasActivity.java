@@ -50,6 +50,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.zetteldraw.penpoc.data.BoardRepository;
+import com.zetteldraw.penpoc.data.InkCompaction;
 import com.zetteldraw.penpoc.data.RoomBoardRepository;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
@@ -58,6 +59,7 @@ import com.zetteldraw.penpoc.nav.CollectionOpen;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
+import com.zetteldraw.penpoc.sync.SupabaseBackup;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 
@@ -100,8 +102,9 @@ public final class CanvasActivity extends Activity {
     private FrameLayout drawingArea;
     /** In-window menu or form (Move, notebook menu, name, delete confirm). */
     private FrameLayout overlay;
-    /** Blocks double-tap Prepare transfer while a pass is already running. */
+    /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
@@ -2605,6 +2608,14 @@ public final class CanvasActivity extends Activity {
             box.addView(panelText(prepareBlockReason, 11));
         }
 
+        Button compact = tinyButton(getString(R.string.settings_compact_backup), 15);
+        styleButton(compact, true);
+        onTap(compact, v -> startCompactBackup(compact, statusLine));
+        LinearLayout.LayoutParams compactLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        compactLp.topMargin = dp(8);
+        box.addView(compact, compactLp);
+
         Button launchLog = tinyButton(getString(R.string.settings_launch_log), 15);
         styleButton(launchLog, true);
         onTap(launchLog, v -> showLaunchLog());
@@ -2726,6 +2737,67 @@ public final class CanvasActivity extends Activity {
                 }
             });
         });
+    }
+
+    /**
+     * Settings → Compact &amp; back-up to cloud: {@link InkCompaction} over every
+     * notebook, uploads straight to Supabase, then the before → after line.
+     * Live ink is untouched unless a sidecar proved equal and was uploaded.
+     */
+    private void startCompactBackup(Button button, TextView statusLine) {
+        if (!compactInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        commitDeleteUndo();
+        final int generation = settingsGeneration;
+        button.setEnabled(false);
+        button.setAlpha(0.35f);
+        statusLine.setVisibility(View.VISIBLE);
+        statusLine.setText(R.string.settings_compact_working);
+        String deviceId = SyncConfig.load(this).deviceId();
+        Thread work = new Thread(() -> {
+            String result;
+            try {
+                SupabaseBackup cloud = SupabaseBackup.load();
+                if (cloud == null) {
+                    result = getString(R.string.settings_compact_not_configured);
+                } else {
+                    String time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
+                            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
+                    InkCompaction.Report r = ZettelData.repository(this).compactAndBackUp(
+                            cloud, deviceId + "/" + time, msg ->
+                            runOnUiThread(() -> {
+                                if (generation == settingsGeneration) {
+                                    statusLine.setText(msg);
+                                }
+                            }));
+                    int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
+                    StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
+                            InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, r.backedUp, r.total));
+                    for (String problem : r.problems) {
+                        text.append('\n').append(problem);
+                    }
+                    result = text.toString();
+                }
+            } catch (Throwable e) {
+                Log.w("zd-compact", "compact & back-up failed", e);
+                result = getString(R.string.settings_compact_failed,
+                        e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            }
+            String message = result;
+            runOnUiThread(() -> {
+                compactInFlight.set(false);
+                if (isDestroyed() || generation != settingsGeneration) {
+                    showHint(message, true);
+                    return;
+                }
+                statusLine.setText(message);
+                button.setEnabled(true);
+                button.setAlpha(1f);
+            });
+        }, "zd-compact");
+        work.setDaemon(true);
+        work.start();
     }
 
     /** Settings → Launch log: this launch's timeline and the two before it, newest first. */

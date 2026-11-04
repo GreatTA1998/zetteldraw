@@ -564,6 +564,88 @@ public final class InkSheetStore {
     }
 
     /**
+     * Identity of the log Compact &amp; back-up read: length + sha256 (so the
+     * re-check copies nothing), the paper generation, and whether it was the
+     * open Ready paper or the disk file. {@link #swapCompactedLog} refuses
+     * unless the live log is still exactly this.
+     */
+    record LogId(String notebookId, int length, String sha256, int generation, boolean open) {
+    }
+
+    /** One log as read: the bytes to compact plus its {@link LogId}. */
+    record LogSnapshot(byte[] bytes, LogId id) {
+    }
+
+    /** Null when the sheet is mid-Move / mid-delete (holdFlush) or has no log yet. */
+    LogSnapshot snapshotLog(String sheetId) throws IOException {
+        byte[] bytes;
+        String notebookId;
+        int generation = 0;
+        boolean open;
+        synchronized (deps.lock()) {
+            OpenSheet sheet = sheets.get(sheetId);
+            open = sheet != null;
+            if (open) {
+                if (!sheet.ready || sheet.holdFlush) {
+                    return null;
+                }
+                bytes = sheet.paper.bytes();
+                notebookId = sheet.notebookId;
+                generation = sheet.generation;
+            } else {
+                NotebookLogEntity row = deps.dao().notebookLog(sheetId);
+                notebookId = row == null ? null : row.notebookId;
+                bytes = null;
+            }
+        }
+        if (!open) {
+            bytes = deps.ink().readLog(sheetId);
+            if (bytes == null) {
+                return null;
+            }
+        }
+        return new LogSnapshot(bytes,
+                new LogId(notebookId, bytes.length, InkFileStore.sha256(bytes), generation, open));
+    }
+
+    /**
+     * Writer thread. Install a proven-equivalent shorter log: the staged
+     * sidecar becomes the {@code .zdl} (one rename) and the Ready paper adopts
+     * the same bytes, so the next flush appends after the compacted end.
+     * Refuses — leaving disk, paper and sidecar alone — unless the live log is
+     * still exactly {@code from}. Meta/outbox/mirror follow the same post-write
+     * spine as {@link #rewriteSheetOrFalse}. {@code compactedPaper} (the
+     * sidecar replayed) is only needed when the sheet is not open.
+     */
+    boolean swapCompactedLog(String sheetId, LogId from, File staged, byte[] compacted,
+                             NotebookPaper compactedPaper) throws IOException {
+        synchronized (deps.lock()) {
+            OpenSheet open = sheets.get(sheetId);
+            File live = deps.ink().logFile(sheetId);
+            if (from.open()) {
+                if (open == null || !open.ready || open.holdFlush || open.generation != from.generation()
+                        || !open.paper.logIs(from.length(), from.sha256())) {
+                    return false;
+                }
+            } else if (open != null || live.length() != from.length()
+                    || !InkFileStore.sha256File(live).equals(from.sha256())) {
+                return false;
+            }
+            deps.ink().commitTo(staged, live);
+            if (open != null) {
+                open.paper.adoptLog(compacted);
+                open.flushed = compacted.length;
+                open.generation++;
+            } else {
+                open = new OpenSheet(sheetId, from.notebookId(), compactedPaper, compacted.length);
+            }
+            ensureNotebookLogMetaLocked(open, compacted, true);
+            deps.mirrorLog(sheetId, compacted);
+            return true;
+        }
+    }
+
+    /**
      * Hold or release flush for one sheet. Place/Move holds both sheets until
      * dest-first persist finishes (or reloads from disk on failure).
      */

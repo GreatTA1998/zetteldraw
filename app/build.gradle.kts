@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v194: one tree rule (repository shownParent) for menu and placeNotebook; drag state is one slot.
-        versionCode = 194
-        versionName = "4.73"
+        // Tip v195: Settings → Compact & back-up to cloud (sidecar compaction, Supabase insert-only backup).
+        versionCode = 195
+        versionName = "4.74"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

@@ -20,8 +20,6 @@ import com.zetteldraw.penpoc.BuildConfig;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -154,7 +152,7 @@ public final class GoogleAuth {
                 out.write(body);
             }
             int code = conn.getResponseCode();
-            String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            String text = SyncClient.readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             if (code < 200 || code >= 300) {
                 throw new Exception("auth/google -> " + code + ": " + text);
             }
@@ -206,20 +204,5 @@ public final class GoogleAuth {
             return "Google Sign-In failed: " + msg;
         }
         return "Google Sign-In failed (" + e.getClass().getSimpleName() + ").";
-    }
-
-    private static String readAll(InputStream in) throws Exception {
-        if (in == null) {
-            return "";
-        }
-        try (InputStream stream = in) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8 * 1024];
-            int n;
-            while ((n = stream.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            return out.toString(StandardCharsets.UTF_8.name());
-        }
     }
 }

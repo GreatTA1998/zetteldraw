@@ -88,4 +88,9 @@
     <string name="settings_prepare_need_sync">Prepare transfer needs sync. Tap Sync now, wait until caught up, then try again.</string>
     <string name="settings_prepare_need_live">Prepare transfer only works on the live writer. This device is blocked — use the old live Boox, or web → I no longer have the old device.</string>
     <string name="settings_prepare_need_restore">Wait until the first cloud restore finishes (sync caught up) before Prepare transfer.</string>
+    <string name="settings_compact_backup">Compact &amp; back-up to cloud</string>
+    <string name="settings_compact_working">Compacting and backing up — keep this open…</string>
+    <string name="settings_compact_done">%1$s → %2$s (%3$d%% smaller) · %4$d of %5$d backed up</string>
+    <string name="settings_compact_not_configured">Cloud backup is not set up for this app yet. Nothing was changed.</string>
+    <string name="settings_compact_failed">Compact &amp; back-up failed: %1$s. Nothing was changed.</string>
 </resources>

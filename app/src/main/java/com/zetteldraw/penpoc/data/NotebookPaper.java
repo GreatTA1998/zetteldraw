@@ -119,7 +119,9 @@ public final class NotebookPaper {
                 in.position(start + len);
                 good = in.position();
             }
-            paper.log = Arrays.copyOf(bytes, good);
+            // Whole log replayed: keep the caller's array (never edited in place) — a
+            // Scratchpad-sized copy is what pushes a cold open toward OOM.
+            paper.log = good == bytes.length ? bytes : Arrays.copyOf(bytes, good);
             return paper;
         } catch (BufferUnderflowException e) {
             // Header itself is unreadable — caller may quarantine + empty Ready.
@@ -438,8 +440,12 @@ public final class NotebookPaper {
         }
     }
 
-    /** Rebuild the log as header plus one APPEND per current stroke. */
-    private void rewriteLogFromStrokes() {
+    /**
+     * The shortest log with this paper's ink: header plus one APPEND per live
+     * stroke — no erased strokes, no DELETE / TRANSLATE / TEAR history. Pure;
+     * the paper is unchanged. Move/Reorder rebuild their log from exactly these bytes.
+     */
+    public byte[] compactedBytes() {
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         try {
             raw.write(headerBytes());
@@ -449,7 +455,21 @@ public final class NotebookPaper {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-        log = raw.toByteArray();
+        return raw.toByteArray();
+    }
+
+    /**
+     * Point this paper at a log that replays to its current ink. Strokes and
+     * slices are untouched; only the history bytes change. The caller
+     * ({@link InkSheetStore}) proved equivalence and swapped the disk file.
+     */
+    void adoptLog(byte[] equivalentLog) {
+        log = equivalentLog;
+    }
+
+    /** True when the log is exactly {@code length} bytes hashing to {@code sha256} — without copying it. */
+    boolean logIs(int length, String sha256) {
+        return log.length == length && InkFileStore.sha256(log).equals(sha256);
     }
 
     /** Insert an empty slice at {@code index} and shift ink at/below it down. */
@@ -471,7 +491,7 @@ public final class NotebookPaper {
             strokes.add(moved);
             noteStroke(moved);
         }
-        rewriteLogFromStrokes();
+        log = compactedBytes();
         refreshLastInked();
     }
 
