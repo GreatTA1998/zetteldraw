@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v195: Settings → Compact & back-up to cloud (sidecar compaction, R2 drop-box backup).
-        versionCode = 195
-        versionName = "4.74"
+        // Tip v196: rebuild tip so CloudBackup.BASE (workers.dev) ships — v195 tip APK still had backup.zetteldraw.com.
+        versionCode = 196
+        versionName = "4.75"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
