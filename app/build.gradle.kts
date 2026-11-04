@@ -44,7 +44,7 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v195: Settings → Compact & back-up to cloud (sidecar compaction, Supabase insert-only backup).
+        // Tip v195: Settings → Compact & back-up to cloud (sidecar compaction, R2 drop-box backup).
         versionCode = 195
         versionName = "4.74"
         ndk {

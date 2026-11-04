@@ -1,8 +1,8 @@
 # Settings → Compact & back-up to cloud (v195)
 
-One manual action. For every live notebook log it (1) rewrites the append-only `.zdl` as header + one `APPEND` per live stroke — no erased strokes, no `DELETE`/`TRANSLATE`/`TEAR` history — and (2) uploads that compacted copy straight to Supabase Storage. Then it shows `49 MB → 18 MB (63% smaller) · 12 of 12 backed up`. No WorkManager, no server round trip, nothing automatic.
+One manual action. For every live notebook log it (1) rewrites the append-only `.zdl` as header + one `APPEND` per live stroke — no erased strokes, no `DELETE`/`TRANSLATE`/`TEAR` history — and (2) uploads that compacted copy straight to the private R2 backup bucket through a PUT-only drop box (no sync server in the path). Then it shows `49 MB → 18 MB (63% smaller) · 12 of 12 backed up`. No WorkManager, no server round trip, nothing automatic.
 
-Code: `data/InkCompaction` (the pass), `InkSheetStore.snapshotLog` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.compactedBytes` (the same bytes Move/Reorder already write), `sync/SupabaseBackup` (HTTP), `CanvasActivity.startCompactBackup` (Settings). Tests: `InkCompactionTest`.
+Code: `data/InkCompaction` (the pass), `InkSheetStore.snapshotLog` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.compactedBytes` (the same bytes Move/Reorder already write), `sync/CloudBackup` (HTTP) + `workers/backup-dropbox` (the Worker in front of R2), `CanvasActivity.startCompactBackup` (Settings). Tests: `InkCompactionTest`.
 
 ## The safety gate (why live ink cannot be corrupted)
 
@@ -22,9 +22,10 @@ Memory: a snapshot is at most one extra copy of one log at a time; `replay` alia
 
 ## Cloud side (least privilege)
 
-- Project `hlpefowgmozkkiydkccw`, **private** bucket `backup` (separate from `zetteldraw-ink` and the public `tip` bucket).
-- The APK carries **no key**. At run time it fetches `tip/backup.json` (`{"anonKey": "…", "bucket": "backup"}`) from the public tip bucket; rotating the key needs no new APK. If the file is missing the action says "Cloud backup is not set up for this app yet. Nothing was changed."
-- The anon key is **INSERT-only** (RLS policy `backup_anon_insert` on `storage.objects`): it may create objects matching `^<uuid>/<yyyymmdd>T<hhmmss>Z/(<uuid>-<sha256>.zdl|manifest.json)$` in bucket `backup` and nothing else — no read, list, overwrite (`x-upsert: false`, and update is not granted) or delete. A leaked key can add files to a drop box; it cannot see or damage a backup.
-- Each run is one folder `<deviceId>/<UTC time>/` with the logs (sha256 in the name) and a `manifest.json` (`sheetId → {label, bytes, sha256}`). Restore = download with the service keys, verify the sha, drop the file in as the notebook's `.zdl`.
+- Blobs live in Cloudflare **R2** (Elton 2026-11-04: R2 for ink / tip / backup blobs, Supabase Free for Postgres only). The backup bucket `zetteldraw-backup` is **private**; the app never talks to R2 directly but to the **backup drop box**, a ~60-line Cloudflare Worker in [`workers/backup-dropbox`](../workers/backup-dropbox/src/index.ts) at `https://backup.zetteldraw.com` (`CloudBackup.BASE`).
+- The APK carries **no secret**. At run time it fetches `GET /backup.json` → `{"uploadUrl": "…", "token": "…"}`; rotating the token (`wrangler secret put BACKUP_TOKEN`) needs no new APK. While the Worker is not deployed (404) the action says "Cloud backup is not set up for this app yet. Nothing was changed."
+- The box is **PUT-only and create-only**: `PUT /<deviceId>/<yyyymmdd>T<hhmmss>Z/(<sheetId>-<sha256>.zdl|manifest.json)` with `Authorization: Bearer <token>` and `x-zd-sha256`. Any other method is 405, any other name 400, an existing key 409 (a backup can never be overwritten), and **R2 verifies the body against the sha256** and refuses a mismatch — so the `201 {key, sha256, size}` echo the app checks is proof the exact bytes landed. A leaked token can add files to the box; it cannot see or damage one.
+- Each run is one folder `<deviceId>/<UTC time>/` with the logs (sha256 in the name) and a `manifest.json` (`sheetId → {label, bytes, sha256}`). Restore = download with the R2 account keys, verify the sha, drop the file in as the notebook's `.zdl`.
+- Free-cap pressure: compacted logs are what the box receives (Scratchpad 49 → 18 MB), and the sync store shrinks the same way once compacted logs are pushed; keep the two latest backup runs (deleted with the account keys — the app cannot).
 
-Known limits: the upload is verified by TLS + 2xx + key echo + sidecar re-hash, not by reading the object back (the key cannot read). The regular Render sync pushes the compacted log on its next run (outbox is queued by the swap); the server's disk guard refuses a *shorter* log from a non-live-writer device, which is the single-live-writer model working as intended.
+Known limits: the upload is verified by TLS + R2's server-side sha256 check + key/sha echo + sidecar re-hash, not by reading the object back (the token cannot read). The regular Render sync pushes the compacted log on its next run (outbox is queued by the swap); the server's disk guard refuses a *shorter* log from a non-live-writer device, which is the single-live-writer model working as intended.

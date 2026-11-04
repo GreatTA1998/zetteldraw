@@ -11,31 +11,32 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Compact &amp; back-up uploads go straight to Supabase Storage — no sync server.
- * The key is the project's public anon key, read at run time from the public
- * tip bucket ({@code tip/backup.json}: {@code {"anonKey": "…", "bucket": "backup"}})
- * so a rotation needs no new APK. The bucket's only policy lets that key
- * <em>insert</em> objects under {@code <deviceId>/<utc time>/…}: nothing in the
- * app can read, list, overwrite or delete a backup.
+ * Compact &amp; back-up uploads go to the backup drop box — a Cloudflare Worker
+ * in front of the private R2 backup bucket ({@code workers/backup-dropbox}) —
+ * never through the sync server. The APK carries no secret: it fetches
+ * {@code BASE/backup.json} ({@code {"uploadUrl": "…", "token": "…"}}) at run
+ * time, so a rotation needs no new APK. The box is PUT-only and create-only,
+ * and R2 verifies each body against the sha256 the app sends: the echoed key
+ * is proof the exact bytes landed. Nothing in the app can read, list,
+ * overwrite or delete a backup.
  */
-public final class SupabaseBackup implements InkCompaction.Uploader {
-    static final String PROJECT = "https://hlpefowgmozkkiydkccw.supabase.co";
-    private static final String CONFIG = PROJECT + "/storage/v1/object/public/tip/backup.json";
+public final class CloudBackup implements InkCompaction.Uploader {
+    static final String BASE = "https://backup.zetteldraw.com";
 
-    private final String anonKey;
-    private final String bucket;
+    private final String uploadUrl;
+    private final String token;
 
-    SupabaseBackup(String anonKey, String bucket) {
-        this.anonKey = anonKey;
-        this.bucket = bucket;
+    CloudBackup(String uploadUrl, String token) {
+        this.uploadUrl = uploadUrl;
+        this.token = token;
     }
 
-    /** Null when the project has not published a backup key yet. */
-    public static SupabaseBackup load() throws IOException {
-        HttpURLConnection conn = open(new URL(CONFIG), "GET", null);
+    /** Null when the drop box has not been set up yet (404 / no token). */
+    public static CloudBackup load() throws IOException {
+        HttpURLConnection conn = open(new URL(BASE + "/backup.json"), "GET");
         try {
             int code = conn.getResponseCode();
-            if (code == 404 || code == 400) {
+            if (code == 404) {
                 return null;
             }
             String text = readBody(conn, code);
@@ -43,8 +44,9 @@ public final class SupabaseBackup implements InkCompaction.Uploader {
                 throw new IOException("backup config -> " + code + ": " + text);
             }
             JSONObject json = new JSONObject(text);
-            String key = json.optString("anonKey", "");
-            return key.isEmpty() ? null : new SupabaseBackup(key, json.optString("bucket", "backup"));
+            String token = json.optString("token", "");
+            String url = json.optString("uploadUrl", BASE + "/");
+            return token.isEmpty() ? null : new CloudBackup(url, token);
         } catch (JSONException e) {
             throw new IOException("bad backup config", e);
         } finally {
@@ -54,25 +56,26 @@ public final class SupabaseBackup implements InkCompaction.Uploader {
 
     @Override
     public void upload(String name, byte[] bytes, String sha256) throws IOException {
-        URL url = new URL(PROJECT + "/storage/v1/object/" + bucket + "/" + name);
-        HttpURLConnection conn = open(url, "POST", anonKey);
+        HttpURLConnection conn = open(new URL(uploadUrl + name), "PUT");
         try {
             conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("x-zd-sha256", sha256);
             conn.setRequestProperty("Content-Type",
                     name.endsWith(".json") ? "application/json" : "application/octet-stream");
-            conn.setRequestProperty("x-upsert", "false");
             conn.setFixedLengthStreamingMode(bytes.length);
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(bytes);
             }
             int code = conn.getResponseCode();
             String text = readBody(conn, code);
-            String stored = "";
+            boolean echoed = false;
             try {
-                stored = new JSONObject(text).optString("Key", "");
+                JSONObject stored = new JSONObject(text);
+                echoed = name.equals(stored.optString("key")) && sha256.equals(stored.optString("sha256"));
             } catch (JSONException ignored) {
             }
-            if (code < 200 || code >= 300 || !stored.equals(bucket + "/" + name)) {
+            if (code != 201 || !echoed) {
                 throw new IOException("upload -> " + code + ": " + text);
             }
         } finally {
@@ -80,16 +83,12 @@ public final class SupabaseBackup implements InkCompaction.Uploader {
         }
     }
 
-    private static HttpURLConnection open(URL url, String method, String bearer) throws IOException {
+    private static HttpURLConnection open(URL url, String method) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(30_000);
         conn.setReadTimeout(300_000);
         conn.setRequestProperty("Accept", "application/json");
-        if (bearer != null) {
-            conn.setRequestProperty("apikey", bearer);
-            conn.setRequestProperty("Authorization", "Bearer " + bearer);
-        }
         return conn;
     }
 

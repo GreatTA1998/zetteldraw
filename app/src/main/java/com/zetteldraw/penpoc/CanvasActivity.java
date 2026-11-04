@@ -59,7 +59,7 @@ import com.zetteldraw.penpoc.nav.CollectionOpen;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
-import com.zetteldraw.penpoc.sync.SupabaseBackup;
+import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 
@@ -2741,7 +2741,7 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Settings → Compact &amp; back-up to cloud: {@link InkCompaction} over every
-     * notebook, uploads straight to Supabase, then the before → after line.
+     * notebook, uploads straight to the backup drop box (R2), then the before → after line.
      * Live ink is untouched unless a sidecar proved equal and was uploaded.
      */
     private void startCompactBackup(Button button, TextView statusLine) {
@@ -2758,7 +2758,7 @@ public final class CanvasActivity extends Activity {
         Thread work = new Thread(() -> {
             String result;
             try {
-                SupabaseBackup cloud = SupabaseBackup.load();
+                CloudBackup cloud = CloudBackup.load();
                 if (cloud == null) {
                     result = getString(R.string.settings_compact_not_configured);
                 } else {

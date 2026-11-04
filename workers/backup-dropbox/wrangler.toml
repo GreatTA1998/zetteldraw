@@ -1,0 +1,12 @@
+name = "zetteldraw-backup"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# The app talks to https://backup.zetteldraw.com (sync/CloudBackup.BASE); zetteldraw.com is already on Cloudflare.
+routes = [{ pattern = "backup.zetteldraw.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "BACKUP"
+bucket_name = "zetteldraw-backup"
+
+# Secret, never in git:  npx wrangler secret put BACKUP_TOKEN   (any long random string; rotate = put again)
