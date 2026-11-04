@@ -2498,7 +2498,7 @@ public final class CanvasActivity extends Activity {
         showSettings();
     }
 
-    /** In-window Settings: account, Sync now / Sign out, Prepare transfer, Launch log. */
+    /** In-window Settings: account, Sign out, Prepare transfer, Compact &amp; back-up, Launch log. */
     private void showSettings() {
         settingsGeneration++;
         SyncConfig config = SyncConfig.load(this);
@@ -2565,28 +2565,16 @@ public final class CanvasActivity extends Activity {
             signLp.topMargin = dp(8);
             box.addView(signIn, signLp);
         } else {
-            Button syncNow = tinyButton(getString(R.string.settings_sync_now), 15);
-            styleButton(syncNow, true);
-            onTap(syncNow, v -> {
-                queueLocalInkForSync();
-                SyncScheduler.syncNow(this);
-                showHint(getString(R.string.settings_sync_started), true);
-                dismissOverlay();
-                showSettings();
-            });
-            LinearLayout.LayoutParams syncLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            syncLp.topMargin = dp(8);
-            box.addView(syncNow, syncLp);
-
             Button signOut = tinyButton(getString(R.string.settings_sign_out), 15);
             onTap(signOut, v -> {
                 SyncConfig.signOut(this);
                 dismissOverlay();
                 showHint(getString(R.string.settings_not_signed_in), true);
             });
-            box.addView(signOut, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams signOutLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            signOutLp.topMargin = dp(8);
+            box.addView(signOut, signOutLp);
         }
 
         // Always show Prepare transfer. When blocked, keep it visible but disabled with a reason.

@@ -76,8 +76,6 @@
     <string name="settings_claim_yours">This account already owns the server library.</string>
     <string name="settings_claim_taken">Another Google account already claimed the shared library.</string>
     <string name="settings_signing_in">Signing in…</string>
-    <string name="settings_sync_now">Sync now</string>
-    <string name="settings_sync_started">Sync started…</string>
     <string name="settings_not_live_writer">This device is not the live writer — uploads are blocked. On the old Boox: Settings → Prepare transfer, then on the web: Hand off. Then sign in here.</string>
     <string name="settings_restore_started">Restoring from cloud… This device becomes the live copy after sync finishes.</string>
     <string name="settings_prepare_transfer">Prepare transfer</string>
@@ -85,7 +83,7 @@
     <string name="settings_prepare_transfer_done">Transfer prepared on this Boox. Next: on a computer, open zetteldraw.com/transfer → Sign in → Hand off. Do not use the Boox browser for Hand off.</string>
     <string name="settings_prepare_transfer_failed">Prepare transfer failed. Check sync, then try again.</string>
     <string name="settings_prepare_need_sign_in">Prepare transfer needs Google Sign-In first. Sign in above, wait until sync is caught up, then tap Prepare transfer.</string>
-    <string name="settings_prepare_need_sync">Prepare transfer needs sync. Tap Sync now, wait until caught up, then try again.</string>
+    <string name="settings_prepare_need_sync">Prepare transfer needs sync. Sign in, wait until sync is caught up, then try again.</string>
     <string name="settings_prepare_need_live">Prepare transfer only works on the live writer. This device is blocked — use the old live Boox, or web → I no longer have the old device.</string>
     <string name="settings_prepare_need_restore">Wait until the first cloud restore finishes (sync caught up) before Prepare transfer.</string>
     <string name="settings_compact_backup">Compact &amp; back-up to cloud</string>
