@@ -1,4 +1,4 @@
-# Settings → Compact & back-up to cloud (v195)
+# Settings → Compact & back-up to cloud (v196)
 
 One manual action. For every live notebook log it (1) rewrites the append-only `.zdl` as header + one `APPEND` per live stroke — no erased strokes, no `DELETE`/`TRANSLATE`/`TEAR` history — and (2) uploads that compacted copy straight to the private R2 backup bucket through a PUT-only drop box (no sync server in the path). Then it shows `49 MB → 18 MB (63% smaller) · 12 of 12 backed up`. No WorkManager, no server round trip, nothing automatic.
 
@@ -30,7 +30,7 @@ Memory: a snapshot is at most one extra copy of one log at a time; `replay` alia
 
 Known limits: the upload is verified by TLS + R2's server-side sha256 check + key/sha echo + sidecar re-hash, not by reading the object back (the token cannot read). The regular Render sync pushes the compacted log on its next run (outbox is queued by the swap); the server's disk guard refuses a *shorter* log from a non-live-writer device, which is the single-live-writer model working as intended.
 
-## Tip (v195 on R2)
+## Tip (v196 on R2)
 
 APK tip mirror is the public R2 tip Worker ([`workers/tip`](../workers/tip/src/index.ts)):
 
@@ -40,4 +40,4 @@ APK tip mirror is the public R2 tip Worker ([`workers/tip`](../workers/tip/src/i
 | Intended | `https://tip.zetteldraw.com/…` |
 | User link | `https://zetteldraw.com/apk` (web prefers the tip mirror; GitHub fallback) |
 
-Publish: `TIP_TAG=v195 TIP_APK=… ./scripts/publish-tip-apk.sh` (needs store `internal/cloudflare-tip.env`). `release.json` shape unchanged: `{ tag, sha256, filename, size }`.
+Publish: `TIP_TAG=v196 TIP_APK=… ./scripts/publish-tip-apk.sh` (needs store `internal/cloudflare-tip.env`). `release.json` shape unchanged: `{ tag, sha256, filename, size }`. The v195 tip APK was built before `CloudBackup.BASE` switched to workers.dev; v196 is the rebuild that ships that BASE.
