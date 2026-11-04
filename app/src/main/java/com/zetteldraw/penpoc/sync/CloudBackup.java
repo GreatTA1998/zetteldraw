@@ -21,7 +21,8 @@ import java.net.URL;
  * overwrite or delete a backup.
  */
 public final class CloudBackup implements InkCompaction.Uploader {
-    static final String BASE = "https://backup.zetteldraw.com";
+    /** Intended production host after NS cutover: {@code https://backup.zetteldraw.com}. */
+    static final String BASE = "https://zetteldraw-backup.eltonlin1998.workers.dev";
 
     private final String uploadUrl;
     private final String token;

@@ -4,9 +4,22 @@ const ASSET = "zetteldraw.apk";
 const ASSET_ALIASES = ["app-debug.apk"];
 const META_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Public tip mirror — durable tip blob on Cloudflare R2 (Worker front door).
+ * workers.dev until tip.zetteldraw.com NS cutover; override via env anytime.
+ */
+const DEFAULT_MIRROR_APK =
+  "https://zetteldraw-tip.eltonlin1998.workers.dev/zetteldraw.apk";
+const DEFAULT_MIRROR_META =
+  "https://zetteldraw-tip.eltonlin1998.workers.dev/release.json";
+
+const MIRROR_APK = process.env.ZD_APK_MIRROR_URL ?? DEFAULT_MIRROR_APK;
+const MIRROR_META = process.env.ZD_APK_MIRROR_META_URL ?? DEFAULT_MIRROR_META;
+
 type Release = { tag: string; url: string; size: number | null };
 type GhAsset = { name: string; size: number; browser_download_url: string };
 type GhRelease = { tag_name: string; assets: GhAsset[] };
+type MirrorMeta = { tag?: string; sha256?: string; filename?: string; size?: number };
 
 let cached: { release: Release; at: number } | null = null;
 
@@ -37,6 +50,33 @@ function pickAsset(body: GhRelease): Release | null {
   if (apkAssets.length === 1) return toRelease(body.tag_name, apkAssets[0]);
 
   return null;
+}
+
+async function fromMirror(): Promise<Release> {
+  const metaRes = await fetch(MIRROR_META, {
+    headers: { "user-agent": "zetteldraw-web" },
+    cache: "no-store",
+  });
+  if (!metaRes.ok) throw new Error(`tip mirror meta ${metaRes.status}`);
+  const meta = (await metaRes.json()) as MirrorMeta;
+  const tag = typeof meta.tag === "string" && meta.tag.trim() ? meta.tag.trim() : "";
+  if (!tag) throw new Error("tip mirror meta missing tag");
+
+  const head = await fetch(MIRROR_APK, {
+    method: "HEAD",
+    headers: { "user-agent": "zetteldraw-web" },
+    cache: "no-store",
+  });
+  if (!head.ok) throw new Error(`tip mirror apk ${head.status}`);
+  const lengthHeader = head.headers.get("content-length");
+  const size =
+    typeof meta.size === "number" && meta.size > 0
+      ? meta.size
+      : lengthHeader
+        ? Number(lengthHeader)
+        : null;
+
+  return { tag, url: MIRROR_APK, size: Number.isFinite(size) ? size : null };
 }
 
 async function fromApi(): Promise<Release> {
@@ -88,13 +128,21 @@ async function fromRedirect(): Promise<Release> {
   throw new Error("no release redirect for APK assets");
 }
 
+async function fromGithub(): Promise<Release> {
+  try {
+    return await fromApi();
+  } catch {
+    return await fromRedirect();
+  }
+}
+
 async function latestRelease(): Promise<Release> {
   if (cached && Date.now() - cached.at < META_TTL_MS) return cached.release;
   let release: Release;
   try {
-    release = await fromApi();
+    release = await fromMirror();
   } catch {
-    release = await fromRedirect();
+    release = await fromGithub();
   }
   cached = { release, at: Date.now() };
   return release;

@@ -2,8 +2,12 @@ name = "zetteldraw-backup"
 main = "src/index.ts"
 compatibility_date = "2026-10-01"
 
-# The app talks to https://backup.zetteldraw.com (sync/CloudBackup.BASE); zetteldraw.com is already on Cloudflare.
-routes = [{ pattern = "backup.zetteldraw.com", custom_domain = true }]
+# Intended production host after GoDaddy→Cloudflare NS cutover:
+#   https://backup.zetteldraw.com  (CloudBackup.BASE after cutover)
+# Live until then (CloudBackup.BASE override):
+#   https://zetteldraw-backup.eltonlin1998.workers.dev
+# Uncomment when NS are on Cloudflare:
+# routes = [{ pattern = "backup.zetteldraw.com", custom_domain = true }]
 
 [[r2_buckets]]
 binding = "BACKUP"

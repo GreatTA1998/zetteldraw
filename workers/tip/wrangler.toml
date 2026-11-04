@@ -1,0 +1,15 @@
+name = "zetteldraw-tip"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# tip.zetteldraw.com custom domain after GoDaddy→Cloudflare NS cutover
+# (zone still pending). Until then workers.dev is the live tip host:
+#   https://zetteldraw-tip.eltonlin1998.workers.dev
+# Uncomment when NS are on Cloudflare:
+# routes = [{ pattern = "tip.zetteldraw.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "TIP"
+bucket_name = "zetteldraw-tip"
+
+# Secret, never in git:  npx wrangler secret put TIP_TOKEN
