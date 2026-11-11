@@ -1322,12 +1322,8 @@ public final class CanvasActivity extends Activity {
         pill.setVisibility(View.GONE);
         pill.setElevation(0f);
         pill.setPadding(dp(2), dp(1), dp(2), dp(1));
-        pill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (l != ol || t != ot || r != or || b != ob) {
-                positionLassoMenu();
-            }
-            updateExcludeRects();
-        });
+        // Exclude-only: re-anchoring here chased layout while the GC circle settled.
+        pill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         lassoCutButton = menuChip(getString(R.string.cut));
         lassoCopyButton = menuChip(getString(R.string.copy));
         lassoDeleteButton = menuChip(getString(R.string.delete));
@@ -1365,10 +1361,10 @@ public final class CanvasActivity extends Activity {
             return;
         }
         syncLassoMenuActions();
+        // Anchor before the first paint — post() left the pill at (0,0) while GC ran.
+        positionLassoMenu();
         lassoMenu.setVisibility(View.VISIBLE);
         lassoMenu.bringToFront();
-        // Position after layout so measure/getLocationOnScreen are valid.
-        lassoMenu.post(this::positionLassoMenu);
         updateExcludeRects();
     }
 
@@ -1434,10 +1430,11 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Anchor the floating pill just above the dashed selection bounds, in
-     * {@link #root} coordinates (ink surface origin + surface-local box).
+     * {@link #root} coordinates. Uses {@link #drawingArea} layout (not screen
+     * coords) so a transient (0,0) location cannot park the pill at the corner.
      */
     private void positionLassoMenu() {
-        if (lassoMenu.getVisibility() != View.VISIBLE || inkView == null || root == null) {
+        if (inkView == null || root == null || drawingArea == null || !inkView.hasSelection()) {
             return;
         }
         android.graphics.RectF box = inkView.selectionBoundsOnSurface();
@@ -1445,24 +1442,19 @@ public final class CanvasActivity extends Activity {
             return;
         }
         int rootW = root.getWidth();
-        int rootH = root.getHeight();
-        if (rootW <= 0 || rootH <= 0) {
+        if (rootW <= 0 || drawingArea.getHeight() <= 0) {
             return;
         }
-        int[] inkLoc = new int[2];
-        int[] rootLoc = new int[2];
-        inkView.getLocationOnScreen(inkLoc);
-        root.getLocationOnScreen(rootLoc);
-        int originX = inkLoc[0] - rootLoc[0];
-        int originY = inkLoc[1] - rootLoc[1];
+        // Column fills root; drawingArea top/left are the ink origin in root space.
+        int originX = drawingArea.getLeft();
+        int originY = drawingArea.getTop();
 
         lassoMenu.measure(
                 View.MeasureSpec.makeMeasureSpec(rootW, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(rootH, View.MeasureSpec.AT_MOST));
+                View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.AT_MOST));
         int w = Math.max(lassoMenu.getMeasuredWidth(), lassoMenu.getWidth());
         int h = Math.max(lassoMenu.getMeasuredHeight(), lassoMenu.getHeight());
         if (w <= 0 || h <= 0) {
-            lassoMenu.post(this::positionLassoMenu);
             return;
         }
         int gap = dp(8);
