@@ -345,15 +345,14 @@ public final class CanvasActivity extends Activity {
                 }
                 scroller.scrollTo(0, target);
                 pendingScrollY = -1;
-                inkView.setContentScrollY(inkView.pageSpace().toPageScroll(scroller.getScrollY()));
+                inkView.setContentScrollY(scroller.getScrollY());
                 refreshModeBar();
                 updateExcludeRects();
             });
         });
-        FrameLayout.LayoutParams columnLp = new FrameLayout.LayoutParams(
-                PageSpace.WIDTH, FrameLayout.LayoutParams.WRAP_CONTENT);
-        columnLp.gravity = Gravity.CENTER_HORIZONTAL;
-        scroller.addView(pageColumn, columnLp);
+        scroller.addView(pageColumn, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
         drawingArea.addView(scroller, matchMatch());
 
         drawingArea.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> onDrawingAreaLaidOut());
@@ -381,25 +380,19 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Page size is fixed {@link PageSpace} (not device pixels). Layout only
-     * supplies the viewport for letterbox / scale-to-fit. First real size opens
-     * the default selection via the shared tap path.
+     * Page height follows the drawing area: recomputed on every size change,
+     * not fixed by the first layout. Sizes too small to hold a page are ignored.
+     * First real size opens the default selection via the shared tap path.
      */
     private void onDrawingAreaLaidOut() {
-        int areaH = drawingArea.getHeight();
-        int areaW = drawingArea.getWidth();
+        int area = drawingArea.getHeight();
         int window = root.getHeight();
-        if (areaH <= pageGap * 2 || areaW <= 0 || window <= 0) {
+        if (area <= pageGap * 2 || window <= 0) {
             return;
         }
-        PageSpace space = PageSpace.fit(areaW, areaH);
-        int next = PageSpace.HEIGHT;
-        boolean mappingSame = pageHeight == next && window == legacyPageHeight
-                && Float.compare(space.scale, inkView.pageSpace().scale) == 0
-                && Float.compare(space.originX, inkView.pageSpace().originX) == 0;
-        inkView.setPageSpace(space);
-        applyPageColumnWidth(space.contentWidth());
-        if (mappingSame) {
+        int next = Math.min(window, area - pageGap);
+        // The mode strip floats on root; it does not shrink the drawing area.
+        if (next == pageHeight && window == legacyPageHeight) {
             return;
         }
         boolean first = pageHeight == 0;
@@ -422,14 +415,6 @@ public final class CanvasActivity extends Activity {
                 startLoad(collectionId, effectiveScrollY(), false);
             }
         });
-    }
-
-    /** Center the page column at page-space content width (letterbox margins). */
-    private void applyPageColumnWidth(int contentW) {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                contentW, FrameLayout.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.CENTER_HORIZONTAL;
-        pageColumn.setLayoutParams(lp);
     }
 
     @Override
@@ -938,19 +923,17 @@ public final class CanvasActivity extends Activity {
         return new CollectionNav.PageLayout() {
             @Override
             public int heightOf(Board page) {
-                // ScrollView / slot math is in surface pixels (scaled page space).
-                return inkView.pageSpace().surfaceSpan(CanvasActivity.this.heightOf(page));
+                return CanvasActivity.this.heightOf(page);
             }
 
             @Override
             public int gap(List<Board> pages) {
-                return inkView.pageSpace().surfaceSpan(layoutGap(pages));
+                return layoutGap(pages);
             }
 
             @Override
             public int lastInkOffset(List<Board> pages) {
-                return inkView.pageSpace().toSurfaceScroll(
-                        CanvasActivity.this.lastInkOffset(pages));
+                return CanvasActivity.this.lastInkOffset(pages);
             }
         };
     }
@@ -1229,19 +1212,16 @@ public final class CanvasActivity extends Activity {
         currentPages = pages;
         pageColumn.removeAllViews();
         slots.clear();
-        PageSpace space = inkView.pageSpace();
-        applyPageColumnWidth(space.contentWidth());
         int[] heights = new int[pages.size()];
         slotTops = new int[pages.size() + 1];
         int gap = layoutGap(pages);
-        int gapSurface = space.surfaceSpan(gap);
         int cursor = 0;
         int stride = -1;
         boolean uniform = true;
         for (int i = 0; i < pages.size(); i++) {
             heights[i] = heightOf(pages.get(i));
             slotTops[i] = cursor;
-            int span = space.surfaceSpan(heights[i]) + gapSurface;
+            int span = heights[i] + gap;
             if (stride < 0) {
                 stride = span;
             } else if (span != stride) {
@@ -1263,8 +1243,7 @@ public final class CanvasActivity extends Activity {
         }
         pageColumn.addView(createPageButton, createLp);
         createPageButton.setEnabled(!loading());
-        // Ink layout stays in page space; ScrollView Y is surface (scaled).
-        inkView.setPages(pages, heights, gap, space.toPageScroll(targetScrollY));
+        inkView.setPages(pages, heights, gap, targetScrollY);
         pendingScrollY = Math.max(0, targetScrollY);
         pageColumn.requestLayout();
         refreshModeBar();
@@ -1890,7 +1869,7 @@ public final class CanvasActivity extends Activity {
             scrolling = true;
             inkView.hold(PageInkView.Hold.SCROLL);
         }
-        inkView.setContentScrollY(inkView.pageSpace().toPageScroll(scrollY));
+        inkView.setContentScrollY(scrollY);
         refreshModeBar();
         scroller.removeCallbacks(scrollSettled);
         scroller.postDelayed(scrollSettled, SCROLL_SETTLE_MS);
@@ -1903,7 +1882,7 @@ public final class CanvasActivity extends Activity {
             return;
         }
         scrolling = false;
-        inkView.setContentScrollY(inkView.pageSpace().toPageScroll(scroller.getScrollY()));
+        inkView.setContentScrollY(scroller.getScrollY());
         updateExcludeRects();
         inkView.release(PageInkView.Hold.SCROLL);
     }
