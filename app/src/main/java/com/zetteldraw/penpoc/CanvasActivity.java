@@ -2033,7 +2033,7 @@ public final class CanvasActivity extends Activity {
         int hostW = drawingArea.getWidth() > 0 ? drawingArea.getWidth() : root.getWidth();
         int hostH = drawingArea.getHeight() > 0 ? drawingArea.getHeight() : root.getHeight();
         int panelW = Math.max(dp(280), hostW - 2 * margin);
-        int maxH = Math.max(dp(280), hostH - 2 * margin - list.getPaddingTop() - list.getPaddingBottom());
+        int maxH = Math.max(dp(280), hostH - margin - list.getPaddingTop() - list.getPaddingBottom());
         int innerW = Math.max(dp(200), panelW - list.getPaddingLeft() - list.getPaddingRight());
 
         ArrayList<HierarchyRow> rows = new ArrayList<>();
@@ -2101,10 +2101,9 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 treeH > maxH ? maxH : LinearLayout.LayoutParams.WRAP_CONTENT);
         list.addView(scroll, scrollLp);
-        // Wide multi-column panel: top-centered over the drawing area.
+        // Wide multi-column panel: flush under the chip, centered in the drawing area.
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.topMargin = margin;
         showOverlay(list, lp, drawingArea);
     }
 
