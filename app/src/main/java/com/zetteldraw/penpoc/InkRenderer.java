@@ -4,8 +4,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.util.DisplayMetrics;
-import android.util.TypedValue;
 
 import com.onyx.android.sdk.api.device.epd.EpdController;
 import com.onyx.android.sdk.data.note.TouchPoint;
@@ -22,13 +20,11 @@ import java.util.UUID;
  * paints the bitmap that replaces the scribble overlay on pen-up.
  */
 public final class InkRenderer {
-    /** Notes default pen line width: 0.50mm. */
-    static final float BASE_WIDTH_MM = 0.50f;
     /**
-     * Device pixels for {@link #BASE_WIDTH_MM}. Default is 0.50mm at 300 PPI
-     * (Go 7 Color II). {@link #applyBaseWidthMm} overwrites this from DisplayMetrics.
+     * Pen line width in page pixels: Notes' 0.50 mm at the page's 300 PPI.
+     * Widths are stored per point, so this must not follow the device's DPI.
      */
-    static float BASE_WIDTH_PX = 5.91f;
+    static final float BASE_WIDTH_PX = 5.91f;
     static final float ERASER_RADIUS_PX = 18f;
 
     private static final float TAPER_FRACTION = 0.14f;
@@ -38,11 +34,6 @@ public final class InkRenderer {
     private static final float PRESSURE_VARIATION_RATIO = 0.06f;
 
     private InkRenderer() {
-    }
-
-    static void applyBaseWidthMm(DisplayMetrics metrics) {
-        BASE_WIDTH_PX = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_MM, BASE_WIDTH_MM, metrics);
     }
 
     public static InkStroke strokeFrom(List<TouchPoint> points) {

@@ -28,6 +28,14 @@ import java.util.UUID;
 public final class NotebookPaper {
     public static final String SCRATCHPAD_ID = UUID.nameUUIDFromBytes(
             "zetteldraw:sheet:scratchpad".getBytes(StandardCharsets.UTF_8)).toString();
+    /**
+     * Page space. Stroke x runs over {@code [0, PAGE_WIDTH)}, the width every
+     * stored stroke was drawn at; a new notebook's slices are
+     * {@code NEW_SLICE_HEIGHT} tall. Devices map this into their screen and
+     * never the reverse, so the same notebook draws the same on all of them.
+     */
+    public static final int PAGE_WIDTH = 1264;
+    public static final int NEW_SLICE_HEIGHT = 1521;
 
     private static final byte[] MAGIC = {'Z', 'D', 'L'};
     private static final int VERSION = 1;

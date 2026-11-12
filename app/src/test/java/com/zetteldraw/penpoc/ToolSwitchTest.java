@@ -49,7 +49,7 @@ import java.util.concurrent.TimeUnit;
  * is reclassified when the tool changes.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class ToolSwitchTest {
     private final Context context = ApplicationProvider.getApplicationContext();
@@ -597,9 +597,9 @@ public class ToolSwitchTest {
 
     private PageInkView laidOut(Board... pages) {
         PageInkView ink = new PageInkView(context);
-        ink.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
+        ink.measure(View.MeasureSpec.makeMeasureSpec(NotebookPaper.PAGE_WIDTH, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY));
-        ink.layout(0, 0, 600, 1000);
+        ink.layout(0, 0, NotebookPaper.PAGE_WIDTH, 1000);
         int[] heights = new int[pages.length];
         Arrays.fill(heights, 1000);
         ink.setPages(Arrays.asList(pages), heights, 24);

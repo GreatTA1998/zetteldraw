@@ -200,7 +200,7 @@ final class PageInkView extends FrameLayout {
                 listener.onLassoCancelled();
             }
         }
-        requestViewport(new InkViewport(new InkViewport.Layout(next, pageHeights, gap), scrollY));
+        requestViewport(new InkViewport(new InkViewport.Layout(next, pageHeights, gap, getWidth()), scrollY));
     }
 
     /**
@@ -209,7 +209,7 @@ final class PageInkView extends FrameLayout {
      * flash that {@link #setPages} uses when geometry remaps.
      */
     void extendPages(List<Board> next, int[] pageHeights, int gap) {
-        InkViewport view = new InkViewport(new InkViewport.Layout(next, pageHeights, gap), target().scrollY);
+        InkViewport view = new InkViewport(new InkViewport.Layout(next, pageHeights, gap, getWidth()), target().scrollY);
         if (shown.isEmpty() || !shown.mapsLike(view)) {
             setPages(next, pageHeights, gap, view.scrollY);
             return;
@@ -308,7 +308,8 @@ final class PageInkView extends FrameLayout {
                 UiExecutors.renderer.execute(() -> {
                     long started = SystemClock.uptimeMillis();
                     for (RenderJob job : jobs) {
-                        job.bitmap = renderPaperSnapshot(job.strokes, width, job.height, job.paperOrigin);
+                        job.bitmap = renderPaperSnapshot(job.strokes, width, job.height, job.paperOrigin,
+                                next.layout.scale);
                     }
                     LaunchLog.once("render", "first screen of pages rendered: " + jobs.size() + " pages in "
                             + (SystemClock.uptimeMillis() - started) + " ms");
@@ -365,7 +366,7 @@ final class PageInkView extends FrameLayout {
             if (page.paper == null) {
                 continue;
             }
-            int height = next.layout.heights[index];
+            int height = next.surfaceHeight(index);
             Bitmap cached = bitmaps.get(page.id);
             if (cached != null && cached.getHeight() == height) {
                 continue;
@@ -406,7 +407,7 @@ final class PageInkView extends FrameLayout {
             while (it.hasNext()) {
                 Map.Entry<String, Bitmap> entry = it.next();
                 int index = shown.layout.indexOf(entry.getKey());
-                if (index < 0 || entry.getValue().getHeight() != shown.layout.heights[index]) {
+                if (index < 0 || entry.getValue().getHeight() != shown.surfaceHeight(index)) {
                     // Not recycled: a queued frame may still draw it; the GC frees it.
                     it.remove();
                 }
@@ -748,10 +749,11 @@ final class PageInkView extends FrameLayout {
         for (int index = view.firstVisible(); index <= last && !view.isEmpty(); index++) {
             Board page = view.page(index);
             // Paper ink is placed from paperOrigin so the selection sprite
-            // (paper coords − scroll) lines up with every slice base. Using
+            // (also placed by surfaceY) lines up with every slice base. Using
             // layout.tops here when paperOrigin drifted made seam-spanning
             // selections look offset / doubled above and below the mark.
-            float top = paperSurfaceTop(page, view);
+            syncPaperOrigin(page);
+            float top = view.surfaceY(page.paperOrigin);
             if (paperSelection) {
                 Selection sel = selection;
                 // Never fall back to bitmapFor while the selection is up: that
@@ -765,7 +767,7 @@ final class PageInkView extends FrameLayout {
                 }
                 continue;
             }
-            Bitmap bitmap = bitmapFor(page, view.layout.heights[index]);
+            Bitmap bitmap = bitmapFor(page, view.surfaceHeight(index));
             if (bitmap != null) {
                 layers.add(bitmap);
                 lefts.add(0f);
@@ -775,8 +777,8 @@ final class PageInkView extends FrameLayout {
         if (paperSelection) {
             Selection sel = selection;
             layers.add(sel.sprite);
-            lefts.add(sel.bounds.left + sel.dx);
-            tops.add(sel.bounds.top + sel.dy - view.scrollY);
+            lefts.add((sel.bounds.left + sel.dx) * view.layout.scale);
+            tops.add(view.surfaceY(sel.bounds.top + sel.dy));
             box = boxOnSurface(sel);
         }
         float[] l = new float[layers.size()];
@@ -805,7 +807,8 @@ final class PageInkView extends FrameLayout {
         boolean eraser = firmwareTool == Tool.ERASER;
         SurfaceWorker.Style style = new SurfaceWorker.Style(
                 lasso ? TouchHelper.STROKE_STYLE_DASH : TouchHelper.STROKE_STYLE_FOUNTAIN,
-                lasso ? Math.max(2f, InkRenderer.BASE_WIDTH_PX * 0.5f) : InkRenderer.BASE_WIDTH_PX,
+                lasso ? Math.max(2f, InkRenderer.BASE_WIDTH_PX * 0.5f)
+                        : InkRenderer.BASE_WIDTH_PX * shown.layout.scale,
                 Color.BLACK,
                 !eraser, renderOn());
         worker.setPen(live && surfaceReady, on, canvasLimit(), excludeRects, style);
@@ -1053,11 +1056,13 @@ final class PageInkView extends FrameLayout {
         return true;
     }
 
-    /** Sprite bitmap of selected strokes in local spriteRect coords. */
+    /** Sprite bitmap of selected strokes in local spriteRect coords, at the surface's scale. */
     private Bitmap selectionSprite(List<InkRenderer.InkStroke> picked, Rect spriteRect) {
-        Bitmap sprite = Bitmap.createBitmap(Math.max(1, spriteRect.width()), Math.max(1, spriteRect.height()),
-                Bitmap.Config.ARGB_8888);
+        float k = shown.layout.scale;
+        Bitmap sprite = Bitmap.createBitmap(Math.max(1, (int) Math.ceil(spriteRect.width() * k)),
+                Math.max(1, (int) Math.ceil(spriteRect.height() * k)), Bitmap.Config.ARGB_8888);
         Canvas spriteCanvas = new Canvas(sprite);
+        spriteCanvas.scale(k, k);
         spriteCanvas.translate(-spriteRect.left, -spriteRect.top);
         InkRenderer.drawAll(spriteCanvas, paint, picked);
         return sprite;
@@ -1069,8 +1074,9 @@ final class PageInkView extends FrameLayout {
     }
 
     private RectF boxOnSurface(Selection s, float dx, float dy) {
-        RectF box = new RectF(s.bounds);
-        box.offset(dx, dy - shown.scrollY);
+        float k = shown.layout.scale;
+        RectF box = new RectF((s.bounds.left + dx) * k, shown.surfaceY(s.bounds.top + dy),
+                (s.bounds.right + dx) * k, shown.surfaceY(s.bounds.bottom + dy));
         float pad = 4f * getResources().getDisplayMetrics().density;
         box.inset(-pad, -pad);
         return box;
@@ -1128,16 +1134,15 @@ final class PageInkView extends FrameLayout {
     }
 
     /**
-     * Finger delta in surface space. Paper selections stay inside the visible
+     * Finger delta in paper units. Paper selections stay inside the visible
      * viewport — cross-page transport is Copy / long-press Paste, not edge scroll.
      */
     private void applySelectionDrag(Selection s, float x, float y) {
-        float rawDx = x - s.downX;
-        float rawDy = y - s.downY + (shown.scrollY - s.scrollAtDown);
-        float viewTop = shown.scrollY;
-        float viewBottom = shown.scrollY + surfaceView.getHeight();
+        float k = shown.layout.scale;
+        float rawDx = (x - s.downX) / k;
+        float rawDy = (y - s.downY + (shown.scrollY - s.scrollAtDown)) / k;
         float[] offset = Lasso.clampIntoAllowingOverflow(s.bounds, rawDx, rawDy,
-                0f, viewTop, surfaceView.getWidth(), viewBottom);
+                0f, shown.paperY(0), surfaceView.getWidth() / k, shown.paperY(surfaceView.getHeight()));
         s.dx = offset[0];
         s.dy = offset[1];
         scheduleDragFrame();
@@ -1372,7 +1377,7 @@ final class PageInkView extends FrameLayout {
         if (!onPaper(shown)) {
             return false;
         }
-        return pasteOnPaperAt(surfaceX, surfaceY + shown.scrollY);
+        return pasteOnPaperAt(shown.paperX(surfaceX), shown.paperY(surfaceY));
     }
 
     private boolean pasteOnPaperAt(float paperX, float paperY) {
@@ -1436,10 +1441,11 @@ final class PageInkView extends FrameLayout {
     }
 
     /** Surface points onto the notebook. With no gap, content y is paper y. */
-    private static ArrayList<TouchPoint> toPaper(List<TouchPoint> surface, int scrollY) {
+    private static ArrayList<TouchPoint> toPaper(List<TouchPoint> surface, InkViewport view) {
         ArrayList<TouchPoint> copy = InkRenderer.copyPoints(surface);
         for (TouchPoint point : copy) {
-            point.y += scrollY;
+            point.x = view.paperX(point.x);
+            point.y = view.paperY(point.y);
         }
         return copy;
     }
@@ -1451,7 +1457,7 @@ final class PageInkView extends FrameLayout {
         }
         Board page = drawnOn.page(index);
         NotebookPaper paper = page.paper;
-        ArrayList<TouchPoint> paperPoints = toPaper(points, drawnOn.scrollY);
+        ArrayList<TouchPoint> paperPoints = toPaper(points, drawnOn);
         InkRenderer.InkStroke stroke = InkRenderer.strokeFrom(paperPoints);
         paper.appendStroke(stroke);
         history.record(InkHistory.Edit.of(InkHistory.Part.paperAdded(page, stroke)));
@@ -1468,7 +1474,7 @@ final class PageInkView extends FrameLayout {
         NotebookPaper paper = view.page(0).paper;
         int index = view.pageIndexAt(eraserPath.get(0).y);
         Board page = view.page(index < 0 ? 0 : index);
-        List<TouchPoint> path = toPaper(eraserPath, view.scrollY);
+        List<TouchPoint> path = toPaper(eraserPath, view);
         ArrayList<InkRenderer.InkStroke> removed = new ArrayList<>();
         for (InkRenderer.InkStroke stroke : new ArrayList<>(paper.strokes())) {
             if (InkRenderer.hits(stroke, path)) {
@@ -1491,7 +1497,7 @@ final class PageInkView extends FrameLayout {
     }
 
     private void finishPaperLasso(List<TouchPoint> outline, InkViewport drawnOn) {
-        List<TouchPoint> paperOutline = toPaper(outline, drawnOn.scrollY);
+        List<TouchPoint> paperOutline = toPaper(outline, drawnOn);
         NotebookPaper paper = drawnOn.page(0).paper;
         runSelect(() -> selectOnPaper(paper, paperOutline));
     }
@@ -1540,20 +1546,8 @@ final class PageInkView extends FrameLayout {
             if (s.sliceBases.containsKey(slice.id)) {
                 continue;
             }
-            s.sliceBases.put(slice.id, renderSlice(slice, width, shown.layout.heights[i], s.ids));
+            s.sliceBases.put(slice.id, renderSlice(slice, width, shown.surfaceHeight(i), s.ids));
         }
-    }
-
-    /**
-     * Surface y of a page's top edge. For one-sheet pages this is paperOrigin
-     * minus scroll, matching the selection sprite's paper − scroll placement.
-     */
-    private static float paperSurfaceTop(Board page, InkViewport view) {
-        if (page.paper != null) {
-            syncPaperOrigin(page);
-            return page.paperOrigin - view.scrollY;
-        }
-        return view.pageTop(view.layout.indexOf(page.id));
     }
 
     /** Keep {@link Board#paperOrigin} equal to the live log after tear/extend. */
@@ -1641,6 +1635,7 @@ final class PageInkView extends FrameLayout {
             Canvas canvas = new Canvas(cached);
             canvas.save();
             canvas.clipRect(0, 0, cached.getWidth(), cached.getHeight());
+            canvas.scale(view.layout.scale, view.layout.scale);
             canvas.translate(0f, -each.paperOrigin);
             InkRenderer.draw(canvas, paint, stroke);
             canvas.restore();
@@ -1684,15 +1679,16 @@ final class PageInkView extends FrameLayout {
                 rest.add(stroke);
             }
         }
-        return renderPaperSnapshot(rest, width, height, page.paperOrigin);
+        return renderPaperSnapshot(rest, width, height, page.paperOrigin, shown.layout.scale);
     }
 
     /**
-     * Any thread: draw a paper-slice snapshot with translate {@code -paperOrigin}
-     * (same geometry as {@link #renderSlice}). {@code strokes} must not change while this runs.
+     * Any thread: draw a paper-slice snapshot, {@code paperOrigin} at the top and
+     * {@code scale} surface pixels per paper pixel (same geometry as {@link #renderSlice}).
+     * {@code strokes} must not change while this runs.
      */
     static Bitmap renderPaperSnapshot(List<InkRenderer.InkStroke> strokes, int width, int height,
-            float paperOrigin) {
+            float paperOrigin, float scale) {
         Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
         ink.setStyle(Paint.Style.STROKE);
         ink.setColor(Color.BLACK);
@@ -1703,6 +1699,7 @@ final class PageInkView extends FrameLayout {
         Canvas canvas = new Canvas(bitmap);
         canvas.save();
         canvas.clipRect(0, 0, width, height);
+        canvas.scale(scale, scale);
         canvas.translate(0f, -paperOrigin);
         InkRenderer.drawAll(canvas, ink, strokes);
         canvas.restore();

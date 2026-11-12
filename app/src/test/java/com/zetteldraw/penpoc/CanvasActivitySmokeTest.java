@@ -36,7 +36,7 @@ import java.util.List;
 
 /** Drives the notebook UI without a Boox: create, rename, delete via the in-window forms. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class CanvasActivitySmokeTest {
     @Before

@@ -1,6 +1,6 @@
 package com.zetteldraw.penpoc;
 
-import com.onyx.android.sdk.data.note.TouchPoint;
+import com.zetteldraw.penpoc.data.NotebookPaper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -11,25 +11,31 @@ import java.util.List;
  * What the ink surface shows: a page layout plus the scroll offset. Immutable,
  * so a stroke can be converted with exactly the geometry that was on screen
  * while it was drawn, however late its points arrive.
+ *
+ * <p>Tops and heights are page space; {@link #scrollY} and surface points are
+ * screen pixels, {@link Layout#scale} of them per page pixel.
  */
 final class InkViewport {
     static final InkViewport EMPTY = new InkViewport(Layout.EMPTY, 0);
 
     /** Pages stacked top to bottom, each with its own height and a fixed gap below it. */
     static final class Layout {
-        static final Layout EMPTY = new Layout(Collections.emptyList(), new int[0], 0);
+        static final Layout EMPTY = new Layout(Collections.emptyList(), new int[0], 0, 0);
 
         final List<Board> pages;
         /** Content y of each page's top edge. */
         final int[] tops;
         final int[] heights;
         final int gap;
+        /** Screen pixels per page pixel: 1 when the page fits across the surface, less when it shrinks to fit. */
+        final float scale;
         private final HashMap<String, Integer> indexById = new HashMap<>();
 
-        /** {@code pageHeights[i]} is the height of {@code pages.get(i)}. */
-        Layout(List<Board> pages, int[] pageHeights, int gap) {
+        /** {@code pageHeights[i]} is the height of {@code pages.get(i)}; the surface is {@code width} pixels wide. */
+        Layout(List<Board> pages, int[] pageHeights, int gap, int width) {
             this.pages = Collections.unmodifiableList(new ArrayList<>(pages));
             this.gap = Math.max(0, gap);
+            this.scale = scaleFor(width);
             tops = new int[pages.size()];
             heights = new int[pages.size()];
             int y = 0;
@@ -49,6 +55,11 @@ final class InkViewport {
             Integer index = indexById.get(pageId);
             return index == null ? -1 : index;
         }
+    }
+
+    /** The scale that fits the page across {@code width} screen pixels. A wider screen centers it unscaled. */
+    static float scaleFor(int width) {
+        return width <= 0 ? 1f : Math.min(1f, width / (float) NotebookPaper.PAGE_WIDTH);
     }
 
     final Layout layout;
@@ -71,9 +82,22 @@ final class InkViewport {
         return layout.pages.get(index);
     }
 
-    /** Surface y of the page's top edge. */
-    float pageTop(int index) {
-        return (float) layout.tops[index] - scrollY;
+    float paperX(float surfaceX) {
+        return surfaceX / layout.scale;
+    }
+
+    /** Content y under a surface y. On a one-sheet notebook that is paper y. */
+    float paperY(float surfaceY) {
+        return (surfaceY + scrollY) / layout.scale;
+    }
+
+    float surfaceY(float contentY) {
+        return contentY * layout.scale - scrollY;
+    }
+
+    /** Page {@code index}'s height on the surface, rounded up so neighbours overlap instead of leaving a seam. */
+    int surfaceHeight(int index) {
+        return (int) Math.ceil(layout.heights[index] * layout.scale);
     }
 
     /** Page under a surface y (its gap below counts as the page), or -1. */
@@ -81,7 +105,7 @@ final class InkViewport {
         if (layout.pages.isEmpty()) {
             return -1;
         }
-        float y = surfaceY + scrollY;
+        float y = paperY(surfaceY);
         if (y < 0) {
             return -1;
         }
@@ -92,26 +116,17 @@ final class InkViewport {
         return y < layout.tops[index] + layout.heights[index] + layout.gap ? index : -1;
     }
 
-    /** Copies of {@code surfacePoints} in page {@code index}'s own coordinates. */
-    ArrayList<TouchPoint> toPage(List<TouchPoint> surfacePoints, int index) {
-        ArrayList<TouchPoint> copy = InkRenderer.copyPoints(surfacePoints);
-        float dy = scrollY - (float) layout.tops[index];
-        for (TouchPoint point : copy) {
-            point.y += dy;
-        }
-        return copy;
-    }
-
     int firstVisible() {
+        float top = paperY(0);
         int index = 0;
-        while (index < layout.size() && layout.tops[index] + layout.heights[index] + layout.gap <= scrollY) {
+        while (index < layout.size() && layout.tops[index] + layout.heights[index] + layout.gap <= top) {
             index++;
         }
         return index;
     }
 
     int lastVisible(int surfaceHeight) {
-        int bottom = scrollY + Math.max(1, surfaceHeight);
+        float bottom = paperY(Math.max(1, surfaceHeight));
         int index = layout.size() - 1;
         while (index > 0 && layout.tops[index] > bottom) {
             index--;
@@ -128,7 +143,7 @@ final class InkViewport {
         if (other == this) {
             return true;
         }
-        if (scrollY != other.scrollY || layout.gap != other.layout.gap) {
+        if (scrollY != other.scrollY || layout.gap != other.layout.gap || layout.scale != other.layout.scale) {
             return false;
         }
         for (int i = 0; i < layout.size(); i++) {

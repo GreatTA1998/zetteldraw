@@ -37,7 +37,7 @@ import java.util.List;
 
 /** Nested bars, and opening a notebook on its last inked page without painting the pages above it. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class NestedNotebooksTest {
     @Before
@@ -413,11 +413,12 @@ public class NestedNotebooksTest {
         idle();
 
         PageInkView ink = new PageInkView(activity);
-        activity.addContentView(ink, new FrameLayout.LayoutParams(400, height - 1));
+        int width = NotebookPaper.PAGE_WIDTH;
+        activity.addContentView(ink, new FrameLayout.LayoutParams(width, height - 1));
         ink.measure(
-                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(height - 1, View.MeasureSpec.EXACTLY));
-        ink.layout(0, 0, 400, height - 1);
+        ink.layout(0, 0, width, height - 1);
         ink.onWindowVisibilityChanged(View.VISIBLE);
         ink.onSurface(true);
         idle();

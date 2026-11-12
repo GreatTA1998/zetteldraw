@@ -35,7 +35,7 @@ import java.util.List;
  * Move = notebook hierarchy menu (append into chosen notebook).
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class PageMoveUiTest {
     @Before

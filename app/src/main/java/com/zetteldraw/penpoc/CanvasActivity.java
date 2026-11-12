@@ -51,6 +51,7 @@ import android.widget.Toast;
 
 import com.zetteldraw.penpoc.data.BoardRepository;
 import com.zetteldraw.penpoc.data.InkCompaction;
+import com.zetteldraw.penpoc.data.NotebookPaper;
 import com.zetteldraw.penpoc.data.RoomBoardRepository;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
@@ -161,13 +162,13 @@ public final class CanvasActivity extends Activity {
     private TextView toolHint;
     private final Runnable clearHint = () -> toolHint.setText("");
     private final ArrayList<PageSlot> slots = new ArrayList<>();
-    /** Top of each slot, plus the column bottom. Zero stride means the heights differ. */
+    /** Top of each slot in scroller pixels, plus the column bottom. */
     private int[] slotTops = new int[0];
-    private int slotStride;
+    /** Scroller pixels per page pixel for the slots on screen ({@link InkViewport#scaleFor}). */
+    private float pageScale = 1f;
 
-    /** Height of a page: the drawing area minus the gap, so a whole page and its controls fit on screen. */
+    /** The drawing area minus the gap; 0 until the first layout. Pages are as tall as their notebook's slices. */
     private volatile int pageHeight;
-    /** Full-window page height of v4–v9; old pages whose ink reaches below {@link #pageHeight} keep it. */
     /** Last root window height — layout resize gate only (not ink migration). */
     private volatile int legacyPageHeight;
     private int pageGap;
@@ -198,7 +199,6 @@ public final class CanvasActivity extends Activity {
         super.onCreate(savedInstanceState);
         LaunchLog.mark("screen created" + (savedInstanceState != null ? " (restored)" : ""));
         UiClick.warm(this);
-        InkRenderer.applyBaseWidthMm(getResources().getDisplayMetrics());
         repository = ZettelData.repository(this);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         collectionNav = new CollectionNav(prefs);
@@ -209,18 +209,29 @@ public final class CanvasActivity extends Activity {
         root.setBackgroundColor(Color.WHITE);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
+        // Margin beside the page on screens wider than it.
+        column.setBackgroundColor(Color.rgb(0xE6, 0xE6, 0xE6));
         root.addView(column, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         topBar = buildTopBar();
+        topBar.setBackgroundColor(Color.WHITE);
         topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         column.addView(topBar, matchWrap());
         column.addView(rule(), ruleLp());
 
-        drawingArea = new FrameLayout(this);
-        column.addView(drawingArea, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        drawingArea = new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = Math.min(MeasureSpec.getSize(widthSpec), NotebookPaper.PAGE_WIDTH);
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
+        LinearLayout.LayoutParams areaLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        areaLp.gravity = Gravity.CENTER_HORIZONTAL;
+        column.addView(drawingArea, areaLp);
 
         // Floating mode chip overlays the window; it is not inserted into the top column.
         modeBar = buildModeBar();
@@ -343,7 +354,7 @@ public final class CanvasActivity extends Activity {
                 if (pendingScrollY != target) {
                     return; // superseded by a newer layoutPages target
                 }
-                scroller.scrollTo(0, target);
+                scroller.scrollTo(0, toScroll(target));
                 pendingScrollY = -1;
                 inkView.setContentScrollY(scroller.getScrollY());
                 refreshModeBar();
@@ -392,7 +403,8 @@ public final class CanvasActivity extends Activity {
         }
         int next = Math.min(window, area - pageGap);
         // The mode strip floats on root; it does not shrink the drawing area.
-        if (next == pageHeight && window == legacyPageHeight) {
+        if (next == pageHeight && window == legacyPageHeight
+                && InkViewport.scaleFor(drawingArea.getWidth()) == pageScale) {
             return;
         }
         boolean first = pageHeight == 0;
@@ -895,7 +907,6 @@ public final class CanvasActivity extends Activity {
         pageColumn.removeAllViews();
         slots.clear();
         slotTops = new int[]{0};
-        slotStride = 0;
         pendingScrollY = 0;
         inkView.setPages(java.util.Collections.emptyList(), new int[0], pageGap, 0);
         refreshModeBar();
@@ -923,7 +934,7 @@ public final class CanvasActivity extends Activity {
         return new CollectionNav.PageLayout() {
             @Override
             public int heightOf(Board page) {
-                return CanvasActivity.this.heightOf(page);
+                return page.slicePx;
             }
 
             @Override
@@ -944,7 +955,12 @@ public final class CanvasActivity extends Activity {
      * hold place across a reload must use this, not {@code scroller.getScrollY()}.
      */
     private int effectiveScrollY() {
-        return pendingScrollY >= 0 ? pendingScrollY : scroller.getScrollY();
+        return pendingScrollY >= 0 ? pendingScrollY : Math.round(scroller.getScrollY() / pageScale);
+    }
+
+    /** Scroller pixels for a content y. Content y, like every scroll target here, is in page pixels. */
+    private int toScroll(int contentY) {
+        return Math.round(contentY * pageScale);
     }
 
     /**
@@ -998,7 +1014,7 @@ public final class CanvasActivity extends Activity {
                     });
                     // ensureSheet is Ready-only — no structure-before-strokes dual
                     // (v153 draw-on-blank race deleted at the API, not just UI null).
-                    ready = repository.ensureSheet(notebook, pageHeight);
+                    ready = repository.ensureSheet(notebook, NotebookPaper.NEW_SLICE_HEIGHT);
                     if (!ready) {
                         // Deleted notebook: ensureSheet fails; still post so UI can leave it.
                         if (notebook != null && notebookByIdIn(notebooks, notebook) == null) {
@@ -1215,26 +1231,20 @@ public final class CanvasActivity extends Activity {
         int[] heights = new int[pages.size()];
         slotTops = new int[pages.size() + 1];
         int gap = layoutGap(pages);
-        int cursor = 0;
-        int stride = -1;
-        boolean uniform = true;
+        pageScale = InkViewport.scaleFor(drawingArea.getWidth());
+        int content = 0;
         for (int i = 0; i < pages.size(); i++) {
-            heights[i] = heightOf(pages.get(i));
-            slotTops[i] = cursor;
-            int span = heights[i] + gap;
-            if (stride < 0) {
-                stride = span;
-            } else if (span != stride) {
-                uniform = false;
-            }
-            cursor += span;
+            heights[i] = pages.get(i).slicePx;
+            // Each top is rounded from the page-space offset, so slots never drift from the ink.
+            slotTops[i] = toScroll(content);
+            content += heights[i] + gap;
+            int span = toScroll(content) - slotTops[i];
             PageSlot slot = new PageSlot(this, pages.get(i), i + 1, pages.size());
             slots.add(slot);
             pageColumn.addView(slot, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, span));
         }
-        slotTops[pages.size()] = cursor;
-        slotStride = uniform && stride > 0 ? stride : 0;
+        slotTops[pages.size()] = toScroll(content);
         // Full-width Create new page (+) control under the last real page.
         LinearLayout.LayoutParams createLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1243,7 +1253,7 @@ public final class CanvasActivity extends Activity {
         }
         pageColumn.addView(createPageButton, createLp);
         createPageButton.setEnabled(!loading());
-        inkView.setPages(pages, heights, gap, targetScrollY);
+        inkView.setPages(pages, heights, gap, toScroll(targetScrollY));
         pendingScrollY = Math.max(0, targetScrollY);
         pageColumn.requestLayout();
         refreshModeBar();
@@ -1681,12 +1691,9 @@ public final class CanvasActivity extends Activity {
         return -1;
     }
 
-    /**
-     * The page at the top of the viewport. Scroll offset divided by the page
-     * height: the slots above it are not visited. Used by Link.
-     */
+    /** The page at the top of the viewport. Used by Link. */
     private PageSlot frontSlot() {
-        return slotAtContentY(scroller.getScrollY());
+        return slotAt(scroller.getScrollY());
     }
 
     /**
@@ -1698,16 +1705,16 @@ public final class CanvasActivity extends Activity {
         if (viewport <= 0 && drawingArea != null) {
             viewport = drawingArea.getHeight();
         }
-        return slotAtContentY(scroller.getScrollY() + Math.max(viewport, 1) / 2);
+        return slotAt(scroller.getScrollY() + Math.max(viewport, 1) / 2);
     }
 
-    /** Slot owning content offset {@code y}, or null when the list is empty. */
-    private PageSlot slotAtContentY(int y) {
+    /** Slot at scroller offset {@code y}, or null when the list is empty. */
+    private PageSlot slotAt(int y) {
         int index = indexAt(y);
         return index < 0 ? null : slots.get(index);
     }
 
-    /** Slot that contains content offset {@code y}, from the tops recorded when the list was shown. */
+    /** Slot at scroller offset {@code y}, from the tops recorded when the list was shown. */
     private int indexAt(int y) {
         int n = slots.size();
         if (n == 0) {
@@ -1715,9 +1722,6 @@ public final class CanvasActivity extends Activity {
         }
         if (y <= 0) {
             return 0;
-        }
-        if (slotStride > 0) {
-            return Math.min(n - 1, y / slotStride);
         }
         if (slotTops.length != n + 1) {
             return 0;
@@ -2463,10 +2467,8 @@ public final class CanvasActivity extends Activity {
     }
 
     private void confirmDelete(String id, View anchor) {
-        // pages() is Ready-only; ensure when height is known so the count is real.
-        if (pageHeight > 0) {
-            repository.ensureSheet(id, pageHeight);
-        }
+        // pages() is Ready-only; ensure so the count is real.
+        repository.ensureSheet(id, NotebookPaper.NEW_SLICE_HEIGHT);
         int pages = repository.pages(id).size();
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.delete_notebook_title, titleOf(id)), 15));
@@ -3102,21 +3104,12 @@ public final class CanvasActivity extends Activity {
         return null;
     }
 
-    /**
-     * Pages are {@link #pageHeight} tall, except a page from before v10 whose
-     * ink reaches below that: it keeps the old full-window height, so nothing
-     * is cropped or shifted.
-     */
     /** The dashed line is a mark. On a one-sheet notebook it adds no gap. */
     private int layoutGap(List<Board> pages) {
         if (pages != null && !pages.isEmpty() && pages.get(0).paper != null) {
             return 0;
         }
         return pageGap;
-    }
-
-    private int heightOf(Board page) {
-        return page.slicePx > 0 ? page.slicePx : pageHeight;
     }
 
     /**

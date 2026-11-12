@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit;
  * replay exactly that order: a stroke must still land where it was drawn.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class InkNavigationTest {
     @Rule

@@ -35,7 +35,7 @@ import java.util.List;
  * scroll (v73 navigation intent / effectiveScrollY).
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class ScratchpadNavigationTest {
     @Before

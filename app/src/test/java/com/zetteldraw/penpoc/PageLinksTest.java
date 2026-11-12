@@ -33,7 +33,7 @@ import java.util.List;
 
 /** Link stores the two page ids. The line under the bars and the arrow lines follow the page in front. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class PageLinksTest {
     @Before
