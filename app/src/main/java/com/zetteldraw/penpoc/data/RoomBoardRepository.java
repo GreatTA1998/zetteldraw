@@ -1432,10 +1432,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return false;
     }
 
-    private List<BoardEntity> rowsLocked(String notebookId) {
-        return notebookId == null ? dao.scratchpadBoards() : dao.notebookBoards(notebookId);
-    }
-
     /** Paper wipe by page id on a Ready sheet — never trusts cached sliceIndex. */
     private boolean paperWipeLocked(String boardId) {
         InkSheetStore.OpenSheet sheet = boardId == null ? null : readySheetHoldingLocked(boardId);

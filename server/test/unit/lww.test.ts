@@ -118,15 +118,6 @@ describe("resolveNotebook", () => {
     expect(won.write?.title).toBe("jokes");
   });
 
-  it("keeps the stored archived flag when a newer push omits archived", () => {
-    const stored = { ...nb, archived: true, rev: 9 };
-    const { archived: _drop, rev: _rev, ...flat } = stored;
-    const won = resolveNotebook(stored, { ...flat, title: "jokes", updated_at: 200, base_rev: 1 });
-    expect(won.status).toBe("conflict_won");
-    expect(won.write?.archived).toBe(true);
-    expect(won.write?.title).toBe("jokes");
-  });
-
   it("rejects untouched seed placeholders that would clobber a server notebook", () => {
     const stored = { ...nb, rev: 0, updated_at: 0, position: "a0" };
     const seed = {

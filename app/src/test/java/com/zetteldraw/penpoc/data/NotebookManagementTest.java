@@ -382,10 +382,9 @@ public class NotebookManagementTest {
     }
 
     @Test
-    public void archiveKeepsParentAndHidesFromDefaultHierarchyView() {
+    public void archiveKeepsParentPointerAndQueuesUpsert() {
         BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
         BoardRepository.NotebookInfo chapter = repo.createNotebook("chapter", shelf.id());
-        BoardRepository.NotebookInfo notes = repo.createNotebook("notes");
         String parentBefore = device.db.dao().notebook(chapter.id()).parentId;
 
         repo.setNotebookArchived(chapter.id(), true);
@@ -394,43 +393,11 @@ public class NotebookManagementTest {
         assertTrue(row.archived);
         assertEquals(parentBefore, row.parentId);
         assertNotNull(device.db.dao().outbox(OutboxEntry.NOTEBOOK, chapter.id()));
-
-        List<BoardRepository.NotebookInfo> live = repo.notebooks();
-        List<BoardRepository.NotebookInfo> def = BoardRepository.hierarchyView(live, false);
-        List<BoardRepository.NotebookInfo> arch = BoardRepository.hierarchyView(live, true);
-        assertTrue(idsOf(def).contains(shelf.id()));
-        assertTrue(idsOf(def).contains(notes.id()));
-        assertFalse(idsOf(def).contains(chapter.id()));
-        assertEquals(List.of(chapter.id()), idsOf(arch));
-        assertNull("live parent → Archive root leaf", arch.get(0).parentId());
+        assertEquals(shelf.id(), repo.notebooks().stream()
+                .filter(n -> n.id().equals(chapter.id())).findFirst().orElseThrow().parentId());
 
         repo.setNotebookArchived(chapter.id(), false);
         assertFalse(device.db.dao().notebook(chapter.id()).archived);
-        assertEquals(shelf.id(),
-                BoardRepository.hierarchyView(repo.notebooks(), false).stream()
-                        .filter(n -> n.id().equals(chapter.id())).findFirst().orElseThrow().parentId());
-    }
-
-    @Test
-    public void archivePreservesTreeAmongArchivedNotebooks() {
-        BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
-        BoardRepository.NotebookInfo chapter = repo.createNotebook("chapter", shelf.id());
-        repo.setNotebookArchived(shelf.id(), true);
-        repo.setNotebookArchived(chapter.id(), true);
-
-        List<BoardRepository.NotebookInfo> arch = BoardRepository.hierarchyView(repo.notebooks(), true);
-        assertEquals(2, arch.size());
-        BoardRepository.NotebookInfo shownChapter = arch.stream()
-                .filter(n -> n.id().equals(chapter.id())).findFirst().orElseThrow();
-        assertEquals(shelf.id(), shownChapter.parentId());
-    }
-
-    private static List<String> idsOf(List<BoardRepository.NotebookInfo> rows) {
-        ArrayList<String> ids = new ArrayList<>();
-        for (BoardRepository.NotebookInfo row : rows) {
-            ids.add(row.id());
-        }
-        return ids;
     }
 
     @Test

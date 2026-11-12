@@ -24,7 +24,6 @@ import com.zetteldraw.penpoc.LaunchLog;
 public abstract class ZettelDatabase extends RoomDatabase {
     public static final int SCHEMA_VERSION = 5;
 
-    /** Archive flag: hide from default hierarchy; SoT parent unchanged. */
     public static final Migration MIGRATION_4_5 = new Migration(4, 5) {
         @Override
         public void migrate(@NonNull SupportSQLiteDatabase db) {

@@ -52,14 +52,6 @@ function strOrNull(o: Json, key: string, what: string, pattern?: RegExp): string
   return o[key] === null || o[key] === undefined ? null : str(o, key, what, pattern);
 }
 
-function bool(o: Json, key: string, what: string): boolean {
-  const v = o[key];
-  if (typeof v !== "boolean") {
-    throw new BadRequest(`${what}.${key} must be a boolean`);
-  }
-  return v;
-}
-
 function array(o: Json, key: string): unknown[] {
   const v = o[key] ?? [];
   if (!Array.isArray(v)) {
@@ -83,9 +75,7 @@ export function parsePushBody(raw: unknown): PushBody {
       created_at: int(o, "created_at", w),
       updated_at: int(o, "updated_at", w),
       deleted_at: intOrNull(o, "deleted_at", w),
-      archived: Object.prototype.hasOwnProperty.call(o, "archived")
-        ? bool(o, "archived", w)
-        : undefined,
+      archived: o.archived === true,
       base_rev: int(o, "base_rev", w),
     };
   });

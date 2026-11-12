@@ -55,10 +55,6 @@ public record SyncConfig(
                 deviceId);
     }
 
-    public boolean signedIn() {
-        return !accessToken.isEmpty() || (!googleSub.isEmpty() && !deviceToken.isEmpty());
-    }
-
     public boolean hasGoogleAccount() {
         return !googleSub.isEmpty() || !googleEmail.isEmpty();
     }
@@ -91,18 +87,6 @@ public record SyncConfig(
                 prefs.getString(KEY_SUB, ""),
                 prefs.contains(KEY_SYNC_ON) ? prefs.getBoolean(KEY_SYNC_ON, false) : defaultSyncOn,
                 deviceId);
-    }
-
-    /** Legacy: set URL + device token (turns sync on when both non-empty). */
-    public static void save(Context context, String serverUrl, String deviceToken) {
-        SharedPreferences.Editor edit = prefs(context).edit()
-                .putString(KEY_URL, serverUrl == null ? "" : serverUrl)
-                .putString(KEY_TOKEN, deviceToken == null ? "" : deviceToken);
-        if (serverUrl != null && !serverUrl.isEmpty() && deviceToken != null && !deviceToken.isEmpty()) {
-            edit.putBoolean(KEY_SYNC_ON, true);
-        }
-        edit.apply();
-        SyncScheduler.schedule(context);
     }
 
     public static void saveGoogleSession(

@@ -18,7 +18,6 @@ export interface NotebookRow {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
-  /** View/filter flag. Absent on an incoming push means "leave the stored value". */
   archived: boolean;
   rev: number;
 }
@@ -202,26 +201,16 @@ export function resolveLink(existing: LinkRow | null, incoming: Incoming<LinkRow
     : { status: "conflict_lost", write: null, restamp: true, copy: null };
 }
 
-export type NotebookPush = Omit<Incoming<NotebookRow>, "parent_id" | "archived"> & {
-  parent_id?: string | null;
-  archived?: boolean;
-};
+export type NotebookPush = Omit<Incoming<NotebookRow>, "parent_id"> & { parent_id?: string | null };
 
 export function resolveNotebook(
   existing: NotebookRow | null,
   incoming: NotebookPush,
 ): Decision<NotebookRow> {
-  const row = stripBase(incoming) as Omit<NotebookRow, "rev"> & {
-    parent_id?: string | null;
-    archived?: boolean;
-  };
+  const row = stripBase(incoming) as Omit<NotebookRow, "rev"> & { parent_id?: string | null };
   // A flat client that does not send parent_id must not clear the tree.
   if (row.parent_id === undefined) {
     row.parent_id = existing?.parent_id ?? null;
-  }
-  // Same for archived: omit means leave the stored flag.
-  if (row.archived === undefined) {
-    row.archived = existing?.archived ?? false;
   }
   if (existing === null) {
     return { status: "applied", write: row, restamp: false, copy: null };

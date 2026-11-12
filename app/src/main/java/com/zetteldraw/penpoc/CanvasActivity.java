@@ -183,6 +183,8 @@ public final class CanvasActivity extends Activity {
     private List<Board> currentPages;
     private Integer pendingKeepScroll;
     private List<BoardRepository.NotebookInfo> shownNotebooks;
+    /** Switcher Archive filter; cleared when the overlay dismisses. */
+    private boolean archiveView;
     /** Selected notebook and its ancestors, root first. Empty on the Scratchpad. */
     private final ArrayList<String> trail = new ArrayList<>();
     /** Bumped by every page-list load; a background load whose number is stale is dropped. */
@@ -640,14 +642,28 @@ public final class CanvasActivity extends Activity {
      * a forest holding each live notebook exactly once.
      */
     private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> notebookTree() {
-        return treeOf(shownNotebooks == null ? List.of() : shownNotebooks);
+        HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
+        for (BoardRepository.NotebookInfo each : shownNotebooks == null ? List.<BoardRepository.NotebookInfo>of() : shownNotebooks) {
+            kids.computeIfAbsent(each.parentId(), k -> new ArrayList<>()).add(each);
+        }
+        return kids;
     }
 
-    private static HashMap<String, ArrayList<BoardRepository.NotebookInfo>> treeOf(
-            List<BoardRepository.NotebookInfo> notebooks) {
+    /** Default or Archive forest; orphan under a parent outside the view → root. */
+    private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> hierarchyTree(boolean archived) {
+        List<BoardRepository.NotebookInfo> all = repository.notebooks();
+        HashSet<String> ids = new HashSet<>();
+        for (BoardRepository.NotebookInfo n : all) {
+            if (n.archived() == archived) {
+                ids.add(n.id());
+            }
+        }
         HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
-        for (BoardRepository.NotebookInfo each : notebooks) {
-            kids.computeIfAbsent(each.parentId(), k -> new ArrayList<>()).add(each);
+        for (BoardRepository.NotebookInfo n : all) {
+            if (n.archived() == archived) {
+                String parent = n.parentId() != null && ids.contains(n.parentId()) ? n.parentId() : null;
+                kids.computeIfAbsent(parent, k -> new ArrayList<>()).add(n);
+            }
         }
         return kids;
     }
@@ -678,7 +694,7 @@ public final class CanvasActivity extends Activity {
         if (shownNotebooks == null) {
             shownNotebooks = repository.notebooks();
         }
-        showNotebookHierarchyMenu(null, true, null, false, id -> openNotebook(id, null));
+        showNotebookHierarchyMenu(null, true, null, id -> openNotebook(id, null));
     }
 
     /**
@@ -1975,7 +1991,7 @@ public final class CanvasActivity extends Activity {
         if (info == null) {
             info = notebookByIdIn(repository.notebooks(), id);
         }
-        if (id == null || info == null) {
+        if (info == null) {
             return;
         }
         boolean archived = info.archived();
@@ -2022,7 +2038,7 @@ public final class CanvasActivity extends Activity {
         cancelMode();
         commitDeleteUndo();
         hideLassoMenu();
-        showNotebookHierarchyMenu(null, true, slot, false, notebookId -> movePageToNotebook(live.id, notebookId));
+        showNotebookHierarchyMenu(null, true, slot, notebookId -> movePageToNotebook(live.id, notebookId));
     }
 
     /**
@@ -2033,7 +2049,7 @@ public final class CanvasActivity extends Activity {
         if (notebookId == null || notebookById(notebookId) == null) {
             return;
         }
-        showNotebookHierarchyMenu(subtreeIds(notebookId), false, null, false,
+        showNotebookHierarchyMenu(subtreeIds(notebookId), false, null,
                 parentId -> placeNotebook(notebookId, parentId, null));
     }
 
@@ -2060,10 +2076,10 @@ public final class CanvasActivity extends Activity {
             HashSet<String> skipIds,
             boolean includeNewNotebook,
             PageSlot moveAfter,
-            boolean archiveView,
             NotebookPick onPick) {
-        List<BoardRepository.NotebookInfo> view =
-                BoardRepository.hierarchyView(repository.notebooks(), archiveView);
+        if (moveAfter != null || !includeNewNotebook) {
+            archiveView = false;
+        }
         // Always lay out in the drawing band so height is the ink area, not the
         // full window (top bars must not shrink it).
         LinearLayout list = hierarchyPanel();
@@ -2075,27 +2091,25 @@ public final class CanvasActivity extends Activity {
         int innerW = Math.max(dp(200), panelW - list.getPaddingLeft() - list.getPaddingRight());
 
         ArrayList<HierarchyRow> rows = new ArrayList<>();
-        collectNotebookHierarchy(rows, treeOf(view), null, 0, skipIds, onPick);
+        collectNotebookHierarchy(rows, hierarchyTree(archiveView), null, 0, skipIds, onPick);
         if (rows.isEmpty()) {
             rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null, null, null));
         }
         if (includeNewNotebook && !archiveView) {
-            // Switcher: nest under the open notebook (top-level on Scratchpad).
-            // Move → + New stays top-level, then files the page there.
             String parent = moveAfter == null ? notebookKey(collectionId) : null;
             String createParent = parent;
             rows.add(new HierarchyRow(getString(R.string.new_notebook_item), 0,
                     () -> showNameForm(null, null, createParent, moveAfter), null, null));
         }
-        // Switcher only: Archive view (or back). Move/Place keep a single library.
         if (includeNewNotebook && moveAfter == null) {
             rows.add(new HierarchyRow(
-                    getString(archiveView ? R.string.notebooks_back : R.string.archive), 0,
-                    () -> showNotebookHierarchyMenu(skipIds, true, null, !archiveView, onPick),
-                    null, null));
+                    getString(archiveView ? R.string.notebooks : R.string.archive), 0, () -> {
+                archiveView = !archiveView;
+                showNotebookHierarchyMenu(skipIds, true, null, onPick);
+            }, null, null));
         }
         NotebookDrag drag = archiveView ? null : new NotebookDrag(list,
-                () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, false, onPick));
+                () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, onPick));
 
         int colMin = dp(180);
         int rowH = dp(48);
@@ -2961,6 +2975,7 @@ public final class CanvasActivity extends Activity {
             return;
         }
         overlay = null;
+        archiveView = false;
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) {
             imm.hideSoftInputFromWindow(scrim.getWindowToken(), 0);
@@ -3381,11 +3396,6 @@ public final class CanvasActivity extends Activity {
     private void onTap(View view, View.OnClickListener listener) {
         attachDownClick(view);
         view.setOnClickListener(listener);
-    }
-
-    private void onLongTap(View view, View.OnLongClickListener listener) {
-        attachDownClick(view);
-        view.setOnLongClickListener(listener);
     }
 
     /** Soft click on press; disable framework click sound so it never double-fires. */

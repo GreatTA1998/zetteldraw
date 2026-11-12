@@ -26,7 +26,6 @@ public class NotebookEntity {
     public long rev;
     @ColumnInfo(name = "deleted_at")
     public Long deletedAt;
-    /** View/filter flag: hidden from the default hierarchy, kept in Compact & sync. */
     public boolean archived;
 
     public NotebookEntity copy() {

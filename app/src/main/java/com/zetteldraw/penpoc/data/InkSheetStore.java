@@ -150,25 +150,6 @@ public final class InkSheetStore {
         }
     }
 
-    /** Ready paper for projection, or null when not Ready. */
-    public NotebookPaper readyPaper(String notebookId) {
-        synchronized (deps.lock()) {
-            OpenSheet sheet = sheets.get(NotebookPaper.sheetId(notebookId));
-            if (sheet != null && sheet.ready && sheet.paper != null) {
-                return sheet.paper;
-            }
-            return null;
-        }
-    }
-
-    /** Row or on-disk file — either means BoardEntity length is not SoT. */
-    public boolean isLogBacked(String sheetId) {
-        synchronized (deps.lock()) {
-            NotebookLogEntity row = deps.dao().notebookLog(sheetId);
-            return (row != null && row.deletedAt == null) || deps.ink().hasLog(sheetId);
-        }
-    }
-
     public void invalidate(String notebookId) {
         synchronized (deps.lock()) {
             sheets.remove(NotebookPaper.sheetId(notebookId));

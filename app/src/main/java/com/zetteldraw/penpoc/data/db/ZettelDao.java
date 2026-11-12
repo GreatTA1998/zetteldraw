@@ -60,14 +60,6 @@ public interface ZettelDao {
 
     // Boards
 
-    @Query("SELECT * FROM boards WHERE notebook_id IS NULL AND deleted_at IS NULL"
-            + " AND conflict_of IS NULL ORDER BY position, id")
-    List<BoardEntity> scratchpadBoards();
-
-    @Query("SELECT * FROM boards WHERE notebook_id = :notebookId AND deleted_at IS NULL"
-            + " AND conflict_of IS NULL ORDER BY position, id")
-    List<BoardEntity> notebookBoards(String notebookId);
-
     @Query("SELECT MAX(position) FROM boards WHERE notebook_id IS NULL AND deleted_at IS NULL"
             + " AND conflict_of IS NULL")
     String lastScratchpadPosition();
@@ -82,9 +74,6 @@ public interface ZettelDao {
     /** Everything that should appear in the Documents backup index, including conflict copies. */
     @Query("SELECT * FROM boards WHERE deleted_at IS NULL ORDER BY notebook_id, position, id")
     List<BoardEntity> liveBoardsForIndex();
-
-    @Query("SELECT * FROM boards WHERE conflict_of IS NOT NULL AND deleted_at IS NULL")
-    List<BoardEntity> conflictCopies();
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void upsertBoard(BoardEntity board);

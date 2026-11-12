@@ -39,8 +39,6 @@
     <string name="page_deleted">Page deleted</string>
     <string name="delete_failed">Couldn’t delete that page.</string>
     <string name="notebook_fallback">notebook</string>
-    <string name="no_notebooks_bar">No notebooks yet. Open the menu and tap + New notebook.</string>
-    <string name="add_notebook">+</string>
     <string name="notebook_options">⋮</string>
     <string name="new_notebook">New notebook</string>
     <string name="new_notebook_item">+ New notebook</string>
@@ -65,8 +63,6 @@
     <string name="make_top_level">Make top-level</string>
     <string name="archive">Archive</string>
     <string name="unarchive">Unarchive</string>
-    <string name="notebooks_back">Notebooks</string>
-    <string name="child_notebooks">Child notebooks</string>
     <string name="launch_log_title">Launch log (ms since the app started; newest launch first)</string>
     <string name="close">Close</string>
     <string name="settings">Settings</string>
