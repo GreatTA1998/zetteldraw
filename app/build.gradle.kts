@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v200: Archive LOC cut + dead-code delete (debug.keystore install-over).
-        versionCode = 200
-        versionName = "4.79"
+        // Tip v201: fixed page space + letterbox/scale-to-fit viewport (debug.keystore).
+        versionCode = 201
+        versionName = "4.80"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
