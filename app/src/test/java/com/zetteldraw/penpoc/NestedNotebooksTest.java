@@ -327,6 +327,26 @@ public class NestedNotebooksTest {
         second.pause().stop().destroy();
     }
 
+    @Test
+    @Config(qualifiers = "w632dp-h500dp")
+    public void aShrunkPageStillOpensOnTheLastInkedPage() {
+        Application app = ApplicationProvider.getApplicationContext();
+        BoardRepository repo = ZettelData.repository(app);
+        BoardRepository.NotebookInfo notebook = repo.createNotebook("resume");
+        int height = seedLastInkedOnPageThree(app, repo, notebook.id());
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        NavClicks.openNotebook(root, "resume");
+        idleForPaint();
+        relayout(root);
+
+        assertEquals("page-space target scaled to the scroller once",
+                Math.round(2 * height * 0.5f), pageScroller(root).getScrollY());
+        controller.pause().stop().destroy();
+    }
+
     /**
      * Opens the notebook once so the UI page height is known, inks page 3, then
      * clears the remembered scroll so the next open is a true first open.
