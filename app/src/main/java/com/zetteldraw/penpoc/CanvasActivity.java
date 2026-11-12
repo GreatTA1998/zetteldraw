@@ -606,7 +606,8 @@ public final class CanvasActivity extends Activity {
         for (int i = 0; i < notebooks.size(); i++) {
             BoardRepository.NotebookInfo a = shownNotebooks.get(i);
             BoardRepository.NotebookInfo b = notebooks.get(i);
-            if (!a.id().equals(b.id()) || !a.title().equals(b.title()) || !Objects.equals(a.parentId(), b.parentId())) {
+            if (!a.id().equals(b.id()) || !a.title().equals(b.title())
+                    || !Objects.equals(a.parentId(), b.parentId()) || a.archived() != b.archived()) {
                 return false;
             }
         }
@@ -639,8 +640,13 @@ public final class CanvasActivity extends Activity {
      * a forest holding each live notebook exactly once.
      */
     private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> notebookTree() {
+        return treeOf(shownNotebooks == null ? List.of() : shownNotebooks);
+    }
+
+    private static HashMap<String, ArrayList<BoardRepository.NotebookInfo>> treeOf(
+            List<BoardRepository.NotebookInfo> notebooks) {
         HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
-        for (BoardRepository.NotebookInfo each : shownNotebooks == null ? List.<BoardRepository.NotebookInfo>of() : shownNotebooks) {
+        for (BoardRepository.NotebookInfo each : notebooks) {
             kids.computeIfAbsent(each.parentId(), k -> new ArrayList<>()).add(each);
         }
         return kids;
@@ -672,7 +678,7 @@ public final class CanvasActivity extends Activity {
         if (shownNotebooks == null) {
             shownNotebooks = repository.notebooks();
         }
-        showNotebookHierarchyMenu(null, true, null, id -> openNotebook(id, null));
+        showNotebookHierarchyMenu(null, true, null, false, id -> openNotebook(id, null));
     }
 
     /**
@@ -689,13 +695,18 @@ public final class CanvasActivity extends Activity {
         startLoad(collectionId, keep, false);
     }
 
-    /** Reopens the last notebook, else the first; the Scratchpad when none are left. */
+    /** Reopens the last notebook, else the first live (non-archived); Scratchpad when none. */
     private void openNotebooks(List<BoardRepository.NotebookInfo> notebooks) {
         String target = notebookId != null && notebookByIdIn(notebooks, notebookId) != null
                 ? notebookId
                 : null;
-        if (target == null && !notebooks.isEmpty()) {
-            target = notebooks.get(0).id();
+        if (target == null) {
+            for (BoardRepository.NotebookInfo each : notebooks) {
+                if (!each.archived()) {
+                    target = each.id();
+                    break;
+                }
+            }
         }
         if (target == null) {
             notebookId = null;
@@ -779,13 +790,17 @@ public final class CanvasActivity extends Activity {
         }
         if (shownNotebooks != null) {
             for (BoardRepository.NotebookInfo each : shownNotebooks) {
-                if (each != null && each.id() != null) {
+                if (each != null && each.id() != null && !each.archived()) {
                     return each.id();
                 }
             }
         }
-        List<BoardRepository.NotebookInfo> all = repository.notebooks();
-        return all.isEmpty() ? null : all.get(0).id();
+        for (BoardRepository.NotebookInfo each : repository.notebooks()) {
+            if (!each.archived()) {
+                return each.id();
+            }
+        }
+        return null;
     }
 
     private String titleOf(String id) {
@@ -1954,19 +1969,42 @@ public final class CanvasActivity extends Activity {
         reloadPages(effectiveScrollY());
     }
 
-    /** Rename / Place / Delete — anchored on the active-notebook chip. */
+    /** Rename / Place / Archive / Delete — anchored on the active-notebook chip. */
     private void showNotebookMenu(String id) {
-        if (id == null || notebookById(id) == null) {
+        BoardRepository.NotebookInfo info = notebookById(id);
+        if (info == null) {
+            info = notebookByIdIn(repository.notebooks(), id);
+        }
+        if (id == null || info == null) {
             return;
         }
+        boolean archived = info.archived();
         View anchor = activeNotebookButton;
         LinearLayout menu = panel();
         menu.setMinimumWidth(Math.max(dp(200), anchor.getWidth()));
         addPanelButton(menu, getString(R.string.rename), 0, () -> showNameForm(id, anchor, null, null));
-        addPanelButton(menu, getString(R.string.place_under), 0, () -> showPlaceUnderMenu(id));
-        addPanelButton(menu, getString(R.string.make_top_level), 0, () -> placeNotebook(id, null, null));
+        if (!archived) {
+            addPanelButton(menu, getString(R.string.place_under), 0, () -> showPlaceUnderMenu(id));
+            addPanelButton(menu, getString(R.string.make_top_level), 0, () -> placeNotebook(id, null, null));
+        }
+        addPanelButton(menu, getString(archived ? R.string.unarchive : R.string.archive), 0,
+                () -> setNotebookArchived(id, !archived));
         addPanelButton(menu, getString(R.string.delete), 0, () -> confirmDelete(id, anchor));
         showOverlay(menu, anchoredLp(anchor, menu), root);
+    }
+
+    /** Archive flag only — parent pointer stays; default hierarchy hides the row. */
+    private void setNotebookArchived(String id, boolean archived) {
+        dismissOverlay();
+        repository.setNotebookArchived(id, archived);
+        rebuildNotebookTabs(repository.notebooks());
+        if (archived && id.equals(notebookKey(collectionId))) {
+            // Drop MRU so openNotebooks does not reopen the just-archived row.
+            if (id.equals(notebookId)) {
+                notebookId = null;
+            }
+            reopenAfterNotebookGone(repository.notebooks());
+        }
     }
 
     /**
@@ -1984,7 +2022,7 @@ public final class CanvasActivity extends Activity {
         cancelMode();
         commitDeleteUndo();
         hideLassoMenu();
-        showNotebookHierarchyMenu(null, true, slot, notebookId -> movePageToNotebook(live.id, notebookId));
+        showNotebookHierarchyMenu(null, true, slot, false, notebookId -> movePageToNotebook(live.id, notebookId));
     }
 
     /**
@@ -1995,7 +2033,7 @@ public final class CanvasActivity extends Activity {
         if (notebookId == null || notebookById(notebookId) == null) {
             return;
         }
-        showNotebookHierarchyMenu(subtreeIds(notebookId), false, null,
+        showNotebookHierarchyMenu(subtreeIds(notebookId), false, null, false,
                 parentId -> placeNotebook(notebookId, parentId, null));
     }
 
@@ -2022,10 +2060,10 @@ public final class CanvasActivity extends Activity {
             HashSet<String> skipIds,
             boolean includeNewNotebook,
             PageSlot moveAfter,
+            boolean archiveView,
             NotebookPick onPick) {
-        if (shownNotebooks == null) {
-            shownNotebooks = repository.notebooks();
-        }
+        List<BoardRepository.NotebookInfo> view =
+                BoardRepository.hierarchyView(repository.notebooks(), archiveView);
         // Always lay out in the drawing band so height is the ink area, not the
         // full window (top bars must not shrink it).
         LinearLayout list = hierarchyPanel();
@@ -2037,11 +2075,11 @@ public final class CanvasActivity extends Activity {
         int innerW = Math.max(dp(200), panelW - list.getPaddingLeft() - list.getPaddingRight());
 
         ArrayList<HierarchyRow> rows = new ArrayList<>();
-        collectNotebookHierarchy(rows, notebookTree(), null, 0, skipIds, onPick);
+        collectNotebookHierarchy(rows, treeOf(view), null, 0, skipIds, onPick);
         if (rows.isEmpty()) {
             rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null, null, null));
         }
-        if (includeNewNotebook) {
+        if (includeNewNotebook && !archiveView) {
             // Switcher: nest under the open notebook (top-level on Scratchpad).
             // Move → + New stays top-level, then files the page there.
             String parent = moveAfter == null ? notebookKey(collectionId) : null;
@@ -2049,8 +2087,15 @@ public final class CanvasActivity extends Activity {
             rows.add(new HierarchyRow(getString(R.string.new_notebook_item), 0,
                     () -> showNameForm(null, null, createParent, moveAfter), null, null));
         }
-        NotebookDrag drag = new NotebookDrag(list,
-                () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, onPick));
+        // Switcher only: Archive view (or back). Move/Place keep a single library.
+        if (includeNewNotebook && moveAfter == null) {
+            rows.add(new HierarchyRow(
+                    getString(archiveView ? R.string.notebooks_back : R.string.archive), 0,
+                    () -> showNotebookHierarchyMenu(skipIds, true, null, !archiveView, onPick),
+                    null, null));
+        }
+        NotebookDrag drag = archiveView ? null : new NotebookDrag(list,
+                () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, false, onPick));
 
         int colMin = dp(180);
         int rowH = dp(48);
@@ -2074,7 +2119,7 @@ public final class CanvasActivity extends Activity {
                     col.addView(panelText(row.label(), 14));
                 } else {
                     Button item = addPanelButton(col, row.label(), row.depth(), row.action());
-                    if (row.id() != null) {
+                    if (drag != null && row.id() != null) {
                         drag.add(item, row);
                     }
                 }

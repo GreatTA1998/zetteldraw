@@ -22,7 +22,15 @@ import com.zetteldraw.penpoc.LaunchLog;
         version = ZettelDatabase.SCHEMA_VERSION,
         exportSchema = true)
 public abstract class ZettelDatabase extends RoomDatabase {
-    public static final int SCHEMA_VERSION = 4;
+    public static final int SCHEMA_VERSION = 5;
+
+    /** Archive flag: hide from default hierarchy; SoT parent unchanged. */
+    public static final Migration MIGRATION_4_5 = new Migration(4, 5) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE notebooks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+        }
+    };
 
     /** Page links by the two page ids. No ink, and no foreign key: a slice id is not a board row. */
     public static final Migration MIGRATION_3_4 = new Migration(3, 4) {
@@ -68,7 +76,7 @@ public abstract class ZettelDatabase extends RoomDatabase {
     public static ZettelDatabase open(Context context) {
         return Room.databaseBuilder(context.getApplicationContext(), ZettelDatabase.class, NAME)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(new Callback() {
                     @Override
                     public void onCreate(@NonNull SupportSQLiteDatabase db) {

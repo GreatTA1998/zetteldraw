@@ -2,6 +2,8 @@ package com.zetteldraw.penpoc.data;
 
 import com.zetteldraw.penpoc.Board;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 /**
@@ -178,6 +180,13 @@ public interface BoardRepository {
     boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId);
 
     /**
+     * Sets the archive view/filter flag. Does not move the notebook or change
+     * {@code parentId}; unarchive restores the same place. No-op when missing
+     * or already in that state.
+     */
+    void setNotebookArchived(String notebookId, boolean archived);
+
+    /**
      * Runs on the UI thread after sync pulled changes in, once per sync pass.
      * Each screen adds its own and removes only its own, so one screen
      * closing can't silence another.
@@ -190,9 +199,33 @@ public interface BoardRepository {
      * {@code parentId} is the parent this notebook is shown under; null at top
      * level. A stored parent that is missing, deleted or below this notebook
      * reads as null, so the list is always a forest in which every live
-     * notebook has exactly one place.
+     * notebook has exactly one place. {@code archived} is the view/filter flag
+     * (default hierarchy hides archived; Archive shows them).
      */
-    record NotebookInfo(String id, String title, String parentId) {
+    record NotebookInfo(String id, String title, String parentId, boolean archived) {
+    }
+
+    /**
+     * Hierarchy for one view: only rows with {@code archived == wantArchived}.
+     * Display parent is the SoT shown parent when that parent is in the same
+     * view; otherwise null (orphan root leaf). SoT parent is unchanged.
+     */
+    static List<NotebookInfo> hierarchyView(List<NotebookInfo> all, boolean wantArchived) {
+        HashSet<String> ids = new HashSet<>();
+        for (NotebookInfo n : all) {
+            if (n.archived() == wantArchived) {
+                ids.add(n.id());
+            }
+        }
+        ArrayList<NotebookInfo> out = new ArrayList<>();
+        for (NotebookInfo n : all) {
+            if (n.archived() != wantArchived) {
+                continue;
+            }
+            String parent = n.parentId() != null && ids.contains(n.parentId()) ? n.parentId() : null;
+            out.add(parent == n.parentId() ? n : new NotebookInfo(n.id(), n.title(), parent, n.archived()));
+        }
+        return out;
     }
 
     /** One stored link. The label is resolved when the page is shown, not stored here. */

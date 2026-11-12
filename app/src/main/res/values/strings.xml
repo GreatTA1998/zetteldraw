@@ -63,6 +63,9 @@
     <string name="delete_notebook_children">Sub-notebooks move up a level and keep their pages.</string>
     <string name="place_under">Place under…</string>
     <string name="make_top_level">Make top-level</string>
+    <string name="archive">Archive</string>
+    <string name="unarchive">Unarchive</string>
+    <string name="notebooks_back">Notebooks</string>
     <string name="child_notebooks">Child notebooks</string>
     <string name="launch_log_title">Launch log (ms since the app started; newest launch first)</string>
     <string name="close">Close</string>

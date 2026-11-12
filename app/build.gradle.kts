@@ -45,8 +45,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Tip v196: rebuild tip so CloudBackup.BASE (workers.dev) ships — v195 tip APK still had backup.zetteldraw.com.
-        versionCode = 198
-        versionName = "4.77"
+        versionCode = 199
+        versionName = "4.78"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

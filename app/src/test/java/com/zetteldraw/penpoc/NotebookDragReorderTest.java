@@ -81,6 +81,22 @@ public class NotebookDragReorderTest {
     }
 
     @Test
+    public void archiveHidesFromDefaultMenuAndShowsAsArchiveRootLeaf() {
+        repo.setNotebookArchived(scene.id(), true);
+        openSwitcherMenuExpecting("shelf");
+        assertNull("archived child hidden in default hierarchy", find(root, "scene"));
+        assertNotNull(last(root, "chapter"));
+        assertTrue(last(root, "Archive").performClick());
+        idle();
+        relayout(root);
+        assertNotNull("Archive view lists the orphan", last(root, "scene"));
+        assertNull("live parent is not in Archive view", find(root, "chapter"));
+        assertEquals("SoT parent unchanged", chapter.id(), notebookById(scene.id()).parentId());
+        assertTrue(notebookById(scene.id()).archived());
+        controller.pause().stop().destroy();
+    }
+
+    @Test
     public void holdAndDragBeforeASiblingReorders() {
         openSwitcherMenu();
         String before = treeSnapshot();
@@ -253,6 +269,10 @@ public class NotebookDragReorderTest {
 
     /** Chip tap when its notebook is already active toggles the hierarchy menu. */
     private void openSwitcherMenu() {
+        openSwitcherMenuExpecting("scene");
+    }
+
+    private void openSwitcherMenuExpecting(String rowTitle) {
         View switcher = NavClicks.byDescription(root, "Switch notebook");
         assertNotNull(switcher);
         if (!switcher.isSelected()) {
@@ -262,7 +282,7 @@ public class NotebookDragReorderTest {
         assertTrue(switcher.performClick());
         idle();
         relayout(root);
-        assertNotNull("hierarchy menu open", last(root, "scene"));
+        assertNotNull("hierarchy menu open", last(root, rowTitle));
     }
 
     private void openMoveMenuForPage() {

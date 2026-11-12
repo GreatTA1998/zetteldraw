@@ -89,6 +89,7 @@ describe("resolveNotebook", () => {
     created_at: 1,
     updated_at: 100,
     deleted_at: null,
+    archived: false,
     rev: 3,
   };
   it("LWW without copies", () => {
@@ -114,6 +115,15 @@ describe("resolveNotebook", () => {
     const won = resolveNotebook(stored, { ...flat, title: "jokes", updated_at: 200, base_rev: 1 });
     expect(won.status).toBe("conflict_won");
     expect(won.write?.parent_id).toBe(parent);
+    expect(won.write?.title).toBe("jokes");
+  });
+
+  it("keeps the stored archived flag when a newer push omits archived", () => {
+    const stored = { ...nb, archived: true, rev: 9 };
+    const { archived: _drop, rev: _rev, ...flat } = stored;
+    const won = resolveNotebook(stored, { ...flat, title: "jokes", updated_at: 200, base_rev: 1 });
+    expect(won.status).toBe("conflict_won");
+    expect(won.write?.archived).toBe(true);
     expect(won.write?.title).toBe("jokes");
   });
 

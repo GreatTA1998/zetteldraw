@@ -176,7 +176,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             LinkedHashMap<String, NotebookEntity> live = liveById();
             ArrayList<NotebookInfo> result = new ArrayList<>();
             for (NotebookEntity row : live.values()) {
-                result.add(new NotebookInfo(row.id, row.title, shownParent(live, row)));
+                result.add(new NotebookInfo(row.id, row.title, shownParent(live, row), row.archived));
             }
             return result;
         }
@@ -677,7 +677,20 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             row.createdAt = now;
             row.updatedAt = now;
             saveNotebookQueued(row);
-            return new NotebookInfo(row.id, row.title, row.parentId);
+            return new NotebookInfo(row.id, row.title, row.parentId, false);
+        }
+    }
+
+    @Override
+    public void setNotebookArchived(String notebookId, boolean archived) {
+        synchronized (lock) {
+            NotebookEntity row = dao.notebook(notebookId);
+            if (row == null || row.deletedAt != null || row.archived == archived) {
+                return;
+            }
+            row.archived = archived;
+            row.updatedAt = clock.getAsLong();
+            saveNotebookQueued(row);
         }
     }
 
@@ -1530,7 +1543,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                         .put("id", row.id)
                         .put("title", row.title)
                         .put("position", row.position)
-                        .put("parent_id", row.parentId == null ? JSONObject.NULL : row.parentId));
+                        .put("parent_id", row.parentId == null ? JSONObject.NULL : row.parentId)
+                        .put("archived", row.archived));
             }
             root.put("notebooks", notebooks);
             JSONArray logs = new JSONArray();

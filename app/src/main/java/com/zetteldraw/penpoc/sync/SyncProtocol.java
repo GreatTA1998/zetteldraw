@@ -38,6 +38,7 @@ final class SyncProtocol {
                     .put("created_at", n.createdAt)
                     .put("updated_at", n.updatedAt)
                     .put("deleted_at", orNull(n.deletedAt))
+                    .put("archived", n.archived)
                     .put("base_rev", n.rev));
         }
         body.put("notebooks", notebooks);
@@ -88,6 +89,7 @@ final class SyncProtocol {
             n.updatedAt = j.getLong("updated_at");
             n.rev = j.getLong("rev");
             n.deletedAt = optLong(j, "deleted_at");
+            n.archived = j.optBoolean("archived", false);
             page.notebooks.add(n);
         }
         // Pull boards are ignored (server emits []); catch-up ink is Ready .zdl only.

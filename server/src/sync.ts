@@ -26,7 +26,16 @@ export const PUSH_LOCK = 42_4242;
  */
 export const INLINE_BLOB_MAX_BYTES = 256 * 1024;
 
-const NOTEBOOK_COLS = ["id", "title", "position", "parent_id", "created_at", "updated_at", "deleted_at"] as const;
+const NOTEBOOK_COLS = [
+  "id",
+  "title",
+  "position",
+  "parent_id",
+  "created_at",
+  "updated_at",
+  "deleted_at",
+  "archived",
+] as const;
 const LOG_COLS = [
   "id",
   "notebook_id",
