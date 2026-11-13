@@ -1,0 +1,22 @@
+name = "zetteldraw-tip"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# Live warm host until (and after) apex cutover:
+#   https://zetteldraw-tip.eltonlin1998.workers.dev
+#
+# Zone routes (already created via API, active once GoDaddy NS → Cloudflare):
+#   zetteldraw.com/apk
+#   zetteldraw.com/apk*
+#   www.zetteldraw.com/apk
+#   www.zetteldraw.com/apk*
+# Apex A + www CNAME are orange-clouded to Render; only /apk* is intercepted.
+#
+# Optional tip subdomain after NS active:
+# routes = [{ pattern = "tip.zetteldraw.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "TIP"
+bucket_name = "zetteldraw-tip"
+
+# Secret, never in git:  npx wrangler secret put TIP_TOKEN

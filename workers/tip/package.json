@@ -1,0 +1,14 @@
+{
+  "name": "zetteldraw-tip",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261104.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.157.0"
+  }
+}
