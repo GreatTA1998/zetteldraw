@@ -45,12 +45,17 @@ public interface BoardRepository {
 
     /**
      * Switches this notebook onto its Ready ink log ({@code .zdl}).
+     * {@code pageWidth}/{@code pageHeight} size a new empty sheet only.
      *
-     * @return true when the sheet is {@linkplain #isSheetReady Ready} afterward.
-     *     False when height is unknown, the notebook is gone, or replay could
-     *     not finish — the UI must not show or remember scroll yet.
+     * @return true when Ready afterward; false if height unknown, notebook gone,
+     *     or replay could not finish — UI must not show or remember scroll yet.
      */
-    boolean ensureSheet(String notebookId, int pageHeight);
+    boolean ensureSheet(String notebookId, int pageWidth, int pageHeight);
+
+    /** {@link #ensureSheet(String, int, int)} at the Go 7 legacy page width. */
+    default boolean ensureSheet(String notebookId, int pageHeight) {
+        return ensureSheet(notebookId, NotebookPaper.PAGE_WIDTH, pageHeight);
+    }
 
     /**
      * True when {@link #pages} for this notebook projects from a fully installed

@@ -20,7 +20,7 @@ final class InkViewport {
 
     /** Pages stacked top to bottom, each with its own height and a fixed gap below it. */
     static final class Layout {
-        static final Layout EMPTY = new Layout(Collections.emptyList(), new int[0], 0, 0);
+        static final Layout EMPTY = new Layout(Collections.emptyList(), new int[0], 0, 0, NotebookPaper.PAGE_WIDTH);
 
         final List<Board> pages;
         /** Content y of each page's top edge. */
@@ -31,11 +31,11 @@ final class InkViewport {
         final float scale;
         private final HashMap<String, Integer> indexById = new HashMap<>();
 
-        /** {@code pageHeights[i]} is the height of {@code pages.get(i)}; the surface is {@code width} pixels wide. */
-        Layout(List<Board> pages, int[] pageHeights, int gap, int width) {
+        /** Surface {@code width} maps onto the notebook's stored {@code pageWidth}. */
+        Layout(List<Board> pages, int[] pageHeights, int gap, int width, int pageWidth) {
             this.pages = Collections.unmodifiableList(new ArrayList<>(pages));
             this.gap = Math.max(0, gap);
-            this.scale = scaleFor(width);
+            this.scale = scaleFor(width, pageWidth);
             tops = new int[pages.size()];
             heights = new int[pages.size()];
             int y = 0;
@@ -57,9 +57,12 @@ final class InkViewport {
         }
     }
 
-    /** The scale that fits the page across {@code width} screen pixels. A wider screen centers it unscaled. */
-    static float scaleFor(int width) {
-        return width <= 0 ? 1f : Math.min(1f, width / (float) NotebookPaper.PAGE_WIDTH);
+    /** Wider → center unscaled; narrower → shrink by width only. Never stretch. */
+    static float scaleFor(int surfaceWidth, int pageWidth) {
+        if (surfaceWidth <= 0 || pageWidth <= 0) {
+            return 1f;
+        }
+        return Math.min(1f, surfaceWidth / (float) pageWidth);
     }
 
     final Layout layout;

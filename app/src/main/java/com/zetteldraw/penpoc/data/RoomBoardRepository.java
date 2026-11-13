@@ -86,6 +86,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private final InkSheetStore sheetStore;
     /** Notebook / link meta LWW during pull (exception shelf). */
     private final MetaPullApply metaPull;
+    private int knownPageWidth = NotebookPaper.PAGE_WIDTH;
     private int knownPageHeight;
     /** Sync-pass ink policy; default catch-up so unit tests can adopt. */
     private volatile SyncStore.InkPullPolicy inkPullPolicy = SyncStore.InkPullPolicy.CATCH_UP;
@@ -261,7 +262,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
         String destSheetId = NotebookPaper.sheetId(destNotebookId);
         if (knownPageHeight > 0) {
-            ensureSheet(destNotebookId, knownPageHeight);
+            ensureSheet(destNotebookId, knownPageWidth, knownPageHeight);
         }
         synchronized (lock) {
             // A rewrite would persist a held tear; end the Undo window first.
@@ -437,7 +438,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             return false;
         }
         if (knownPageHeight > 0) {
-            ensureSheet(notebookId, knownPageHeight);
+            ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         if (!isSheetReady(notebookId)) {
             LaunchLog.mark("movePageToNotebook refused: dest not Ready " + notebookId);
@@ -449,7 +450,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public Board createPage(String notebookId) {
         if (knownPageHeight > 0) {
-            ensureSheet(notebookId, knownPageHeight);
+            ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         synchronized (lock) {
             String sheetId = NotebookPaper.sheetId(notebookId);
@@ -639,7 +640,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     /** Opens the sheet if this screen already knows a page height, then looks the id up. */
     private PagePlace placeIn(String notebookId, String pageId) {
         if (knownPageHeight > 0) {
-            ensureSheet(notebookId, knownPageHeight);
+            ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         List<Board> list = pages(notebookId);
         for (int i = 0; i < list.size(); i++) {
@@ -749,12 +750,12 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             return true;
         }
         int height = knownPageHeight > 0 ? knownPageHeight : 800;
-        if (!ensureSheet(notebookId, height)) {
+        if (!ensureSheet(notebookId, knownPageWidth, height)) {
             // Ensure failed (corrupt leave-intact, etc.) — do not tombstone.
             LaunchLog.mark("returnReady refused: ensure failed " + notebookId);
             return false;
         }
-        ensureSheet(null, height);
+        ensureSheet(null, knownPageWidth, height);
         // Every Ready slice is real — blank Create-new-page slices return too.
         ArrayList<String> ids = new ArrayList<>();
         for (Board page : pages(notebookId)) {
@@ -1598,13 +1599,14 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public boolean ensureSheet(String notebookId, int pageHeight) {
-        if (pageHeight <= 0) {
+    public boolean ensureSheet(String notebookId, int pageWidth, int pageHeight) {
+        if (pageWidth <= 0 || pageHeight <= 0) {
             return false;
         }
+        knownPageWidth = pageWidth;
         knownPageHeight = pageHeight;
         // One path: full Ready replay only — no slices-before-strokes structure dual.
-        return sheetStore.ensureSheet(notebookId, pageHeight);
+        return sheetStore.ensureSheet(notebookId, pageWidth, pageHeight);
     }
 
     @Override

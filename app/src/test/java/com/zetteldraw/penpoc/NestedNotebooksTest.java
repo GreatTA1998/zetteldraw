@@ -329,11 +329,21 @@ public class NestedNotebooksTest {
 
     @Test
     @Config(qualifiers = "w632dp-h500dp")
-    public void aShrunkPageStillOpensOnTheLastInkedPage() {
+    public void aShrunkPageStillOpensOnTheLastInkedPage() throws Exception {
         Application app = ApplicationProvider.getApplicationContext();
         BoardRepository repo = ZettelData.repository(app);
         BoardRepository.NotebookInfo notebook = repo.createNotebook("resume");
-        int height = seedLastInkedOnPageThree(app, repo, notebook.id());
+        // Go 7 page on a half-width surface (transfer shrink). Tall slices so
+        // the last-ink target is inside ScrollView's range (short h500 viewport).
+        assertTrue(repo.ensureSheet(notebook.id(), NotebookPaper.PAGE_WIDTH, 1521));
+        Board first = repo.createPage(notebook.id());
+        int height = first.slicePx;
+        TestInk.appendCovering(first.paper, TestStrokes.stroke(12f, 2f * height + 10f), first.id);
+        // Sync flush so the next activity opens the grown paper.
+        repo.saveInk(first);
+        idle();
+        app.getSharedPreferences("canvas", Context.MODE_PRIVATE)
+                .edit().remove("scroll_" + notebook.id()).apply();
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
@@ -342,8 +352,16 @@ public class NestedNotebooksTest {
         idleForPaint();
         relayout(root);
 
+        Board p0 = repo.pages(notebook.id()).get(0);
+        assertEquals(NotebookPaper.PAGE_WIDTH, p0.paper.pageWidth);
+        assertEquals(3, repo.pages(notebook.id()).size());
+        java.lang.reflect.Field f = CanvasActivity.class.getDeclaredField("drawingArea");
+        f.setAccessible(true);
+        View area = (View) f.get(controller.get());
+        float scale = InkViewport.scaleFor(area.getWidth(), p0.paper.pageWidth);
+        assertTrue("must shrink on a narrower surface", scale < 1f);
         assertEquals("page-space target scaled to the scroller once",
-                Math.round(2 * height * 0.5f), pageScroller(root).getScrollY());
+                Math.round(2 * height * scale), pageScroller(root).getScrollY());
         controller.pause().stop().destroy();
     }
 

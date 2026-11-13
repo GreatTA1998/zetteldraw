@@ -200,7 +200,8 @@ final class PageInkView extends FrameLayout {
                 listener.onLassoCancelled();
             }
         }
-        requestViewport(new InkViewport(new InkViewport.Layout(next, pageHeights, gap, getWidth()), scrollY));
+        requestViewport(new InkViewport(new InkViewport.Layout(
+                next, pageHeights, gap, getWidth(), pageWidthOf(next)), scrollY));
     }
 
     /**
@@ -209,7 +210,8 @@ final class PageInkView extends FrameLayout {
      * flash that {@link #setPages} uses when geometry remaps.
      */
     void extendPages(List<Board> next, int[] pageHeights, int gap) {
-        InkViewport view = new InkViewport(new InkViewport.Layout(next, pageHeights, gap, getWidth()), target().scrollY);
+        InkViewport view = new InkViewport(new InkViewport.Layout(
+                next, pageHeights, gap, getWidth(), pageWidthOf(next)), target().scrollY);
         if (shown.isEmpty() || !shown.mapsLike(view)) {
             setPages(next, pageHeights, gap, view.scrollY);
             return;
@@ -1438,6 +1440,11 @@ final class PageInkView extends FrameLayout {
 
     private static boolean onPaper(InkViewport view) {
         return view != null && !view.isEmpty() && view.page(0).paper != null;
+    }
+
+    private static int pageWidthOf(List<Board> pages) {
+        return pages != null && !pages.isEmpty() && pages.get(0).paper != null
+                ? pages.get(0).paper.pageWidth : NotebookPaper.PAGE_WIDTH;
     }
 
     /** Surface points onto the notebook. With no gap, content y is paper y. */

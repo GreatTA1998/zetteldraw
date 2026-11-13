@@ -28,17 +28,12 @@ import java.util.UUID;
 public final class NotebookPaper {
     public static final String SCRATCHPAD_ID = UUID.nameUUIDFromBytes(
             "zetteldraw:sheet:scratchpad".getBytes(StandardCharsets.UTF_8)).toString();
-    /**
-     * Page space. Stroke x runs over {@code [0, PAGE_WIDTH)}, the width every
-     * stored stroke was drawn at; a new notebook's slices are
-     * {@code NEW_SLICE_HEIGHT} tall. Devices map this into their screen and
-     * never the reverse, so the same notebook draws the same on all of them.
-     */
+    /** Go 7 width — default {@link #pageWidth} for v1 logs. */
     public static final int PAGE_WIDTH = 1264;
-    public static final int NEW_SLICE_HEIGHT = 1521;
 
     private static final byte[] MAGIC = {'Z', 'D', 'L'};
-    private static final int VERSION = 1;
+    private static final int VERSION_LEGACY = 1; // sliceHeight + slices
+    private static final int VERSION = 2; // pageWidth + sliceHeight + slices
     private static final int OP_APPEND = 1;
     private static final int OP_DELETE = 2;
     private static final int OP_TRANSLATE = 3;
@@ -47,7 +42,9 @@ public final class NotebookPaper {
     private static final int TEAR_DELETE = 1;
     private static final int TEAR_WIPE = 2;
 
-    /** Height of every slice added after the ones migration measured. Frozen. */
+    /** Creating-device drawing width; stroke x is in {@code [0, pageWidth)}. */
+    public final int pageWidth;
+    /** Height of every slice added after migration-measured ones. Frozen. */
     public final int sliceHeight;
     private final ArrayList<Integer> heights = new ArrayList<>();
     private final ArrayList<String> sliceIds = new ArrayList<>();
@@ -60,10 +57,14 @@ public final class NotebookPaper {
      */
     private int lastInked = -1;
 
-    private NotebookPaper(int sliceHeight, byte[] log) {
+    private NotebookPaper(int pageWidth, int sliceHeight, byte[] log) {
+        if (pageWidth <= 0) {
+            throw new IllegalArgumentException("page width " + pageWidth);
+        }
         if (sliceHeight <= 0) {
             throw new IllegalArgumentException("slice height " + sliceHeight);
         }
+        this.pageWidth = pageWidth;
         this.sliceHeight = sliceHeight;
         this.log = log;
     }
@@ -72,9 +73,14 @@ public final class NotebookPaper {
         return notebookId == null ? SCRATCHPAD_ID : notebookId;
     }
 
-    /** A new notebook: one frozen slice height, no ink. */
+    /** New notebook at the Go 7 legacy width. */
     public static NotebookPaper empty(int sliceHeight) {
-        NotebookPaper paper = new NotebookPaper(sliceHeight, new byte[0]);
+        return empty(PAGE_WIDTH, sliceHeight);
+    }
+
+    /** New notebook at the creating device's page size. */
+    public static NotebookPaper empty(int pageWidth, int sliceHeight) {
+        NotebookPaper paper = new NotebookPaper(pageWidth, sliceHeight, new byte[0]);
         paper.log = paper.headerBytes();
         return paper;
     }
@@ -85,18 +91,26 @@ public final class NotebookPaper {
                 || bytes[0] != MAGIC[0] || bytes[1] != MAGIC[1] || bytes[2] != MAGIC[2]) {
             throw new IOException("not a notebook ink log");
         }
-        if (bytes[3] != VERSION) {
-            throw new IOException("unsupported notebook log " + bytes[3]);
+        int version = bytes[3] & 0xff;
+        if (version != VERSION && version != VERSION_LEGACY) {
+            throw new IOException("unsupported notebook log " + version);
         }
         try {
             ByteBuffer in = ByteBuffer.wrap(bytes);
             in.position(4);
+            int pageWidth = PAGE_WIDTH;
+            if (version == VERSION) {
+                pageWidth = in.getInt();
+                if (pageWidth <= 0) {
+                    throw new IOException("bad page width " + pageWidth);
+                }
+            }
             int sliceHeight = in.getInt();
             int sliceCount = in.getInt();
             if (sliceCount < 0 || sliceCount > 100_000) {
                 throw new IOException("bad slice count " + sliceCount);
             }
-            NotebookPaper paper = new NotebookPaper(sliceHeight, bytes);
+            NotebookPaper paper = new NotebookPaper(pageWidth, sliceHeight, bytes);
             for (int i = 0; i < sliceCount; i++) {
                 int height = in.getInt();
                 if (height <= 0) {
@@ -927,6 +941,7 @@ public final class NotebookPaper {
             DataOutputStream out = new DataOutputStream(raw);
             out.write(MAGIC);
             out.writeByte(VERSION);
+            out.writeInt(pageWidth);
             out.writeInt(sliceHeight);
             out.writeInt(heights.size());
             for (int i = 0; i < heights.size(); i++) {

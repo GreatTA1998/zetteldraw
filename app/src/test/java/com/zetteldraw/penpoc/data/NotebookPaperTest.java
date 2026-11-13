@@ -48,6 +48,25 @@ public class NotebookPaperTest {
     }
 
     @Test
+    public void newSheetsStoreCreatingDevicePageWidth() throws Exception {
+        NotebookPaper air = NotebookPaper.empty(1860, 2200);
+        assertEquals(1860, air.pageWidth);
+        assertEquals(2200, air.sliceHeight);
+        NotebookPaper again = NotebookPaper.replay(air.bytes());
+        assertEquals(1860, again.pageWidth);
+        assertEquals(2200, again.sliceHeight);
+        assertEquals(NotebookPaper.PAGE_WIDTH, NotebookPaper.empty(1521).pageWidth);
+        // v1 on-disk shape (no pageWidth field) still opens at Go 7 width.
+        java.nio.ByteBuffer v1 = java.nio.ByteBuffer.allocate(12);
+        v1.put((byte) 'Z').put((byte) 'D').put((byte) 'L').put((byte) 1);
+        v1.putInt(1521);
+        v1.putInt(0);
+        NotebookPaper fromV1 = NotebookPaper.replay(v1.array());
+        assertEquals(NotebookPaper.PAGE_WIDTH, fromV1.pageWidth);
+        assertEquals(1521, fromV1.sliceHeight);
+    }
+
+    @Test
     public void replaySeesExtendGrownSlicesWithStrokes() throws Exception {
         // Explicit blank pages — appendStroke no longer soft-grows slices.
         NotebookPaper paper = NotebookPaper.empty(100);

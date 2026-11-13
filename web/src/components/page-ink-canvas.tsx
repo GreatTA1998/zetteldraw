@@ -91,8 +91,9 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
         const strokes = strokesForSlice(paper, idx);
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const outWidth = compact ? 480 : PAGE_WIDTH_PX;
-        const scale = outWidth / PAGE_WIDTH_PX;
+        const pageWidth = paper.pageWidth || PAGE_WIDTH_PX;
+        const outWidth = compact ? 480 : pageWidth;
+        const scale = outWidth / pageWidth;
         const outHeight = Math.round(height * scale);
         canvas.width = outWidth;
         canvas.height = outHeight;

@@ -25,9 +25,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A notebook lives in page space: a screen wider than the page shows it centred
- * at its own size, a narrower one shrinks it to fit, and no screen size reaches
- * the notebook file.
+ * Daily UX: a new notebook fills the creating device. Transfer: a narrower
+ * screen shrinks by width; a wider one centers a legacy Go 7 page.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class, shadows = IdleSurfaceViewShadow.class)
@@ -38,19 +37,20 @@ public class PageSpaceTest {
         UiExecutors.useSynchronousForTest();
     }
 
-    /** Boox Note Air 6C in portrait: 1860 px across, the same 300 PPI as the Go 7. */
+    /** Note Air 6C portrait: fresh notebook fills the drawing area. */
     @Test
     @Config(qualifiers = "w1860dp-h2480dp")
-    public void aWiderScreenCentresThePageAtItsOwnSize() throws Exception {
+    public void aNewNotebookFillsTheCreatingDevice() throws Exception {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View area = (View) field(controller.get(), "drawingArea");
         PageInkView ink = (PageInkView) field(controller.get(), "inkView");
         Board page = firstPage(controller.get().getWindow().getDecorView());
 
-        assertEquals(NotebookPaper.PAGE_WIDTH, area.getWidth());
-        assertEquals("centred", (1860 - NotebookPaper.PAGE_WIDTH) / 2, area.getLeft());
-        assertEquals("sliced in page space, not at this screen's height", NotebookPaper.NEW_SLICE_HEIGHT,
-                page.slicePx);
+        assertEquals("daily UX: page is the drawing area", 1860, area.getWidth());
+        assertEquals(0, area.getLeft());
+        assertEquals("slice height follows this device's drawing area", page.slicePx,
+                page.paper.sliceHeight);
+        assertEquals(1860, page.paper.pageWidth);
         ink.addStroke(points(100f, 200f));
         TouchPoint stored = page.paper.strokes().get(0).points.get(0);
         assertEquals("imprinted as-is", 100f, stored.x, 0f);
@@ -58,17 +58,42 @@ public class PageSpaceTest {
         controller.pause().stop().destroy();
     }
 
+    /** Legacy Go 7 sheet on Air 6C: centered, never stretched. */
+    @Test
+    @Config(qualifiers = "w1860dp-h2480dp")
+    public void aLegacyGo7PageIsCentredOnAWiderScreen() throws Exception {
+        var repo = ZettelData.repository(ApplicationProvider.getApplicationContext());
+        assertTrue(repo.ensureSheet(null, NotebookPaper.PAGE_WIDTH, 1521));
+        repo.createPage(null);
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        ShadowLooper.idleMainLooper();
+        View area = (View) field(controller.get(), "drawingArea");
+        Board page = ZettelData.repository(ApplicationProvider.getApplicationContext())
+                .scratchpadPages().get(0);
+
+        assertEquals(NotebookPaper.PAGE_WIDTH, page.paper.pageWidth);
+        assertEquals(NotebookPaper.PAGE_WIDTH, area.getWidth());
+        assertEquals("centred", (1860 - NotebookPaper.PAGE_WIDTH) / 2, area.getLeft());
+        controller.pause().stop().destroy();
+    }
+
+    /** Go 7 page (1264) on a half-width surface: shrink by width only. */
     @Test
     @Config(qualifiers = "w632dp-h1000dp")
     public void aNarrowerScreenShrinksThePageWithoutDistortingIt() throws Exception {
+        var repo = ZettelData.repository(ApplicationProvider.getApplicationContext());
+        assertTrue(repo.ensureSheet(null, NotebookPaper.PAGE_WIDTH, 1521));
+        repo.createPage(null);
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        ShadowLooper.idleMainLooper();
         View root = controller.get().getWindow().getDecorView();
         PageInkView ink = (PageInkView) field(controller.get(), "inkView");
-        Board page = firstPage(root);
+        Board page = ZettelData.repository(ApplicationProvider.getApplicationContext())
+                .scratchpadPages().get(0);
 
         View slot = (View) CanvasActivitySmokeTest.pageLabelViews(root).get(0).getParent();
-        assertEquals("the page chrome shrinks with the ink", Math.round(NotebookPaper.NEW_SLICE_HEIGHT * 0.5f),
-                slot.getLayoutParams().height);
+        assertEquals("the page chrome shrinks with the ink",
+                Math.round(1521 * 0.5f), slot.getLayoutParams().height);
         ink.addStroke(points(100f, 200f));
         List<TouchPoint> stored = page.paper.strokes().get(0).points;
         assertEquals(200f, stored.get(0).x, 0f);
@@ -78,7 +103,6 @@ public class PageSpaceTest {
         controller.pause().stop().destroy();
     }
 
-    /** The first page the Create control adds to the Scratchpad the app just made. */
     private static Board firstPage(View root) {
         ShadowLooper.idleMainLooper();
         ArrayList<View> create = new ArrayList<>();
@@ -100,5 +124,9 @@ public class PageSpaceTest {
             list.add(new TouchPoint(x + i * 6f, y + i * 4f, 0.5f, 1f, 0, 0, 1L + i));
         }
         return list;
+    }
+
+    private static void assertTrue(boolean value) {
+        org.junit.Assert.assertTrue(value);
     }
 }

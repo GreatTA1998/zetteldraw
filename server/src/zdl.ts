@@ -7,7 +7,8 @@
 const MAGIC0 = 0x5a; // Z
 const MAGIC1 = 0x44; // D
 const MAGIC2 = 0x4c; // L
-const VERSION = 1;
+const VERSION_LEGACY = 1;
+const VERSION = 2;
 const OP_APPEND = 1;
 const OP_DELETE = 2;
 const OP_TRANSLATE = 3;
@@ -47,10 +48,14 @@ export function readSliceIndex(bytes: Buffer): ZdlSlice[] {
   if (bytes.length < 12 || bytes[0] !== MAGIC0 || bytes[1] !== MAGIC1 || bytes[2] !== MAGIC2) {
     throw new ZdlFormatError("not a notebook ink log");
   }
-  if (bytes[3] !== VERSION) {
-    throw new ZdlFormatError(`unsupported notebook log ${bytes[3]}`);
+  const version = bytes[3];
+  if (version !== VERSION && version !== VERSION_LEGACY) {
+    throw new ZdlFormatError(`unsupported notebook log ${version}`);
   }
   let o = 4;
+  if (version === VERSION) {
+    o += 4; // pageWidth — creating device drawing width
+  }
   o += 4; // sliceHeight — frozen default; per-slice heights follow
   const sliceCount = bytes.readInt32BE(o);
   o += 4;

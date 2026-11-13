@@ -162,8 +162,8 @@ public final class InkSheetStore {
      * concurrent callers join the same work (no parallel full replays).
      * Full {@link NotebookPaper#replay} only — no slices-before-strokes dual.
      */
-    public boolean ensureSheet(String notebookId, int pageHeight) {
-        if (pageHeight <= 0) {
+    public boolean ensureSheet(String notebookId, int pageWidth, int pageHeight) {
+        if (pageWidth <= 0 || pageHeight <= 0) {
             return false;
         }
         String sheetId = NotebookPaper.sheetId(notebookId);
@@ -191,7 +191,7 @@ public final class InkSheetStore {
         }
         boolean ok = false;
         try {
-            ok = ensureSheetBody(notebookId, sheetId, pageHeight);
+            ok = ensureSheetBody(notebookId, sheetId, pageWidth, pageHeight);
         } finally {
             mine.complete(ok);
             synchronized (deps.lock()) {
@@ -203,7 +203,7 @@ public final class InkSheetStore {
         return ok;
     }
 
-    private boolean ensureSheetBody(String notebookId, String sheetId, int pageHeight) {
+    private boolean ensureSheetBody(String notebookId, String sheetId, int pageWidth, int pageHeight) {
         byte[] existing;
         try {
             existing = deps.ink().readLog(sheetId);
@@ -238,7 +238,7 @@ public final class InkSheetStore {
                 File quarantined = deps.ink().quarantineLog(sheetId);
                 LaunchLog.mark("quarantined ink log " + sheetId
                         + (quarantined == null ? "" : (" → " + quarantined.getName())));
-                return installEmptyReady(notebookId, pageHeight, false);
+                return installEmptyReady(notebookId, pageWidth, pageHeight, false);
             }
         }
         synchronized (deps.lock()) {
@@ -246,20 +246,20 @@ public final class InkSheetStore {
                 // Meta says log-backed but file gone — open blank locally; cloud
                 // blob untouched (queue=false). Hand-off only if user chooses later.
                 LaunchLog.mark("ink log missing for " + sheetId + "; empty Ready heal");
-                return installEmptyReady(notebookId, pageHeight, false);
+                return installEmptyReady(notebookId, pageWidth, pageHeight, false);
             }
         }
         // First open of an empty notebook — Ready .zdl, queue LOG.
-        return installEmptyReady(notebookId, pageHeight, true);
+        return installEmptyReady(notebookId, pageWidth, pageHeight, true);
     }
 
     /**
      * Blank Ready sheet so UI paints. Quarantine heal / missing-file heal use
      * {@code queue=false}; first empty open uses {@code queue=true}.
      */
-    private boolean installEmptyReady(String notebookId, int pageHeight, boolean queue) {
+    private boolean installEmptyReady(String notebookId, int pageWidth, int pageHeight, boolean queue) {
         String sheetId = NotebookPaper.sheetId(notebookId);
-        NotebookPaper empty = NotebookPaper.empty(pageHeight);
+        NotebookPaper empty = NotebookPaper.empty(pageWidth, pageHeight);
         byte[] bytes = empty.bytes();
         try {
             deps.ink().writeLog(sheetId, bytes);
@@ -730,10 +730,11 @@ public final class InkSheetStore {
             }
             try {
                 if (existing == null || existing.length == 0) {
-                    open.paper = NotebookPaper.empty(
-                            open.paper != null && open.paper.sliceHeight > 0
-                                    ? open.paper.sliceHeight
-                                    : Math.max(1, fallbackSliceHeight));
+                    int width = open.paper != null && open.paper.pageWidth > 0
+                            ? open.paper.pageWidth : NotebookPaper.PAGE_WIDTH;
+                    int height = open.paper != null && open.paper.sliceHeight > 0
+                            ? open.paper.sliceHeight : Math.max(1, fallbackSliceHeight);
+                    open.paper = NotebookPaper.empty(width, height);
                     open.flushed = open.paper.bytes().length;
                 } else {
                     open.paper = NotebookPaper.replay(existing);

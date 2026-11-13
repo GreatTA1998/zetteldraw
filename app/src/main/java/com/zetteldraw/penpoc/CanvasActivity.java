@@ -166,6 +166,10 @@ public final class CanvasActivity extends Activity {
     private int[] slotTops = new int[0];
     /** Scroller pixels per page pixel for the slots on screen ({@link InkViewport#scaleFor}). */
     private float pageScale = 1f;
+    /** Open notebook page width; {@link Integer#MAX_VALUE} until a sheet is shown. */
+    private int pageWidthCap = Integer.MAX_VALUE;
+    /** Uncapped content width — creating-device page width for new sheets. */
+    private int hostWidth;
 
     /** The drawing area minus the gap; 0 until the first layout. Pages are as tall as their notebook's slices. */
     private volatile int pageHeight;
@@ -224,7 +228,8 @@ public final class CanvasActivity extends Activity {
         drawingArea = new FrameLayout(this) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
-                int width = Math.min(MeasureSpec.getSize(widthSpec), NotebookPaper.PAGE_WIDTH);
+                hostWidth = MeasureSpec.getSize(widthSpec);
+                int width = Math.min(hostWidth, pageWidthCap);
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
             }
         };
@@ -404,7 +409,7 @@ public final class CanvasActivity extends Activity {
         int next = Math.min(window, area - pageGap);
         // The mode strip floats on root; it does not shrink the drawing area.
         if (next == pageHeight && window == legacyPageHeight
-                && InkViewport.scaleFor(drawingArea.getWidth()) == pageScale) {
+                && InkViewport.scaleFor(drawingArea.getWidth(), openPageWidth()) == pageScale) {
             return;
         }
         boolean first = pageHeight == 0;
@@ -963,6 +968,19 @@ public final class CanvasActivity extends Activity {
         return Math.round(contentY * pageScale);
     }
 
+    private int createPageWidth() {
+        return hostWidth > 0 ? hostWidth : Math.max(1, drawingArea.getWidth());
+    }
+
+    private int openPageWidth() {
+        return pageWidthCap == Integer.MAX_VALUE ? createPageWidth() : pageWidthCap;
+    }
+
+    private static int pageWidthOf(List<Board> pages) {
+        return pages != null && !pages.isEmpty() && pages.get(0).paper != null
+                ? pages.get(0).paper.pageWidth : NotebookPaper.PAGE_WIDTH;
+    }
+
     /**
      * Shared open/load spine for every collection (Scratchpad tap, notebook tap,
      * boot-after-shell). Ensure Ready off the main thread, then {@link #showReady}.
@@ -1014,7 +1032,7 @@ public final class CanvasActivity extends Activity {
                     });
                     // ensureSheet is Ready-only — no structure-before-strokes dual
                     // (v153 draw-on-blank race deleted at the API, not just UI null).
-                    ready = repository.ensureSheet(notebook, NotebookPaper.NEW_SLICE_HEIGHT);
+                    ready = repository.ensureSheet(notebook, createPageWidth(), pageHeight);
                     if (!ready) {
                         // Deleted notebook: ensureSheet fails; still post so UI can leave it.
                         if (notebook != null && notebookByIdIn(notebooks, notebook) == null) {
@@ -1231,7 +1249,12 @@ public final class CanvasActivity extends Activity {
         int[] heights = new int[pages.size()];
         slotTops = new int[pages.size() + 1];
         int gap = layoutGap(pages);
-        pageScale = InkViewport.scaleFor(drawingArea.getWidth());
+        int paperWidth = pageWidthOf(pages);
+        if (paperWidth != pageWidthCap) {
+            pageWidthCap = paperWidth;
+            drawingArea.requestLayout();
+        }
+        pageScale = InkViewport.scaleFor(drawingArea.getWidth(), paperWidth);
         int content = 0;
         for (int i = 0; i < pages.size(); i++) {
             heights[i] = pages.get(i).slicePx;
@@ -2468,7 +2491,7 @@ public final class CanvasActivity extends Activity {
 
     private void confirmDelete(String id, View anchor) {
         // pages() is Ready-only; ensure so the count is real.
-        repository.ensureSheet(id, NotebookPaper.NEW_SLICE_HEIGHT);
+        repository.ensureSheet(id, createPageWidth(), pageHeight > 0 ? pageHeight : 800);
         int pages = repository.pages(id).size();
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.delete_notebook_title, titleOf(id)), 15));

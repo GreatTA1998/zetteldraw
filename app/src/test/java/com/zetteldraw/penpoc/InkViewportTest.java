@@ -25,7 +25,7 @@ public class InkViewportTest {
     private InkViewport.Layout layout(int width, Board... pages) {
         int[] heights = new int[pages.length];
         Arrays.fill(heights, 1000);
-        return new InkViewport.Layout(Arrays.asList(pages), heights, 24, width);
+        return new InkViewport.Layout(Arrays.asList(pages), heights, 24, width, NotebookPaper.PAGE_WIDTH);
     }
 
     @Test
@@ -43,10 +43,11 @@ public class InkViewportTest {
 
     @Test
     public void thePageIsNeverStretchedAndShrinksOnlyToFitTheWidth() {
-        assertEquals("Go 7: the page is the screen", 1f, InkViewport.scaleFor(1264), 0f);
-        assertEquals("Note Air 6C: centred at its own size", 1f, InkViewport.scaleFor(1860), 0f);
-        assertEquals("Palma: shrunk to fit", 824f / 1264f, InkViewport.scaleFor(824), 1e-6f);
-        assertEquals("not laid out yet", 1f, InkViewport.scaleFor(0), 0f);
+        assertEquals("same device", 1f, InkViewport.scaleFor(1860, 1860), 0f);
+        assertEquals("wider: centre unscaled", 1f, InkViewport.scaleFor(1860, 1264), 0f);
+        assertEquals("narrower: shrink by width", 824f / 1860f, InkViewport.scaleFor(824, 1860), 1e-6f);
+        assertEquals("Go 7 legacy on Palma", 824f / 1264f, InkViewport.scaleFor(824, 1264), 1e-6f);
+        assertEquals("not laid out yet", 1f, InkViewport.scaleFor(0, 1264), 0f);
     }
 
     @Test
@@ -87,7 +88,8 @@ public class InkViewportTest {
         assertFalse("a new scale remaps", before.mapsLike(new InkViewport(layout(HALF, a, b), before.scrollY)));
         int[] taller = {1000, 1400};
         assertFalse("a page resized remaps", before.mapsLike(new InkViewport(
-                new InkViewport.Layout(Arrays.asList(a, b), taller, 24, NotebookPaper.PAGE_WIDTH), before.scrollY)));
+                new InkViewport.Layout(Arrays.asList(a, b), taller, 24, NotebookPaper.PAGE_WIDTH,
+                        NotebookPaper.PAGE_WIDTH), before.scrollY)));
     }
 
     @Test
