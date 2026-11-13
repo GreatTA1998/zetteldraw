@@ -1,0 +1,8 @@
+name = "zetteldraw-keepwarm"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# Keep Render free dyno awake until GoDaddy→Cloudflare NS cutover.
+# After apex /apk is on tip Worker routes, this cron can be deleted.
+[triggers]
+crons = ["*/10 * * * *"]
