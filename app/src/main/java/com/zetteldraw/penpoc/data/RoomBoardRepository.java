@@ -227,11 +227,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         writer.execute(() -> sheetStore.flushSheetOrFalse(page.sheetId));
     }
 
-    /** Always 0 — BoardEntity write-behind queue is gone; Ready flushes are fire-and-forget. */
-    int pendingWrites() {
-        return 0;
-    }
-
     @Override
     public boolean placePageBefore(String boardId, String beforeBoardId) {
         if (beforeBoardId == null) {

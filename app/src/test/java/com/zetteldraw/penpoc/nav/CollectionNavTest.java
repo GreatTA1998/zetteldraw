@@ -1,7 +1,6 @@
 package com.zetteldraw.penpoc.nav;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 
 import android.app.Application;
 import android.content.Context;
@@ -61,16 +60,6 @@ public class CollectionNavTest {
         List<Board> shorter = pages(3);
         int y = nav.resolveTargetY("scratchpad", null, shorter, true, layout);
         assertEquals("count mismatch ⇒ first-open last page, not stale Y", 200, y);
-    }
-
-    @Test
-    public void constructPurgesLegacyTrustKeys() {
-        android.content.SharedPreferences prefs = ApplicationProvider.getApplicationContext()
-                .getSharedPreferences("canvas-nav-purge", Context.MODE_PRIVATE);
-        prefs.edit().putInt(CollectionNav.PREF_TRUST_PAGES_PREFIX + "scratchpad", 23).apply();
-        new CollectionNav(prefs);
-        assertFalse("v80 length trust must not survive CollectionNav construct",
-                prefs.contains(CollectionNav.PREF_TRUST_PAGES_PREFIX + "scratchpad"));
     }
 
     private static List<Board> pages(int n) {

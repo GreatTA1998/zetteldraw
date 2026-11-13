@@ -111,9 +111,6 @@ public class LiveWriterInkPolicyTest {
             TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
-        for (int i = 0; i < 20 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         int n = repo.scratchpadPages().size();
         assertTrue(n > inkedSlices / 2);
         return n;

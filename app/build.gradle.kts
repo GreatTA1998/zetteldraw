@@ -45,8 +45,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Tip v202: roll back v201 page-space (layout loop); v200 behavior (debug.keystore).
-        versionCode = 204
-        versionName = "4.83"
+        versionCode = 205
+        versionName = "4.84"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

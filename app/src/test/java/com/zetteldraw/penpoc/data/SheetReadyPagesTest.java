@@ -60,9 +60,6 @@ public class SheetReadyPagesTest {
         }
         assertTrue(paper.sliceCount() >= 40);
         repo.saveInk(blank);
-        for (int i = 0; i < 10 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
 
         List<Board> full = repo.scratchpadPages();
         int fullCount = full.size();
@@ -95,9 +92,6 @@ public class SheetReadyPagesTest {
             TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
-        for (int i = 0; i < 10 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         String sheetId = NotebookPaper.sheetId(null);
         repo.invalidateOpenSheet(null);
         device.db.dao().deleteNotebookLog(sheetId);
@@ -118,9 +112,6 @@ public class SheetReadyPagesTest {
         }
         paper.tearDelete(1);
         repo.saveInk(blank);
-        for (int i = 0; i < 10 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         int scratchpadCount = repo.scratchpadPages().size();
         assertTrue(scratchpadCount > 30);
 

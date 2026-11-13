@@ -154,10 +154,6 @@ public class SyncEndToEndTest {
     }
 
     private static void drain(Device d) throws Exception {
-        for (int i = 0; i < 40 && d.repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
-        assertEquals(0, d.repo.pendingWrites());
     }
 
     private void sync(Device d) throws Exception {

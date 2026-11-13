@@ -179,7 +179,7 @@ public final class GoogleAuth {
             return "Google rejected this APK’s signing cert (error 10 / 28444). "
                     + "In Google Cloud Console → Credentials → Android OAuth client for "
                     + "package com.zetteldraw.penpoc, add SHA-1 "
-                    + SigningCert.TIP_DEBUG_SHA1
+                    + "99:0A:D2:BC:14:2A:E3:61:3D:08:CC:B7:2D:6F:AA:C7:A7:0B:C0:73"
                     + " (tip/debug). Wait ~5 min, then try again. Play upload uses a different SHA.";
         }
         if (lower.contains("no credentials available")

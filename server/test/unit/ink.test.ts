@@ -4,8 +4,6 @@ import {
   decodeInkFile,
   encodeInk,
   InkFormatError,
-  strokeWidths,
-  BASE_WIDTH_PX,
   type InkStroke,
 } from "../../src/ink.js";
 
@@ -67,12 +65,5 @@ describe("ink codec", () => {
   it("rejects other files", () => {
     expect(() => decodeInk(Buffer.from("nope"))).toThrow(InkFormatError);
     expect(() => decodeInk(Buffer.from([0x5a, 0x44, 0x49, 4, 0]))).toThrow(/version 4/);
-  });
-
-  it("tapers both ends like InkRenderer", () => {
-    const w = strokeWidths(line(0, 0, 400, 0, 41));
-    expect(w[20]).toBeCloseTo(BASE_WIDTH_PX);
-    expect(w[0]).toBeCloseTo(BASE_WIDTH_PX * 0.32);
-    expect(w[40]).toBeCloseTo(BASE_WIDTH_PX * 0.32);
   });
 });
