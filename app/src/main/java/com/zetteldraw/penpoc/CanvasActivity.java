@@ -2573,7 +2573,10 @@ public final class CanvasActivity extends Activity {
         showSettings();
     }
 
-    /** In-window Settings: account, Sign out, Prepare transfer, Compact &amp; back-up, Launch log. */
+    /**
+     * Gear popover: identity, then real actions only (Sign in/out, Prepare transfer,
+     * Compact &amp; back-up, Launch log). No Sync now / Close / status chrome.
+     */
     private void showSettings() {
         settingsGeneration++;
         SyncConfig config = SyncConfig.load(this);
@@ -2583,23 +2586,22 @@ public final class CanvasActivity extends Activity {
             config = SyncConfig.load(this);
         }
         LinearLayout box = panel();
-        box.setMinimumWidth(dp(280));
-        box.addView(panelText(getString(R.string.settings), 16));
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        box.setMinimumWidth(dp(288));
 
-        TextView account = panelText(
-                config.hasGoogleAccount()
-                        ? getString(R.string.settings_signed_in_as,
-                        config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
-                        : getString(R.string.settings_not_signed_in),
-                13);
+        // Identity is the header (no redundant "Settings" title).
+        String identity = config.hasGoogleAccount()
+                ? (config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
+                : getString(R.string.settings_not_signed_in);
+        TextView account = panelText(identity, 16);
+        account.setTypeface(Typeface.DEFAULT, config.hasGoogleAccount() ? Typeface.BOLD : Typeface.NORMAL);
         box.addView(account);
-
-        long lastOk = ZettelData.repository(this).lastSyncedAt();
-        String writerBlock = SyncConfig.writerBlockMessage(this);
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
-        box.addView(statusLine);
+
+        long lastOk = ZettelData.repository(this).lastSyncedAt();
+        String writerBlock = SyncConfig.writerBlockMessage(this);
 
         if (!config.hasGoogleAccount()) {
             Button signIn = tinyButton(getString(R.string.settings_sign_in_google), 15);
@@ -2623,7 +2625,6 @@ public final class CanvasActivity extends Activity {
                             msg = getString(R.string.settings_signed_in_as, email);
                         }
                         showHint(msg + "\n" + getString(R.string.settings_restore_started), true);
-                        // Local-only ink (not untouched seeds) → outbox; first sync pulls cloud first.
                         queueLocalInkForSync();
                         SyncScheduler.syncNow(CanvasActivity.this);
                     }
@@ -2635,10 +2636,7 @@ public final class CanvasActivity extends Activity {
                     }
                 });
             });
-            LinearLayout.LayoutParams signLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            signLp.topMargin = dp(8);
-            box.addView(signIn, signLp);
+            addSettingsAction(box, signIn, dp(14));
         } else {
             Button signOut = tinyButton(getString(R.string.settings_sign_out), 15);
             onTap(signOut, v -> {
@@ -2646,14 +2644,10 @@ public final class CanvasActivity extends Activity {
                 dismissOverlay();
                 showHint(getString(R.string.settings_not_signed_in), true);
             });
-            LinearLayout.LayoutParams signOutLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            signOutLp.topMargin = dp(8);
-            box.addView(signOut, signOutLp);
+            addSettingsAction(box, signOut, dp(14));
         }
 
-        // Always show Prepare transfer. When blocked, keep it visible but disabled with a reason.
-        // Runs on-device only — never opens a browser.
+        // Prepare transfer: always visible; disabled + quiet reason when blocked.
         String prepareBlockReason = prepareTransferBlockReason(config, writerBlock, lastOk);
         boolean canPrepare = prepareBlockReason == null;
         Button prepare = tinyButton(getString(R.string.settings_prepare_transfer), 15);
@@ -2663,29 +2657,25 @@ public final class CanvasActivity extends Activity {
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
-        LinearLayout.LayoutParams prepareLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        prepareLp.topMargin = dp(8);
-        box.addView(prepare, prepareLp);
+        addSettingsAction(box, prepare, dp(4));
         if (!canPrepare) {
-            box.addView(panelText(prepareBlockReason, 11));
+            TextView reason = panelText(prepareBlockReason, 11);
+            reason.setAlpha(0.7f);
+            addSettingsAction(box, reason, dp(2));
         }
 
         Button compact = tinyButton(getString(R.string.settings_compact_backup), 15);
         styleButton(compact, true);
         onTap(compact, v -> startCompactBackup(compact, statusLine));
-        LinearLayout.LayoutParams compactLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        compactLp.topMargin = dp(8);
-        box.addView(compact, compactLp);
+        addSettingsAction(box, compact, dp(4));
 
         Button launchLog = tinyButton(getString(R.string.settings_launch_log), 15);
         styleButton(launchLog, true);
         onTap(launchLog, v -> showLaunchLog());
-        LinearLayout.LayoutParams launchLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        launchLp.topMargin = dp(8);
-        box.addView(launchLog, launchLp);
+        addSettingsAction(box, launchLog, dp(4));
+
+        // Progress sits under actions so identity → actions hierarchy stays calm.
+        addSettingsAction(box, statusLine, dp(8));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -2697,9 +2687,17 @@ public final class CanvasActivity extends Activity {
                 View.MeasureSpec.makeMeasureSpec(root.getWidth() - dp(16), View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
         FrameLayout.LayoutParams scrollLp = anchoredLp(settingsButton, scroll);
-        scrollLp.width = Math.max(dp(280), scroll.getMeasuredWidth());
-        scrollLp.height = Math.min(maxH, Math.max(dp(200), scroll.getMeasuredHeight()));
+        scrollLp.width = Math.max(dp(288), scroll.getMeasuredWidth());
+        scrollLp.height = Math.min(maxH, Math.max(dp(160), scroll.getMeasuredHeight()));
         showOverlay(scroll, scrollLp, root);
+    }
+
+    /** Full-width Settings row with top gap (one-column sparse stack). */
+    private void addSettingsAction(LinearLayout box, View row, int topMarginPx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = topMarginPx;
+        box.addView(row, lp);
     }
 
     /** Queue Ready LOG / notebook meta for push. No BOARD UPSERT. */
