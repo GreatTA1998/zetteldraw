@@ -2479,13 +2479,7 @@ public final class CanvasActivity extends Activity {
         } else {
             showOverlay(form, centeredLp(), drawingArea);
         }
-        name.requestFocus();
-        name.post(() -> {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.showSoftInput(name, InputMethodManager.SHOW_IMPLICIT);
-            }
-        });
+        focusEdit(name);
     }
 
     private void confirmDelete(String id, View anchor) {
@@ -2864,16 +2858,19 @@ public final class CanvasActivity extends Activity {
             SyncScheduler.syncNow(this);
         }, false);
         showOverlay(form, anchoredLp(settingsButton, form), root);
-        body.requestFocus();
-        body.post(() -> {
+        focusEdit(body);
+    }
+
+    private void focusEdit(EditText edit) {
+        edit.requestFocus();
+        edit.post(() -> {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
-                imm.showSoftInput(body, InputMethodManager.SHOW_IMPLICIT);
+                imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
             }
         });
     }
 
-    /** Settings → Launch log: this launch's timeline and the two before it, newest first. */
     private void showLaunchLog() {
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.launch_log_title), 15));

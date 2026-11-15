@@ -32,7 +32,6 @@ public record SyncConfig(
     private static final String KEY_SYNC_ON = "sync_on";
     private static final String KEY_DEVICE = "device_id";
     private static final String KEY_WRITER_BLOCK = "writer_block_msg";
-    /** Last app versionCode that ran {@code queueNestedNotebooksForUpload}. */
     private static final String KEY_NESTING_REPAIR_CODE = "nesting_repair_code";
     private static final String KEY_LAST_COMPACT = "last_compact_at";
 
@@ -116,7 +115,6 @@ public record SyncConfig(
         SyncScheduler.schedule(context);
     }
 
-    /** Last server message when push was blocked (not live writer). Empty when clear. */
     public static String writerBlockMessage(Context context) {
         return prefs(context).getString(KEY_WRITER_BLOCK, "");
     }
@@ -125,12 +123,10 @@ public record SyncConfig(
         prefs(context).edit().putString(KEY_WRITER_BLOCK, message == null ? "" : message).apply();
     }
 
-    /** True until {@link #markNestingRepairDone} runs for this {@link BuildConfig#VERSION_CODE}. */
     public static boolean needsNestingRepair(Context context) {
         return prefs(context).getInt(KEY_NESTING_REPAIR_CODE, 0) < BuildConfig.VERSION_CODE;
     }
 
-    /** Call after nested notebooks have been queued into the outbox for this version. */
     public static void markNestingRepairDone(Context context) {
         prefs(context).edit().putInt(KEY_NESTING_REPAIR_CODE, BuildConfig.VERSION_CODE).apply();
     }

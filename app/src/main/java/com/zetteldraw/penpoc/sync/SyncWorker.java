@@ -90,7 +90,6 @@ public final class SyncWorker extends Worker {
         }
     }
 
-    /** Best effort: queued Settings → Message Elton notes. */
     private void uploadEltonNotes(SyncClient client, SyncConfig config) {
         Context app = getApplicationContext();
         List<String> notes = EltonNotes.pending(app);
@@ -99,11 +98,7 @@ public final class SyncWorker extends Worker {
         }
         try {
             for (String note : notes) {
-                client.uploadDeviceLog(new JSONObject()
-                        .put("device_id", config.deviceId())
-                        .put("app_version", BuildConfig.VERSION_CODE)
-                        .put("kind", "note")
-                        .put("text", note));
+                uploadLog(client, config, "note", note, -1);
             }
             EltonNotes.clear(app);
             LaunchLog.mark("elton notes uploaded: " + notes.size());
@@ -113,7 +108,6 @@ public final class SyncWorker extends Worker {
         }
     }
 
-    /** Best effort: a server without the endpoint, or any failure, only costs a log line. */
     private static void uploadLaunchLog(SyncClient client, SyncConfig config) {
         if (!LaunchLog.hasUnsent()) {
             return;
@@ -121,16 +115,24 @@ public final class SyncWorker extends Worker {
         int launch = LaunchLog.launchNumber();
         int lines = LaunchLog.lineCount();
         try {
-            client.uploadDeviceLog(new JSONObject()
-                    .put("device_id", config.deviceId())
-                    .put("app_version", BuildConfig.VERSION_CODE)
-                    .put("kind", "launch_log")
-                    .put("launch", launch)
-                    .put("text", LaunchLog.all()));
+            uploadLog(client, config, "launch_log", LaunchLog.all(), launch);
             LaunchLog.markSent(launch, lines);
         } catch (IOException | JSONException | RuntimeException e) {
             Log.w(TAG, "launch log upload failed", e);
             LaunchLog.mark("launch log upload failed: " + e.getMessage());
         }
+    }
+
+    private static void uploadLog(SyncClient client, SyncConfig config, String kind, String text, int launch)
+            throws IOException, JSONException {
+        JSONObject body = new JSONObject()
+                .put("device_id", config.deviceId())
+                .put("app_version", BuildConfig.VERSION_CODE)
+                .put("kind", kind)
+                .put("text", text);
+        if (launch >= 0) {
+            body.put("launch", launch);
+        }
+        client.uploadDeviceLog(body);
     }
 }

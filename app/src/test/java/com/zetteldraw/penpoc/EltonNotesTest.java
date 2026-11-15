@@ -28,13 +28,7 @@ public class EltonNotesTest {
     }
 
     @Test
-    public void encodeRoundTripKeepsNewlines() {
-        String raw = "hello\nline two\\slash";
-        assertEquals(raw, EltonNotes.decode(EltonNotes.encode(raw)));
-    }
-
-    @Test
-    public void enqueueAndPendingSurviveClearBoundary() {
+    public void enqueueKeepsNewlinesAndOrder() {
         assertTrue(EltonNotes.pending(app).isEmpty());
         assertFalse(EltonNotes.enqueue(app, "  "));
         assertTrue(EltonNotes.enqueue(app, "dad note\nsecond line"));
