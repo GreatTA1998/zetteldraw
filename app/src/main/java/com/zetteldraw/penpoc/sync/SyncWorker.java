@@ -60,11 +60,10 @@ public final class SyncWorker extends Worker {
                 return Result.success();
             }
             SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
-            Log.i(TAG, "sync ok: pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
-                    + (r.restoredFromCloud ? " (restored from cloud first)" : ""));
-            LaunchLog.mark("sync ok in " + (SystemClock.uptimeMillis() - started) + " ms: pushed " + r.pushed
-                    + ", pulled " + r.pulledNotebooks + " notebooks"
-                    + (r.restoredFromCloud ? "; cloud seeded this device before upload" : ""));
+            String detail = "pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
+                    + (r.restoredFromCloud ? " (cloud seed)" : "");
+            Log.i(TAG, "sync ok: " + detail);
+            LaunchLog.mark("sync ok in " + (SystemClock.uptimeMillis() - started) + " ms: " + detail);
             uploadLaunchLog(client, config);
             return Result.success();
         } catch (SyncClient.SchemaMismatch e) {

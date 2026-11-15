@@ -2086,16 +2086,14 @@ public final class CanvasActivity extends Activity {
      * and Place-under parent. Panel spans nearly the full drawing-area width;
      * rows pack into ~180dp columns when the tree is taller than one screen so
      * large libraries need far less vertical scrolling (v145; lost in v148 tip
-     * rollback). Hold a row to drag it: see {@link NotebookDrag}. Switcher/Move
-     * foot Scratchpad+Archive icons (never named rows).
+     * rollback). Hold a row to drag: {@link NotebookDrag}. Icon foot: Scratchpad+Archive.
      */
     private void showNotebookHierarchyMenu(
             HashSet<String> skipIds,
             boolean includeNewNotebook,
             PageSlot moveAfter,
             NotebookPick onPick) {
-        // Capture before showOverlay → dismissOverlay clears the field.
-        boolean archived = includeNewNotebook && archiveView;
+        boolean archived = includeNewNotebook && archiveView; // before dismissOverlay clear
         if (!includeNewNotebook) {
             archiveView = false;
         }
@@ -2180,10 +2178,9 @@ public final class CanvasActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         showOverlay(list, lp, drawingArea);
-        archiveView = archived; // restore after dismissOverlay clear
+        archiveView = archived;
     }
 
-    /** Scratchpad+Archive icons; Scratchpad → {@code onPick(null)}; Archive toggles view. */
     private LinearLayout hierarchyIconRow(
             HashSet<String> skipIds, PageSlot moveAfter, NotebookPick onPick, boolean archived) {
         LinearLayout row = new LinearLayout(this);
@@ -2191,8 +2188,8 @@ public final class CanvasActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         ImageButton scratch = iconButton(R.drawable.ic_scratchpad, R.string.scratchpad);
         onTap(scratch, v -> { dismissOverlay(); onPick.onPick(null); });
-        ImageButton archive = iconButton(R.drawable.ic_archive,
-                archived ? R.string.notebooks : R.string.archive);
+        ImageButton archive = iconButton(
+                R.drawable.ic_archive, archived ? R.string.notebooks : R.string.archive);
         styleTool(archive, archived);
         onTap(archive, v -> {
             archiveView = !archived;
@@ -2214,10 +2211,7 @@ public final class CanvasActivity extends Activity {
             HashSet<String> skipIds,
             NotebookPick onPick) {
         for (BoardRepository.NotebookInfo each : tree.getOrDefault(parentId, new ArrayList<>())) {
-            if (skipIds != null && skipIds.contains(each.id())) {
-                // skipIds already includes Place-under source descendants.
-                continue;
-            }
+            if (skipIds != null && skipIds.contains(each.id())) continue;
             String id = each.id();
             rows.add(new HierarchyRow(each.title(), depth, () -> onPick.onPick(id), id, parentId));
             collectNotebookHierarchy(rows, tree, id, depth + 1, skipIds, onPick);
@@ -2368,10 +2362,6 @@ public final class CanvasActivity extends Activity {
         }
     }
 
-    /**
-     * Cross-notebook append Move. {@code targetNotebookId} null = Scratchpad.
-     * Ready reseat + {@link BoardRepository#movePageToNotebook}.
-     */
     private void movePageToNotebook(String pageId, String targetNotebookId) {
         if (pageId == null) {
             return;
@@ -2390,7 +2380,6 @@ public final class CanvasActivity extends Activity {
         reloadPages(effectiveScrollY());
     }
 
-    /** Board with {@code pageId} in notebook {@code notebookKey} ({@code null} = Scratchpad). */
     private Board livePageIn(String notebookKey, String pageId) {
         if (pageId == null) {
             return null;
@@ -2403,8 +2392,7 @@ public final class CanvasActivity extends Activity {
         return null;
     }
 
-    /** {@code notebookId} null = Scratchpad (hierarchy Scratchpad icon). */
-    private interface NotebookPick {
+    private interface NotebookPick { // null = Scratchpad
         void onPick(String notebookId);
     }
 
@@ -2583,14 +2571,9 @@ public final class CanvasActivity extends Activity {
         showSettings();
     }
 
-    /**
-     * Gear popover: Compact = soft dark-grey primary; footer links stay one line
-     * (popover widens / padding tightens before wrap or ellipsis).
-     */
     private void showSettings() {
         settingsGeneration++;
         SyncConfig config = SyncConfig.load(this);
-        // Sync stays on whenever signed in — no Sync-off control in the product UI.
         if (config.hasGoogleAccount() && !config.syncOn()) {
             SyncConfig.setSyncOn(this, true);
             config = SyncConfig.load(this);
@@ -2606,7 +2589,6 @@ public final class CanvasActivity extends Activity {
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
-        // Soft dark grey + off-white; EXACT panel width so MATCH_PARENT fills.
         Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
         styleButton(compact, true);
         compact.setBackground(inkBox(6, 2, 0xFF3A3A3A));
@@ -2676,7 +2658,6 @@ public final class CanvasActivity extends Activity {
         Button launchLog = settingsFooterLink(footer, getString(R.string.settings_launch_log), gap);
         onTap(launchLog, v -> showLaunchLog());
 
-        // WRAP_CONTENT footer — MATCH_PARENT squeezed cells and wrapped labels.
         LinearLayout.LayoutParams footLp = wrap();
         footLp.topMargin = dp(14);
         footLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -2688,18 +2669,15 @@ public final class CanvasActivity extends Activity {
         int maxW = Math.max(dp(280), root.getWidth() - dp(12));
         footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         int footW = footer.getMeasuredWidth();
-        int room = maxW - footW;
-        int padSide = room >= dp(20) ? dp(10) : Math.max(dp(4), room / 2);
+        int padSide = maxW - footW >= dp(20) ? dp(10) : Math.max(dp(4), (maxW - footW) / 2);
         box.setPadding(padSide, dp(12), padSide, dp(12));
         int width = Math.min(Math.max(footW + padSide * 2, dp(280)), maxW);
-
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         scroll.addView(box, new FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT));
         int maxH = Math.max(dp(240), Math.round(root.getHeight() * 0.78f));
-        scroll.measure(
-                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
         FrameLayout.LayoutParams scrollLp = anchoredLp(settingsButton, scroll);
         scrollLp.width = width;
@@ -2707,7 +2685,6 @@ public final class CanvasActivity extends Activity {
         showOverlay(scroll, scrollLp, root);
     }
 
-    /** Quiet one-line footer label — never wrap or ellipsize mid-word. */
     private Button settingsFooterLink(LinearLayout footer, String label, int leftMarginPx) {
         Button b = tinyButton(label, 12);
         b.setMinimumWidth(0);
@@ -2722,7 +2699,6 @@ public final class CanvasActivity extends Activity {
         return b;
     }
 
-    /** Full-width Settings row with top gap (one-column sparse stack). */
     private void addSettingsAction(LinearLayout box, View row, int topMarginPx) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -2735,15 +2711,11 @@ public final class CanvasActivity extends Activity {
      * On-device only — never opens a browser / Custom Tab / WebView.
      */
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
-        if (!prepareTransferInFlight.compareAndSet(false, true)) {
-            statusLine.setVisibility(View.VISIBLE);
-            statusLine.setText(R.string.settings_prepare_transfer_working);
-            return;
-        }
-        final int generation = settingsGeneration;
-        prepare.setEnabled(false);
         statusLine.setVisibility(View.VISIBLE);
         statusLine.setText(R.string.settings_prepare_transfer_working);
+        if (!prepareTransferInFlight.compareAndSet(false, true)) return;
+        final int generation = settingsGeneration;
+        prepare.setEnabled(false);
         showHint(getString(R.string.settings_prepare_transfer_working), false);
         UiExecutors.loader.execute(() -> {
             String err = null;
@@ -2770,30 +2742,19 @@ public final class CanvasActivity extends Activity {
             boolean wasBlocked = blocked;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
-                String done = getString(R.string.settings_prepare_transfer_done);
-                String shown = message == null ? done : message;
+                String shown = message == null
+                        ? getString(R.string.settings_prepare_transfer_done) : message;
                 boolean errUi = message != null;
-                if (isDestroyed() || generation != settingsGeneration) {
-                    showHint(shown, errUi);
-                    return;
-                }
-                statusLine.setText(shown);
                 showHint(shown, errUi);
+                if (isDestroyed() || generation != settingsGeneration) return;
+                statusLine.setText(shown);
                 prepare.setEnabled(errUi && !wasBlocked);
                 prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
-                if (errUi && wasBlocked) {
-                    dismissOverlay();
-                    showSettings();
-                }
+                if (errUi && wasBlocked) { dismissOverlay(); showSettings(); }
             });
         });
     }
 
-    /**
-     * Settings → Compact &amp; back-up to cloud: {@link InkCompaction} over every
-     * notebook, uploads straight to the backup drop box (R2), then the before → after line.
-     * Live ink is untouched unless a sidecar proved equal and was uploaded.
-     */
     private void startCompactBackup(Button button, TextView statusLine) {
         if (!compactInFlight.compareAndSet(false, true)) {
             return;

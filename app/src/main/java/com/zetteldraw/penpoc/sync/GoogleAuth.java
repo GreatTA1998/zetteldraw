@@ -160,24 +160,19 @@ public final class GoogleAuth {
     }
 
     private static String humanCredentialError(GetCredentialException e) {
-        String msg = e.getMessage() == null ? "" : e.getMessage();
-        String lower = msg.toLowerCase();
-        if (lower.contains("cancel")) return "Sign-in cancelled.";
-        // ApiException 10 / One Tap 28444 = SHA-1 / package mismatch (not “GMS missing”).
-        if (lower.contains("28444") || lower.contains("developer_error")
-                || lower.contains("developer console") || lower.contains(": 10:")) {
-            return "APK cert rejected (10/28444). Add tip SHA-1 99:0A:…C0:73 to Android OAuth; wait ~5 min; retry.";
-        }
-        if (lower.contains("no credentials available")
-                || lower.contains("cannot find a matching credential") || lower.contains("16:")) {
-            return "No Google account on this device. Add one in system settings, then retry.";
-        }
+        String msg = e.getMessage() == null ? "" : e.getMessage(), lower = msg.toLowerCase();
         String simple = e.getClass().getSimpleName();
+        if (lower.contains("cancel")) return "Sign-in cancelled.";
+        if (lower.contains("28444") || lower.contains("developer_error")
+                || lower.contains("developer console") || lower.contains(": 10:"))
+            return "APK cert rejected (10/28444). Add tip SHA-1 99:0A:…C0:73 to OAuth; retry.";
+        if (lower.contains("no credentials available") || lower.contains("16:")
+                || lower.contains("cannot find a matching credential"))
+            return "No Google account on device. Add one in system settings, then retry.";
         if (lower.contains("service_invalid") || lower.contains("service_missing")
                 || lower.contains("service_disabled") || lower.contains("service_version_update_required")
-                || simple.contains("NoCreateOption") || simple.contains("NoProvider")) {
-            return "Play Services missing/unusable. Install/update, or web Hand off if this Boox cannot auth.";
-        }
+                || simple.contains("NoCreateOption") || simple.contains("NoProvider"))
+            return "Play Services missing/unusable. Install/update, or use web Hand off.";
         return msg.isEmpty() ? "Google Sign-In failed (" + simple + ")." : "Google Sign-In failed: " + msg;
     }
 }

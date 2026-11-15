@@ -99,17 +99,17 @@ export async function getWriterStatus(
   }
   if (open) {
     return statusOf("handoff_open", row, backupReady, true, false,
-      "Hand off open. Install on the new device, same Google account, wait for sync. Old device cannot upload until cancel or a new claim.");
+      "Hand off open. New device: same Google account, wait for sync. Old device blocked until cancel/claim.");
   }
   const prepared = row.transfer_prepared_at != null;
   const lostAck = row.lost_device_ack_at != null;
   const note = !backupReady
-    ? "Cloud backup not ready. On the live Boox, finish sync (outbox empty), then Settings → Prepare transfer."
+    ? "Cloud backup not ready. Live Boox: finish sync, then Settings → Prepare transfer."
     : prepared
-      ? "Transfer prepared. Tap Hand off to release the writer lease for a new device."
+      ? "Transfer prepared. Tap Hand off to release the writer lease."
       : lostAck
-        ? "Lost-device confirmed. Tap Hand off when cloud backup is ready — new Boox claims from cloud backup."
-        : "On the live Boox: Settings → Prepare transfer (final sync). Web Hand off locked until that ack.";
+        ? "Lost-device confirmed. Tap Hand off when backup is ready."
+        : "Live Boox: Settings → Prepare transfer. Web Hand off locked until that ack.";
   return statusOf("live", row, backupReady, false, backupReady && releaseReady(row), note);
 }
 
@@ -129,21 +129,17 @@ export async function prepareTransfer(
     throw new Error("device_id is required");
   }
   if (!backupReady) {
-    throw new Error(
-      "Cloud backup is not ready. Wait until every notebook log is in the cloud, then try Prepare transfer again.",
-    );
+    throw new Error("Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.");
   }
   const row = await load(pool, userId);
   if (!row) {
-    throw new NotLiveWriter("No live writer yet. Sync this device first so it becomes the live writer.");
+    throw new NotLiveWriter("No live writer yet. Sync this device first.");
   }
   if (handoffOpen(row, now)) {
-    throw new Error("Hand off is already open. Cancel on the web companion if you need to prepare again.");
+    throw new Error("Hand off already open. Cancel on the web if you need to prepare again.");
   }
   if (row.device_id !== deviceId) {
-    throw new NotLiveWriter(
-      "This device is not the live writer. Only the live Boox can Prepare transfer.",
-    );
+    throw new NotLiveWriter("Not the live writer. Only the live Boox can Prepare transfer.");
   }
   const label = (deviceLabel || "").slice(0, 120);
   await pool.query(
@@ -170,10 +166,10 @@ export async function ackLostDevice(
 ): Promise<WriterStatus> {
   const row = await load(pool, userId);
   if (!row) {
-    throw new Error("No live device on record. Sign in on a Boox first, or restore from cloud on a new device.");
+    throw new Error("No live device on record. Sign in on a Boox first.");
   }
   if (handoffOpen(row, now)) {
-    throw new Error("Hand off is already open.");
+    throw new Error("Hand off already open.");
   }
   await pool.query(
     `UPDATE live_writers SET lost_device_ack_at = $2 WHERE user_id = $1`,
@@ -194,12 +190,10 @@ export async function handOff(
     throw new Error(status.state === "handoff_open" ? "Hand off is already open." : "No live device to hand off from.");
   }
   if (!status.backup_ready) {
-    throw new Error("Cloud backup is not ready. Wait until the backup banner says ready.");
+    throw new Error("Cloud backup not ready. Wait until the backup banner says ready.");
   }
   if (!status.transfer_prepared && !status.lost_device_ack) {
-    throw new Error(
-      "Hand off stays locked until the live Boox taps Prepare transfer (or you confirm you no longer have the old device).",
-    );
+    throw new Error("Hand off locked until Prepare transfer (or lost-device confirm).");
   }
   const until = now + HANDOFF_MS;
   await pool.query(`UPDATE live_writers SET handoff_until = $2 WHERE user_id = $1`, [userId, until]);
