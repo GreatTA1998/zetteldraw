@@ -15,8 +15,9 @@ import java.util.List;
 
 /**
  * Compact-nav helpers. Chip tap: if named notebook ≠ active → select it;
- * if already active → toggle hierarchy menu. Tests that need a different
- * notebook may need one select-tap then a menu-tap.
+ * if already active → toggle hierarchy menu. Scratchpad re-tap while active
+ * toggles that same menu. Tests that need a different notebook may need one
+ * select-tap then a menu-tap.
  */
 final class NavClicks {
     private NavClicks() {}

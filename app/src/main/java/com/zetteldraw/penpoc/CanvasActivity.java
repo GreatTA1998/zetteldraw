@@ -74,13 +74,12 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * One compact top bar: Scratchpad icon | active notebook (tap toggles the same
- * multi-column hierarchy menu as Move / Place under; create via + New notebook
- * inside that menu) | undo/redo | pen/eraser/lasso | settings.
- * No persistent top-level notebook strip, no child-notebook bars, and no bar +.
- * Long-press the active notebook for Rename / Place / Delete. Link / Reorder
- * keep the bottom Confirm/Cancel snackbar. Each collection is a continuous
- * vertical scroll of its own pages.
+ * One compact top bar: Scratchpad icon | notebook chip | undo/redo |
+ * pen/eraser/lasso | settings. Chip and Scratchpad: select when inactive,
+ * else toggle the shared hierarchy menu (anchor unchanged). Underline is
+ * Scratchpad XOR chip. No strip, child bars, or bar +. Long-press the chip
+ * for Rename / Place / Delete. Link / Reorder keep the bottom Confirm/Cancel
+ * snackbar. Each collection is a continuous vertical scroll of its pages.
  */
 public final class CanvasActivity extends Activity {
     private static final long SCROLL_SETTLE_MS = 160;
@@ -459,15 +458,17 @@ public final class CanvasActivity extends Activity {
         super.onDestroy();
     }
 
-    /**
-     * Single chrome strip: Scratchpad | notebook chip (name) | hint |
-     * undo/redo | tools | settings. Chip always toggles the shared hierarchy
-     * switcher (including when that notebook is already open — no ▾).
-     */
+    /** Scratchpad | chip | hint | undo/redo | tools | settings. */
     private LinearLayout buildTopBar() {
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
         scratchpadTab = iconButton(R.drawable.ic_scratchpad, R.string.scratchpad);
-        onTap(scratchpadTab, v -> openScratchpad(null));
+        onTap(scratchpadTab, v -> {
+            if (SCRATCHPAD.equals(collectionId)) {
+                showHierarchySwitcherMenu();
+            } else {
+                openScratchpad(null);
+            }
+        });
         bar.addView(scratchpadTab, iconLp(0));
         bar.addView(rule(), barDividerLp());
 
@@ -690,23 +691,21 @@ public final class CanvasActivity extends Activity {
         return notebookByIdIn(shownNotebooks, id);
     }
 
-    /**
-     * Tap the notebook chip:
-     * <ul>
-     *   <li>Chip notebook ≠ active collection → open that notebook (no menu).
-     *       On Scratchpad the chip is MRU / first seed — first tap selects it.</li>
-     *   <li>Chip notebook is already active → toggle the hierarchy menu.</li>
-     * </ul>
-     */
+    /** Chip: select when inactive; else toggle hierarchy menu. */
     private void showNotebookSwitcher() {
-        if (overlay != null) {
-            dismissOverlay();
-            return;
-        }
         String chipId = chipNotebookId();
         String open = notebookKey(collectionId);
-        if (chipId != null && !chipId.equals(open)) {
+        if (overlay == null && chipId != null && !chipId.equals(open)) {
             openNotebook(chipId, null);
+            return;
+        }
+        showHierarchySwitcherMenu();
+    }
+
+    /** Shared hierarchy toggle for chip / Scratchpad re-tap (anchor fixed). */
+    private void showHierarchySwitcherMenu() {
+        if (overlay != null) {
+            dismissOverlay();
             return;
         }
         if (shownNotebooks == null) {

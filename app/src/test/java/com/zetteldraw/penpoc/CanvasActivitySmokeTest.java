@@ -71,6 +71,16 @@ public class CanvasActivitySmokeTest {
                 byDescription(root, "Scratchpad").get(0).isSelected());
         assertTrue("no options glyph in the top bar", tabMenus(root).isEmpty());
         assertTrue("no Trash icon on the bar", byDescription(root, "Trash").isEmpty());
+        // Scratchpad re-tap while active toggles the same hierarchy menu as the chip.
+        View scratch = byDescription(root, "Scratchpad").get(0);
+        assertTrue(scratch.performClick());
+        idle();
+        assertNotNull("Scratchpad re-tap opens hierarchy menu", find(root, "+ New notebook"));
+        assertTrue(scratch.isSelected());
+        assertFalse("chip stays unselected while Scratchpad menu is open", chip.isSelected());
+        assertTrue(scratch.performClick());
+        idle();
+        assertNull("second Scratchpad tap closes hierarchy menu", find(root, "+ New notebook"));
         // Scratchpad: first chip tap selects the named notebook — no menu.
         String mru = chipText;
         assertTrue(chip.performClick());
@@ -409,9 +419,12 @@ public class CanvasActivitySmokeTest {
         idle();
     }
 
-    /** Ensure Scratchpad is selected (cold start already opens it; re-tap is fine). */
+    /** Ensure Scratchpad is selected (re-tap while active opens the menu — skip if already selected). */
     private static void loadScratchpad(View root) {
-        clickDesc(root, "Scratchpad");
+        View scratch = byDescription(root, "Scratchpad").get(0);
+        if (!scratch.isSelected()) {
+            clickDesc(root, "Scratchpad");
+        }
     }
 
     @Test
@@ -430,6 +443,8 @@ public class CanvasActivitySmokeTest {
         Board second = repo.createPage(null);
         TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
         repo.saveInk(second);
+        // Leave and return: Scratchpad re-tap while active toggles the menu, not a reload.
+        NavClicks.openNotebook(root, "comedy");
         clickDesc(root, "Scratchpad");
         idle();
 

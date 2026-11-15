@@ -187,8 +187,7 @@ public class NestedNotebooksTest {
         TestInk.appendCovering(first.paper, TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
         repo.saveInk(first);
         String sourceId = repo.scratchpadPages().get(0).id;
-        clickDesc(root, "Scratchpad");
-        idle();
+        // Already on Scratchpad — re-tap would open the hierarchy menu, not reload.
         NavClicks.openNotebook(root, "shelf");
         idle();
         relayout(root);
