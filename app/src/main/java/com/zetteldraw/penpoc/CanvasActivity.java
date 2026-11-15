@@ -711,7 +711,8 @@ public final class CanvasActivity extends Activity {
         if (shownNotebooks == null) {
             shownNotebooks = repository.notebooks();
         }
-        showNotebookHierarchyMenu(null, true, null, id -> openNotebook(id, null));
+        showNotebookHierarchyMenu(null, true, null,
+                id -> { if (id == null) openScratchpad(null); else openNotebook(id, null); });
     }
 
     /**
@@ -2085,14 +2086,17 @@ public final class CanvasActivity extends Activity {
      * and Place-under parent. Panel spans nearly the full drawing-area width;
      * rows pack into ~180dp columns when the tree is taller than one screen so
      * large libraries need far less vertical scrolling (v145; lost in v148 tip
-     * rollback). Hold a row to drag it: see {@link NotebookDrag}.
+     * rollback). Hold a row to drag it: see {@link NotebookDrag}. Switcher/Move
+     * foot Scratchpad+Archive icons (never named rows).
      */
     private void showNotebookHierarchyMenu(
             HashSet<String> skipIds,
             boolean includeNewNotebook,
             PageSlot moveAfter,
             NotebookPick onPick) {
-        if (moveAfter != null || !includeNewNotebook) {
+        // Capture before showOverlay → dismissOverlay clears the field.
+        boolean archived = includeNewNotebook && archiveView;
+        if (!includeNewNotebook) {
             archiveView = false;
         }
         // Always lay out in the drawing band so height is the ink area, not the
@@ -2102,28 +2106,23 @@ public final class CanvasActivity extends Activity {
         int hostW = drawingArea.getWidth() > 0 ? drawingArea.getWidth() : root.getWidth();
         int hostH = drawingArea.getHeight() > 0 ? drawingArea.getHeight() : root.getHeight();
         int panelW = Math.max(dp(280), hostW - 2 * margin);
-        int maxH = Math.max(dp(280), hostH - margin - list.getPaddingTop() - list.getPaddingBottom());
+        int iconRowH = includeNewNotebook ? dp(48) : 0;
+        int maxH = Math.max(dp(280),
+                hostH - margin - list.getPaddingTop() - list.getPaddingBottom() - iconRowH);
         int innerW = Math.max(dp(200), panelW - list.getPaddingLeft() - list.getPaddingRight());
 
         ArrayList<HierarchyRow> rows = new ArrayList<>();
-        collectNotebookHierarchy(rows, hierarchyTree(archiveView), null, 0, skipIds, onPick);
+        collectNotebookHierarchy(rows, hierarchyTree(archived), null, 0, skipIds, onPick);
         if (rows.isEmpty()) {
             rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null, null, null));
         }
-        if (includeNewNotebook && !archiveView) {
+        if (includeNewNotebook && !archived) {
             String parent = moveAfter == null ? notebookKey(collectionId) : null;
             String createParent = parent;
             rows.add(new HierarchyRow(getString(R.string.new_notebook_item), 0,
                     () -> showNameForm(null, null, createParent, moveAfter), null, null));
         }
-        if (includeNewNotebook && moveAfter == null) {
-            rows.add(new HierarchyRow(
-                    getString(archiveView ? R.string.notebooks : R.string.archive), 0, () -> {
-                archiveView = !archiveView;
-                showNotebookHierarchyMenu(skipIds, true, null, onPick);
-            }, null, null));
-        }
-        NotebookDrag drag = archiveView ? null : new NotebookDrag(list,
+        NotebookDrag drag = archived ? null : new NotebookDrag(list,
                 () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, onPick));
 
         int colMin = dp(180);
@@ -2175,10 +2174,36 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 treeH > maxH ? maxH : LinearLayout.LayoutParams.WRAP_CONTENT);
         list.addView(scroll, scrollLp);
-        // Wide multi-column panel: flush under the chip, centered in the drawing area.
+        if (includeNewNotebook) {
+            list.addView(hierarchyIconRow(skipIds, moveAfter, onPick, archived));
+        }
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         showOverlay(list, lp, drawingArea);
+        archiveView = archived; // restore after dismissOverlay clear
+    }
+
+    /** Scratchpad+Archive icons; Scratchpad → {@code onPick(null)}; Archive toggles view. */
+    private LinearLayout hierarchyIconRow(
+            HashSet<String> skipIds, PageSlot moveAfter, NotebookPick onPick, boolean archived) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton scratch = iconButton(R.drawable.ic_scratchpad, R.string.scratchpad);
+        onTap(scratch, v -> { dismissOverlay(); onPick.onPick(null); });
+        ImageButton archive = iconButton(R.drawable.ic_archive,
+                archived ? R.string.notebooks : R.string.archive);
+        styleTool(archive, archived);
+        onTap(archive, v -> {
+            archiveView = !archived;
+            showNotebookHierarchyMenu(skipIds, true, moveAfter, onPick);
+        });
+        row.addView(scratch, iconLp(0));
+        row.addView(archive, iconLp(4));
+        LinearLayout.LayoutParams lp = wrap();
+        lp.topMargin = dp(4);
+        row.setLayoutParams(lp);
+        return row;
     }
 
     private void collectNotebookHierarchy(
@@ -2344,12 +2369,11 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Cross-notebook append Move (menu path). Reseats the source by page id
-     * from Ready, then {@link BoardRepository#movePageToNotebook} (same
-     * {@code placePageBefore} spine as Reorder Confirm — slice id + dest-first).
+     * Cross-notebook append Move. {@code targetNotebookId} null = Scratchpad.
+     * Ready reseat + {@link BoardRepository#movePageToNotebook}.
      */
     private void movePageToNotebook(String pageId, String targetNotebookId) {
-        if (pageId == null || targetNotebookId == null) {
+        if (pageId == null) {
             return;
         }
         Board live = livePageIn(notebookKey(collectionId), pageId);
@@ -2359,7 +2383,8 @@ public final class CanvasActivity extends Activity {
             ok = repository.movePageToNotebook(pageId, targetNotebookId);
         }
         if (!ok) {
-            LaunchLog.mark("Move menu refused for " + targetNotebookId + " page=" + pageId);
+            LaunchLog.mark("Move refused "
+                    + (targetNotebookId == null ? "scratchpad" : targetNotebookId));
             showHint(getString(R.string.move_failed), true);
         }
         reloadPages(effectiveScrollY());
@@ -2378,6 +2403,7 @@ public final class CanvasActivity extends Activity {
         return null;
     }
 
+    /** {@code notebookId} null = Scratchpad (hierarchy Scratchpad icon). */
     private interface NotebookPick {
         void onPick(String notebookId);
     }

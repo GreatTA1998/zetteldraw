@@ -86,13 +86,59 @@ public class NotebookDragReorderTest {
         openSwitcherMenuExpecting("shelf");
         assertNull("archived child hidden in default hierarchy", find(root, "scene"));
         assertNotNull(last(root, "chapter"));
-        assertTrue(last(root, "Archive").performClick());
+        assertNull("Archive is never a named notebook row", find(root, "Archive"));
+        View archiveIcon = NavClicks.byDescription(root, "Archive");
+        assertNotNull("Archive is an icon", archiveIcon);
+        assertEquals("Scratchpad icon beside Archive (tab + menu)",
+                2, countDescription(root, "Scratchpad"));
+        assertTrue(archiveIcon.performClick());
         idle();
         relayout(root);
         assertNotNull("Archive view lists the orphan", last(root, "scene"));
         assertNull("live parent is not in Archive view", find(root, "chapter"));
         assertEquals("SoT parent unchanged", chapter.id(), notebookById(scene.id()).parentId());
         assertTrue(notebookById(scene.id()).archived());
+        View back = NavClicks.byDescription(root, "Notebooks");
+        assertNotNull("Archive icon toggles back to Notebooks", back);
+        assertTrue(back.performClick());
+        idle();
+        relayout(root);
+        assertNull("back to default hierarchy hides archived orphan", find(root, "scene"));
+        assertNotNull(last(root, "chapter"));
+        controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void moveMenuScratchpadIconFilesPageBackToScratchpad() {
+        NavClicks.openNotebook(root, "notes");
+        idleForPaint();
+        Board page = repo.createPage(notes.id());
+        TestInk.appendCovering(page.paper, TestStrokes.stroke(12f, page.paperOrigin + 12f), page.id);
+        repo.saveInk(page);
+        String pageId = page.id;
+        // Leave and return so the open sheet shows the new page.
+        clickDesc(root, "Scratchpad");
+        idle();
+        NavClicks.openNotebook(root, "notes");
+        idleForPaint();
+        relayout(root);
+
+        TextView number = find(root, "1/1");
+        assertNotNull(number);
+        TextView move = textIn((View) number.getParent(), "Move");
+        assertNotNull(move);
+        assertTrue(move.performClick());
+        idle();
+        relayout(root);
+        assertNull("Move never shows Archive as a named row", find(root, "Archive"));
+        View menuScratch = lastByDescription(root, "Scratchpad");
+        assertNotNull(menuScratch);
+        assertNotNull(NavClicks.byDescription(root, "Archive"));
+        assertTrue(menuScratch.performClick());
+        idle();
+        idleForPaint();
+        assertEquals(pageId, repo.scratchpadPages().get(repo.scratchpadPages().size() - 1).id);
+        assertTrue(repo.pages(notes.id()).isEmpty());
         controller.pause().stop().destroy();
     }
 
@@ -392,6 +438,43 @@ public class NotebookDragReorderTest {
         assertNotNull(description, view);
         assertTrue(view.performClick());
         idle();
+    }
+
+    private static int countDescription(View view, String description) {
+        int n = 0;
+        if (view.getVisibility() == View.VISIBLE
+                && description.contentEquals(String.valueOf(view.getContentDescription()))) {
+            n++;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                n += countDescription(group.getChildAt(i), description);
+            }
+        }
+        return n;
+    }
+
+    private static View lastByDescription(View view, String description) {
+        ArrayList<View> all = new ArrayList<>();
+        collectDescription(view, description, all);
+        assertFalse("no view with description " + description, all.isEmpty());
+        return all.get(all.size() - 1);
+    }
+
+    private static void collectDescription(View view, String description, List<View> out) {
+        if (view.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (description.contentEquals(String.valueOf(view.getContentDescription()))) {
+            out.add(view);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectDescription(group.getChildAt(i), description, out);
+            }
+        }
     }
 
     private static void relayout(View root) {
