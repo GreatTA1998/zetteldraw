@@ -2571,8 +2571,7 @@ public final class CanvasActivity extends Activity {
             config = SyncConfig.load(this);
         }
         LinearLayout box = panel();
-        int padSide = dp(10);
-        box.setPadding(padSide, dp(12), padSide, dp(12));
+        box.setPadding(dp(10), dp(12), dp(10), dp(12));
 
         String identity = config.hasGoogleAccount()
                 ? (config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
@@ -2582,8 +2581,7 @@ public final class CanvasActivity extends Activity {
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
-        // Soft dark grey + off-white — primary affordance without harsh black/white.
-        // EXACT panel width makes MATCH_PARENT fill (WRAP_CONTENT parents shrink it).
+        // Soft dark grey + off-white; EXACT panel width so MATCH_PARENT fills.
         Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
         styleButton(compact, true);
         compact.setBackground(inkBox(6, 2, 0xFF3A3A3A));
@@ -2608,7 +2606,7 @@ public final class CanvasActivity extends Activity {
 
         Button accountBtn;
         if (!config.hasGoogleAccount()) {
-            accountBtn = settingsFooterLink(getString(R.string.settings_sign_in_google));
+            accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_in_google), 0);
             onTap(accountBtn, v -> {
                 statusLine.setVisibility(View.VISIBLE);
                 statusLine.setText(R.string.settings_signing_in);
@@ -2636,7 +2634,7 @@ public final class CanvasActivity extends Activity {
                 });
             });
         } else {
-            accountBtn = settingsFooterLink(getString(R.string.settings_sign_out));
+            accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_out), 0);
             onTap(accountBtn, v -> {
                 SyncConfig.signOut(this);
                 dismissOverlay();
@@ -2644,19 +2642,16 @@ public final class CanvasActivity extends Activity {
             });
         }
         int gap = dp(8);
-        addFooterCell(footer, accountBtn, 0);
-        Button prepare = settingsFooterLink(getString(R.string.settings_prepare_transfer));
+        Button prepare = settingsFooterLink(footer, getString(R.string.settings_prepare_transfer), gap);
         prepare.setEnabled(canPrepare);
         prepare.setAlpha(canPrepare ? 1f : 0.35f);
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
-        addFooterCell(footer, prepare, gap);
-        Button launchLog = settingsFooterLink(getString(R.string.settings_launch_log));
+        Button launchLog = settingsFooterLink(footer, getString(R.string.settings_launch_log), gap);
         onTap(launchLog, v -> showLaunchLog());
-        addFooterCell(footer, launchLog, gap);
 
-        // WRAP_CONTENT footer — MATCH_PARENT squeezed cells and wrapped “Prepare transfer”.
+        // WRAP_CONTENT footer — MATCH_PARENT squeezed cells and wrapped labels.
         LinearLayout.LayoutParams footLp = wrap();
         footLp.topMargin = dp(14);
         footLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -2667,13 +2662,11 @@ public final class CanvasActivity extends Activity {
 
         int maxW = Math.max(dp(280), root.getWidth() - dp(12));
         footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-        int need = footer.getMeasuredWidth() + padSide * 2;
-        while (need > maxW && padSide > dp(4)) {
-            padSide -= dp(2);
-            box.setPadding(padSide, dp(12), padSide, dp(12));
-            need = footer.getMeasuredWidth() + padSide * 2;
-        }
-        int width = Math.min(Math.max(need, dp(280)), maxW);
+        int footW = footer.getMeasuredWidth();
+        int room = maxW - footW;
+        int padSide = room >= dp(20) ? dp(10) : Math.max(dp(4), room / 2);
+        box.setPadding(padSide, dp(12), padSide, dp(12));
+        int width = Math.min(Math.max(footW + padSide * 2, dp(280)), maxW);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -2690,22 +2683,18 @@ public final class CanvasActivity extends Activity {
     }
 
     /** Quiet one-line footer label — never wrap or ellipsize mid-word. */
-    private Button settingsFooterLink(String label) {
+    private Button settingsFooterLink(LinearLayout footer, String label, int leftMarginPx) {
         Button b = tinyButton(label, 12);
         b.setMinimumWidth(0);
         b.setMinimumHeight(dp(36));
         b.setPadding(dp(1), 0, dp(1), 0);
         b.setSingleLine(true);
-        b.setMaxLines(1);
         b.setEllipsize(null);
         b.setHorizontallyScrolling(true);
-        return b;
-    }
-
-    private void addFooterCell(LinearLayout footer, Button b, int leftMarginPx) {
         LinearLayout.LayoutParams lp = wrap();
         lp.leftMargin = leftMarginPx;
         footer.addView(b, lp);
+        return b;
     }
 
     /** Full-width Settings row with top gap (one-column sparse stack). */
@@ -2876,7 +2865,7 @@ public final class CanvasActivity extends Activity {
         return list;
     }
 
-    /** E-ink box: fill + black stroke (panels white; Compact primary black). */
+    /** E-ink box: fill + black stroke (panels white; Compact soft dark grey). */
     private GradientDrawable inkBox(int radiusDp, int strokeDp) {
         return inkBox(radiusDp, strokeDp, Color.WHITE);
     }

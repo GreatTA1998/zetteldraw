@@ -166,7 +166,7 @@ public final class GoogleAuth {
         // ApiException 10 / One Tap 28444 = SHA-1 / package mismatch (not “GMS missing”).
         if (lower.contains("28444") || lower.contains("developer_error")
                 || lower.contains("developer console") || lower.contains(": 10:")) {
-            return "Google rejected this APK cert (10/28444). Add tip SHA-1 "
+            return "APK cert rejected (10/28444). Add tip SHA-1 "
                     + "99:0A:D2:BC:14:2A:E3:61:3D:08:CC:B7:2D:6F:AA:C7:A7:0B:C0:73 "
                     + "to Android OAuth for com.zetteldraw.penpoc; wait ~5 min; retry.";
         }
@@ -178,7 +178,7 @@ public final class GoogleAuth {
         if (lower.contains("service_invalid") || lower.contains("service_missing")
                 || lower.contains("service_disabled") || lower.contains("service_version_update_required")
                 || simple.contains("NoCreateOption") || simple.contains("NoProvider")) {
-            return "Play Services missing/unusable. Install/update it, or use web Hand off "
+            return "Play Services missing/unusable. Install/update it, or web Hand off "
                     + "(I no longer have the old device) if this Boox cannot authenticate.";
         }
         return msg.isEmpty() ? "Google Sign-In failed (" + simple + ")." : "Google Sign-In failed: " + msg;
