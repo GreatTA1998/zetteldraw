@@ -59,15 +59,12 @@ public final class GoogleAuth {
             callback.onError("Google client id is not set in this build. Set -Pzetteldraw.googleWebClientId.");
             return;
         }
-        String serverUrl = SyncConfig.load(activity).serverUrl();
-        if (serverUrl.isEmpty()) {
-            serverUrl = BuildConfig.SYNC_URL;
-        }
-        if (serverUrl.isEmpty()) {
+        String loaded = SyncConfig.load(activity).serverUrl();
+        final String url = loaded.isEmpty() ? BuildConfig.SYNC_URL : loaded;
+        if (url.isEmpty()) {
             callback.onError("Sync server URL is not set.");
             return;
         }
-        final String url = serverUrl;
 
         GetGoogleIdOption googleIdOption = new GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
@@ -165,16 +162,13 @@ public final class GoogleAuth {
     private static String humanCredentialError(GetCredentialException e) {
         String msg = e.getMessage() == null ? "" : e.getMessage();
         String lower = msg.toLowerCase();
-        if (lower.contains("cancel")) {
-            return "Sign-in cancelled.";
-        }
-        // ApiException 10 / One Tap 28444 = console SHA-1 / package mismatch (not “GMS missing”).
+        if (lower.contains("cancel")) return "Sign-in cancelled.";
+        // ApiException 10 / One Tap 28444 = SHA-1 / package mismatch (not “GMS missing”).
         if (lower.contains("28444") || lower.contains("developer_error")
-                || lower.contains("developer console") || lower.contains(": 10:")
-                || lower.matches("(?s).*\\b10:\\s*28444\\b.*")) {
-            return "Google rejected this APK signing cert (10/28444). Add tip SHA-1 "
+                || lower.contains("developer console") || lower.contains(": 10:")) {
+            return "Google rejected this APK cert (10/28444). Add tip SHA-1 "
                     + "99:0A:D2:BC:14:2A:E3:61:3D:08:CC:B7:2D:6F:AA:C7:A7:0B:C0:73 "
-                    + "to the Android OAuth client for com.zetteldraw.penpoc, wait ~5 min, retry.";
+                    + "to Android OAuth for com.zetteldraw.penpoc; wait ~5 min; retry.";
         }
         if (lower.contains("no credentials available")
                 || lower.contains("cannot find a matching credential") || lower.contains("16:")) {
@@ -184,11 +178,9 @@ public final class GoogleAuth {
         if (lower.contains("service_invalid") || lower.contains("service_missing")
                 || lower.contains("service_disabled") || lower.contains("service_version_update_required")
                 || simple.contains("NoCreateOption") || simple.contains("NoProvider")) {
-            return "Google Play Services missing/unusable. Install/update it, or use web Hand off "
+            return "Play Services missing/unusable. Install/update it, or use web Hand off "
                     + "(I no longer have the old device) if this Boox cannot authenticate.";
         }
-        return msg.isEmpty()
-                ? "Google Sign-In failed (" + simple + ")."
-                : "Google Sign-In failed: " + msg;
+        return msg.isEmpty() ? "Google Sign-In failed (" + simple + ")." : "Google Sign-In failed: " + msg;
     }
 }

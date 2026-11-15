@@ -53,6 +53,7 @@ import com.zetteldraw.penpoc.data.BoardRepository;
 import com.zetteldraw.penpoc.data.InkCompaction;
 import com.zetteldraw.penpoc.data.NotebookPaper;
 import com.zetteldraw.penpoc.data.RoomBoardRepository;
+import com.zetteldraw.penpoc.data.SyncStore;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
 import com.zetteldraw.penpoc.nav.CollectionNav;
@@ -2593,7 +2594,11 @@ public final class CanvasActivity extends Activity {
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
         String writerBlock = SyncConfig.writerBlockMessage(this);
-        String prepareBlockReason = prepareTransferBlockReason(config, writerBlock, lastOk);
+        String prepareBlockReason = !config.hasGoogleAccount()
+                ? getString(R.string.settings_prepare_need_sign_in)
+                : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
+                : !writerBlock.isEmpty() ? getString(R.string.settings_prepare_need_live)
+                : lastOk <= 0 ? getString(R.string.settings_prepare_need_restore) : null;
         boolean canPrepare = prepareBlockReason == null;
 
         LinearLayout footer = new LinearLayout(this);
@@ -2611,18 +2616,14 @@ public final class CanvasActivity extends Activity {
                     @Override
                     public void onSuccess(String email, String claimStatus) {
                         dismissOverlay();
-                        String msg;
-                        if ("claimed".equals(claimStatus) || "nothing_to_claim".equals(claimStatus)) {
-                            msg = getString(R.string.settings_claim_claimed);
-                        } else if ("already_yours".equals(claimStatus)) {
-                            msg = getString(R.string.settings_claim_yours);
-                        } else if ("already_taken".equals(claimStatus)) {
-                            msg = getString(R.string.settings_claim_taken);
-                        } else {
-                            msg = getString(R.string.settings_signed_in_as, email);
-                        }
+                        String msg = switch (claimStatus) {
+                            case "claimed", "nothing_to_claim" -> getString(R.string.settings_claim_claimed);
+                            case "already_yours" -> getString(R.string.settings_claim_yours);
+                            case "already_taken" -> getString(R.string.settings_claim_taken);
+                            default -> getString(R.string.settings_signed_in_as, email);
+                        };
                         showHint(msg + "\n" + getString(R.string.settings_restore_started), true);
-                        queueLocalInkForSync();
+                        ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
                         SyncScheduler.syncNow(CanvasActivity.this);
                     }
 
@@ -2688,7 +2689,6 @@ public final class CanvasActivity extends Activity {
         b.setMinimumHeight(dp(40));
         b.setPadding(dp(2), 0, dp(2), 0);
         b.setSingleLine(true);
-        b.setMaxLines(1);
         b.setEllipsize(null);
         return b;
     }
@@ -2707,36 +2707,9 @@ public final class CanvasActivity extends Activity {
         box.addView(row, lp);
     }
 
-    /** Queue Ready LOG / notebook meta for push. No BOARD UPSERT. */
-    private void queueLocalInkForSync() {
-        ZettelData.repository(this).ensureUnsyncedQueued();
-    }
-
     /**
-     * Why Prepare transfer is disabled, or {@code null} when it may run.
-     * Sign-In is required: prepare posts with the Google bearer and only the
-     * live writer may ack.
-     */
-    private String prepareTransferBlockReason(SyncConfig config, String writerBlock, long lastOk) {
-        if (!config.hasGoogleAccount()) {
-            return getString(R.string.settings_prepare_need_sign_in);
-        }
-        if (!config.enabled()) {
-            return getString(R.string.settings_prepare_need_sync);
-        }
-        if (!writerBlock.isEmpty()) {
-            return getString(R.string.settings_prepare_need_live);
-        }
-        if (lastOk <= 0) {
-            return getString(R.string.settings_prepare_need_restore);
-        }
-        return null;
-    }
-
-    /**
-     * Settings → Prepare transfer: force sync until outbox empty, then ack the
-     * server so web Hand off unlocks. Runs entirely on-device (HttpURLConnection to
-     * the sync API). Never opens a browser / Custom Tab / WebView.
+     * Settings → Prepare transfer: drain outbox then ack so web Hand off unlocks.
+     * On-device only — never opens a browser / Custom Tab / WebView.
      */
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
         if (!prepareTransferInFlight.compareAndSet(false, true)) {
@@ -2754,40 +2727,32 @@ public final class CanvasActivity extends Activity {
             boolean blocked = false;
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                com.zetteldraw.penpoc.data.SyncStore store = ZettelData.repository(CanvasActivity.this);
-                queueLocalInkForSync();
-                SyncClient client = new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION);
-                SyncEngine engine = new SyncEngine(
-                        store, client, cfg, ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis);
-                SyncEngine.Result r = engine.prepareTransfer();
+                SyncStore store = ZettelData.repository(CanvasActivity.this);
+                store.ensureUnsyncedQueued();
+                SyncEngine.Result r = new SyncEngine(
+                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                        cfg, ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis).prepareTransfer();
                 if (r.blockedAsNonWriter) {
                     blocked = true;
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
                     err = getString(R.string.settings_not_live_writer);
                 }
             } catch (Throwable e) {
-                // Catch Error as well as Exception — concurrent sync races previously escaped
-                // Exception-only handlers and killed the activity on 2nd/3rd Prepare taps.
+                // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
                 err = e.getMessage() == null || e.getMessage().isEmpty()
-                        ? getString(R.string.settings_prepare_transfer_failed)
-                        : e.getMessage();
+                        ? getString(R.string.settings_prepare_transfer_failed) : e.getMessage();
             }
             String message = err;
             boolean wasBlocked = blocked;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
                 if (isDestroyed() || generation != settingsGeneration) {
-                    // Settings was closed/reopened; do not touch detached views or dismissOverlay.
-                    if (message == null) {
-                        showHint(getString(R.string.settings_prepare_transfer_done), false);
-                    } else {
-                        showHint(message, true);
-                    }
+                    showHint(message == null
+                            ? getString(R.string.settings_prepare_transfer_done) : message, message != null);
                     return;
                 }
                 if (message == null) {
-                    // Stay in Settings with durable success copy — do not open a browser.
                     String done = getString(R.string.settings_prepare_transfer_done);
                     statusLine.setText(done);
                     showHint(done, false);
@@ -2849,8 +2814,8 @@ public final class CanvasActivity extends Activity {
                 }
             } catch (Throwable e) {
                 Log.w("zd-compact", "compact & back-up failed", e);
-                result = getString(R.string.settings_compact_failed,
-                        e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                result = getString(R.string.settings_compact_failed, detail);
             }
             String message = result;
             runOnUiThread(() -> {

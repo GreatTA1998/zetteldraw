@@ -45,6 +45,16 @@ function scopeOf(principal: AuthPrincipal | undefined): SyncScope {
   return { kind: "unowned" };
 }
 
+function parseDeviceBody(body: { device_id?: unknown; device_label?: unknown } | undefined): {
+  deviceId: string;
+  deviceLabel: string;
+} {
+  const deviceId = typeof body?.device_id === "string" ? body.device_id.trim() : "";
+  const deviceLabel = typeof body?.device_label === "string" ? body.device_label.trim() : "";
+  if (!deviceId) throw new BadRequest("device_id is required");
+  return { deviceId, deviceLabel };
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   // JSON push stays modest (large ink uses /sync/blob). Octet uploads allow big notebook logs.
   const app = Fastify({ logger: deps.logger ?? true, bodyLimit: BLOB_BODY_LIMIT });
@@ -160,11 +170,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (req.principal?.kind !== "google") {
       throw new Forbidden("Google sign-in required to claim the live writer");
     }
-    const deviceId = typeof req.body?.device_id === "string" ? req.body.device_id.trim() : "";
-    const deviceLabel = typeof req.body?.device_label === "string" ? req.body.device_label.trim() : "";
-    if (!deviceId) {
-      throw new BadRequest("device_id is required");
-    }
+    const { deviceId, deviceLabel } = parseDeviceBody(req.body);
     const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel);
     return { ok: true, ...result };
   });
@@ -174,11 +180,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (req.principal?.kind !== "google") {
       throw new Forbidden("Google sign-in required to Prepare transfer");
     }
-    const deviceId = typeof req.body?.device_id === "string" ? req.body.device_id.trim() : "";
-    const deviceLabel = typeof req.body?.device_label === "string" ? req.body.device_label.trim() : "";
-    if (!deviceId) {
-      throw new BadRequest("device_id is required");
-    }
+    const { deviceId, deviceLabel } = parseDeviceBody(req.body);
     const scope = scopeOf(req.principal);
     const backup = await backupStatus(deps.pool, deps.storage, scope);
     try {
