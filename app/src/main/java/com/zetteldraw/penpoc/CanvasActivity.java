@@ -2559,8 +2559,8 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Gear popover: quiet identity; Compact as a dark full-width primary button;
-     * Sign out · Prepare transfer · Launch log as one content-sized quiet row.
+     * Gear popover: Compact = soft dark-grey primary; footer links stay one line
+     * (popover widens / padding tightens before wrap or ellipsis).
      */
     private void showSettings() {
         settingsGeneration++;
@@ -2571,7 +2571,8 @@ public final class CanvasActivity extends Activity {
             config = SyncConfig.load(this);
         }
         LinearLayout box = panel();
-        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        int padSide = dp(10);
+        box.setPadding(padSide, dp(12), padSide, dp(12));
 
         String identity = config.hasGoogleAccount()
                 ? (config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
@@ -2581,12 +2582,12 @@ public final class CanvasActivity extends Activity {
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
-        // Dark fill + white text — clear e-ink button affordance. Width fills the
-        // panel once the panel has an EXACT width (WRAP_CONTENT parents shrink MATCH_PARENT).
+        // Soft dark grey + off-white — primary affordance without harsh black/white.
+        // EXACT panel width makes MATCH_PARENT fill (WRAP_CONTENT parents shrink it).
         Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
         styleButton(compact, true);
-        compact.setBackground(inkBox(6, 2, Color.BLACK));
-        compact.setTextColor(Color.WHITE);
+        compact.setBackground(inkBox(6, 2, 0xFF3A3A3A));
+        compact.setTextColor(0xFFF4F4F0);
         compact.setPadding(dp(12), dp(12), dp(12), dp(12));
         onTap(compact, v -> startCompactBackup(compact, statusLine));
         addSettingsAction(box, compact, dp(10));
@@ -2603,7 +2604,7 @@ public final class CanvasActivity extends Activity {
 
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
 
         Button accountBtn;
         if (!config.hasGoogleAccount()) {
@@ -2642,31 +2643,37 @@ public final class CanvasActivity extends Activity {
                 showHint(getString(R.string.settings_not_signed_in), true);
             });
         }
+        int gap = dp(8);
         addFooterCell(footer, accountBtn, 0);
-
         Button prepare = settingsFooterLink(getString(R.string.settings_prepare_transfer));
         prepare.setEnabled(canPrepare);
         prepare.setAlpha(canPrepare ? 1f : 0.35f);
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
-        addFooterCell(footer, prepare, dp(12));
-
+        addFooterCell(footer, prepare, gap);
         Button launchLog = settingsFooterLink(getString(R.string.settings_launch_log));
         onTap(launchLog, v -> showLaunchLog());
-        addFooterCell(footer, launchLog, dp(12));
+        addFooterCell(footer, launchLog, gap);
 
-        addSettingsAction(box, footer, dp(14));
+        // WRAP_CONTENT footer — MATCH_PARENT squeezed cells and wrapped “Prepare transfer”.
+        LinearLayout.LayoutParams footLp = wrap();
+        footLp.topMargin = dp(14);
+        footLp.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(footer, footLp);
         if (!canPrepare) {
             addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
         }
 
-        // Widen to fit the full footer labels; EXACT width makes Compact MATCH_PARENT fill.
+        int maxW = Math.max(dp(280), root.getWidth() - dp(12));
         footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-        int padX = box.getPaddingLeft() + box.getPaddingRight();
-        int width = Math.max(dp(300), footer.getMeasuredWidth() + padX);
-        int maxW = Math.max(dp(300), root.getWidth() - dp(16));
-        width = Math.min(width, maxW);
+        int need = footer.getMeasuredWidth() + padSide * 2;
+        while (need > maxW && padSide > dp(4)) {
+            padSide -= dp(2);
+            box.setPadding(padSide, dp(12), padSide, dp(12));
+            need = footer.getMeasuredWidth() + padSide * 2;
+        }
+        int width = Math.min(Math.max(need, dp(280)), maxW);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -2682,14 +2689,16 @@ public final class CanvasActivity extends Activity {
         showOverlay(scroll, scrollLp, root);
     }
 
-    /** Quiet one-line footer label — wrap content, never ellipsize. */
+    /** Quiet one-line footer label — never wrap or ellipsize mid-word. */
     private Button settingsFooterLink(String label) {
         Button b = tinyButton(label, 12);
         b.setMinimumWidth(0);
-        b.setMinimumHeight(dp(40));
-        b.setPadding(dp(2), 0, dp(2), 0);
+        b.setMinimumHeight(dp(36));
+        b.setPadding(dp(1), 0, dp(1), 0);
         b.setSingleLine(true);
+        b.setMaxLines(1);
         b.setEllipsize(null);
+        b.setHorizontallyScrolling(true);
         return b;
     }
 
