@@ -124,10 +124,6 @@ public record SyncConfig(
         prefs(context).edit().putString(KEY_WRITER_BLOCK, message == null ? "" : message).apply();
     }
 
-    public static void clearWriterBlockMessage(Context context) {
-        prefs(context).edit().remove(KEY_WRITER_BLOCK).apply();
-    }
-
     /** True until {@link #markNestingRepairDone} runs for this {@link BuildConfig#VERSION_CODE}. */
     public static boolean needsNestingRepair(Context context) {
         return prefs(context).getInt(KEY_NESTING_REPAIR_CODE, 0) < BuildConfig.VERSION_CODE;

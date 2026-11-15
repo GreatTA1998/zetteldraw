@@ -119,16 +119,10 @@ public final class LaunchLog {
     /** This launch, then the earlier ones, newest first; for the on-device viewer. */
     public static String forViewer(int earlierLaunches) {
         synchronized (lock) {
-            StringBuilder out = new StringBuilder();
-            for (String line : current) {
-                out.append(line).append('\n');
-            }
+            StringBuilder out = new StringBuilder(join(current));
             List<List<String>> launches = splitLaunches(earlier);
             for (int i = launches.size() - 1, shown = 0; i >= 0 && shown < earlierLaunches; i--, shown++) {
-                out.append('\n');
-                for (String line : launches.get(i)) {
-                    out.append(line).append('\n');
-                }
+                out.append('\n').append(join(launches.get(i)));
             }
             return out.toString();
         }
@@ -137,15 +131,16 @@ public final class LaunchLog {
     /** The whole ring buffer (earlier launches, then this one), oldest first; for upload. */
     public static String all() {
         synchronized (lock) {
-            StringBuilder out = new StringBuilder();
-            for (String line : earlier) {
-                out.append(line).append('\n');
-            }
-            for (String line : current) {
-                out.append(line).append('\n');
-            }
-            return out.toString();
+            return join(earlier) + join(current);
         }
+    }
+
+    private static String join(List<String> lines) {
+        StringBuilder out = new StringBuilder();
+        for (String line : lines) {
+            out.append(line).append('\n');
+        }
+        return out.toString();
     }
 
     /** Number of lines logged in this launch; with {@link #launchNumber} marks what was uploaded. */

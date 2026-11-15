@@ -59,7 +59,7 @@ public final class SyncWorker extends Worker {
                 LaunchLog.mark("sync pull-only: not live writer — " + r.writerBlockMessage);
                 return Result.success();
             }
-            SyncConfig.clearWriterBlockMessage(getApplicationContext());
+            SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
             Log.i(TAG, "sync ok: pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
                     + (r.restoredFromCloud ? " (restored from cloud first)" : ""));
             LaunchLog.mark("sync ok in " + (SystemClock.uptimeMillis() - started) + " ms: pushed " + r.pushed

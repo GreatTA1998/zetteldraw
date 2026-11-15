@@ -95,21 +95,21 @@ export async function getWriterStatus(
   const open = handoffOpen(row, now);
   if (!row) {
     return statusOf("none", null, backupReady, false, false,
-      "No live device yet. The first Boox that signs in and syncs becomes the live writer.");
+      "No live device yet. First Boox that signs in and syncs becomes the live writer.");
   }
   if (open) {
     return statusOf("handoff_open", row, backupReady, true, false,
-      "Hand off is open. Install on the new device, sign in with the same Google account, wait for sync. Old device cannot upload until cancel or a new claim.");
+      "Hand off open. Install on the new device, same Google account, wait for sync. Old device cannot upload until cancel or a new claim.");
   }
   const prepared = row.transfer_prepared_at != null;
   const lostAck = row.lost_device_ack_at != null;
   const note = !backupReady
-    ? "Cloud backup is not ready yet. On the live Boox, finish sync (outbox empty), then Settings → Prepare transfer."
+    ? "Cloud backup not ready. On the live Boox, finish sync (outbox empty), then Settings → Prepare transfer."
     : prepared
-      ? "Transfer prepared on the live Boox. Tap Hand off to release the writer lease for a new device."
+      ? "Transfer prepared. Tap Hand off to release the writer lease for a new device."
       : lostAck
-        ? "Lost-device confirmed. Tap Hand off when cloud backup is ready — the new Boox will claim from the cloud backup."
-        : "On the live Boox: Settings → Prepare transfer (final sync). Web Hand off stays locked until that device ack arrives.";
+        ? "Lost-device confirmed. Tap Hand off when cloud backup is ready — new Boox claims from cloud backup."
+        : "On the live Boox: Settings → Prepare transfer (final sync). Web Hand off locked until that ack.";
   return statusOf("live", row, backupReady, false, backupReady && releaseReady(row), note);
 }
 

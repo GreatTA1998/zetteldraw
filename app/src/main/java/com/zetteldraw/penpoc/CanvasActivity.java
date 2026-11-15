@@ -2303,7 +2303,7 @@ public final class CanvasActivity extends Activity {
             slot = next;
             if (slot != null) {
                 Button row = markedRow(slot);
-                row.setBackground(slot.row() == null ? new Underline(dp(2), dp(8))
+                row.setBackground(slot.row() == null ? new Underline(dp(2), dp(8), true)
                         : slot.into() ? outline()
                         : new InsetDrawable(new ColorDrawable(Color.BLACK), dp(8), 0, dp(8), row.getHeight() - dp(2)));
             }
@@ -2744,26 +2744,20 @@ public final class CanvasActivity extends Activity {
             boolean wasBlocked = blocked;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
+                String done = getString(R.string.settings_prepare_transfer_done);
+                String shown = message == null ? done : message;
+                boolean errUi = message != null;
                 if (isDestroyed() || generation != settingsGeneration) {
-                    showHint(message == null
-                            ? getString(R.string.settings_prepare_transfer_done) : message, message != null);
+                    showHint(shown, errUi);
                     return;
                 }
-                if (message == null) {
-                    String done = getString(R.string.settings_prepare_transfer_done);
-                    statusLine.setText(done);
-                    showHint(done, false);
-                    prepare.setEnabled(false);
-                    prepare.setAlpha(0.35f);
-                } else {
-                    statusLine.setText(message);
-                    showHint(message, true);
-                    prepare.setEnabled(!wasBlocked);
-                    prepare.setAlpha(wasBlocked ? 0.35f : 1f);
-                    if (wasBlocked) {
-                        dismissOverlay();
-                        showSettings();
-                    }
+                statusLine.setText(shown);
+                showHint(shown, errUi);
+                prepare.setEnabled(errUi && !wasBlocked);
+                prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
+                if (errUi && wasBlocked) {
+                    dismissOverlay();
+                    showSettings();
                 }
             });
         });
@@ -3433,10 +3427,6 @@ public final class CanvasActivity extends Activity {
         private final int thickness;
         private final int inset;
         private final boolean selected;
-
-        Underline(int thickness, int inset) {
-            this(thickness, inset, true);
-        }
 
         Underline(int thickness, int inset, boolean selected) {
             this.thickness = thickness;
