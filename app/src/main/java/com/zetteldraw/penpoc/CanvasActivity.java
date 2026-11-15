@@ -2574,8 +2574,8 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Gear popover: identity, then real actions only (Sign in/out, Prepare transfer,
-     * Compact &amp; back-up, Launch log). No Sync now / Close / status chrome.
+     * Gear popover: quiet identity, then Compact &amp; back-up as the primary
+     * action; Sign in/out, Prepare transfer, Launch log stay as a quiet footer.
      */
     private void showSettings() {
         settingsGeneration++;
@@ -2589,23 +2589,26 @@ public final class CanvasActivity extends Activity {
         box.setPadding(dp(14), dp(12), dp(14), dp(12));
         box.setMinimumWidth(dp(288));
 
-        // Identity is the header (no redundant "Settings" title).
         String identity = config.hasGoogleAccount()
                 ? (config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
                 : getString(R.string.settings_not_signed_in);
-        TextView account = panelText(identity, 16);
-        account.setTypeface(Typeface.DEFAULT, config.hasGoogleAccount() ? Typeface.BOLD : Typeface.NORMAL);
-        box.addView(account);
+        box.addView(panelText(identity, 13));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
+
+        // Primary: Compact & back-up (most used) — larger + bold; others stay 13sp normal.
+        Button compact = tinyButton(getString(R.string.settings_compact_backup), 17);
+        styleButton(compact, true);
+        onTap(compact, v -> startCompactBackup(compact, statusLine));
+        addSettingsAction(box, compact, dp(10));
+        addSettingsAction(box, statusLine, dp(6));
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
         String writerBlock = SyncConfig.writerBlockMessage(this);
 
         if (!config.hasGoogleAccount()) {
-            Button signIn = tinyButton(getString(R.string.settings_sign_in_google), 15);
-            styleButton(signIn, true);
+            Button signIn = tinyButton(getString(R.string.settings_sign_in_google), 13);
             onTap(signIn, v -> {
                 statusLine.setVisibility(View.VISIBLE);
                 statusLine.setText(R.string.settings_signing_in);
@@ -2636,46 +2639,33 @@ public final class CanvasActivity extends Activity {
                     }
                 });
             });
-            addSettingsAction(box, signIn, dp(14));
+            addSettingsAction(box, signIn, dp(16));
         } else {
-            Button signOut = tinyButton(getString(R.string.settings_sign_out), 15);
+            Button signOut = tinyButton(getString(R.string.settings_sign_out), 13);
             onTap(signOut, v -> {
                 SyncConfig.signOut(this);
                 dismissOverlay();
                 showHint(getString(R.string.settings_not_signed_in), true);
             });
-            addSettingsAction(box, signOut, dp(14));
+            addSettingsAction(box, signOut, dp(16));
         }
 
-        // Prepare transfer: always visible; disabled + quiet reason when blocked.
         String prepareBlockReason = prepareTransferBlockReason(config, writerBlock, lastOk);
         boolean canPrepare = prepareBlockReason == null;
-        Button prepare = tinyButton(getString(R.string.settings_prepare_transfer), 15);
-        styleButton(prepare, canPrepare);
+        Button prepare = tinyButton(getString(R.string.settings_prepare_transfer), 13);
         prepare.setEnabled(canPrepare);
         prepare.setAlpha(canPrepare ? 1f : 0.35f);
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
-        addSettingsAction(box, prepare, dp(4));
+        addSettingsAction(box, prepare, dp(2));
         if (!canPrepare) {
-            TextView reason = panelText(prepareBlockReason, 11);
-            reason.setAlpha(0.7f);
-            addSettingsAction(box, reason, dp(2));
+            addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
         }
 
-        Button compact = tinyButton(getString(R.string.settings_compact_backup), 15);
-        styleButton(compact, true);
-        onTap(compact, v -> startCompactBackup(compact, statusLine));
-        addSettingsAction(box, compact, dp(4));
-
-        Button launchLog = tinyButton(getString(R.string.settings_launch_log), 15);
-        styleButton(launchLog, true);
+        Button launchLog = tinyButton(getString(R.string.settings_launch_log), 13);
         onTap(launchLog, v -> showLaunchLog());
-        addSettingsAction(box, launchLog, dp(4));
-
-        // Progress sits under actions so identity → actions hierarchy stays calm.
-        addSettingsAction(box, statusLine, dp(8));
+        addSettingsAction(box, launchLog, dp(2));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
