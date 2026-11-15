@@ -9,7 +9,6 @@ import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
 import com.zetteldraw.penpoc.BuildConfig;
-import com.zetteldraw.penpoc.EltonNotes;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
@@ -18,7 +17,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.util.List;
 
 /** WorkManager entry point. Network errors retry with WorkManager's backoff. */
 public final class SyncWorker extends Worker {
@@ -38,9 +36,7 @@ public final class SyncWorker extends Worker {
         LaunchLog.mark("sync started (attempt " + (getRunAttemptCount() + 1) + ")");
         long started = SystemClock.uptimeMillis();
         com.zetteldraw.penpoc.data.SyncStore store = ZettelData.repository(getApplicationContext());
-        // Once per versionCode: push nested notebooks so web sub-bars match Boox
-        // (actions.life → home page / …). createNotebook already queues; this heals
-        // lost outbox rows and place-under parent_id that never left the device.
+        // Once/versionCode: heal nested notebook outbox (web sub-bars).
         if (SyncConfig.needsNestingRepair(getApplicationContext())) {
             int nested = store.queueNestedNotebooksForUpload();
             SyncConfig.markNestingRepairDone(getApplicationContext());
@@ -59,7 +55,6 @@ public final class SyncWorker extends Worker {
                 Log.w(TAG, "not live writer: " + r.writerBlockMessage);
                 SyncConfig.setWriterBlockMessage(getApplicationContext(), r.writerBlockMessage);
                 LaunchLog.mark("sync pull-only: not live writer — " + r.writerBlockMessage);
-                uploadEltonNotes(client, config);
                 return Result.success();
             }
             SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
@@ -67,7 +62,6 @@ public final class SyncWorker extends Worker {
                     + (r.restoredFromCloud ? " (cloud seed)" : "");
             Log.i(TAG, "sync ok: " + detail);
             LaunchLog.mark("sync ok in " + (SystemClock.uptimeMillis() - started) + " ms: " + detail);
-            uploadEltonNotes(client, config);
             uploadLaunchLog(client, config);
             return Result.success();
         } catch (SyncClient.SchemaMismatch e) {
@@ -90,24 +84,7 @@ public final class SyncWorker extends Worker {
         }
     }
 
-    private void uploadEltonNotes(SyncClient client, SyncConfig config) {
-        Context app = getApplicationContext();
-        List<String> notes = EltonNotes.pending(app);
-        if (notes.isEmpty()) {
-            return;
-        }
-        try {
-            for (String note : notes) {
-                uploadLog(client, config, "note", note, -1);
-            }
-            EltonNotes.clear(app);
-            LaunchLog.mark("elton notes uploaded: " + notes.size());
-        } catch (IOException | JSONException | RuntimeException e) {
-            Log.w(TAG, "elton note upload failed", e);
-            LaunchLog.mark("elton note upload failed: " + e.getMessage());
-        }
-    }
-
+    /** Best effort: a server without the endpoint, or any failure, only costs a log line. */
     private static void uploadLaunchLog(SyncClient client, SyncConfig config) {
         if (!LaunchLog.hasUnsent()) {
             return;
@@ -115,24 +92,15 @@ public final class SyncWorker extends Worker {
         int launch = LaunchLog.launchNumber();
         int lines = LaunchLog.lineCount();
         try {
-            uploadLog(client, config, "launch_log", LaunchLog.all(), launch);
+            client.uploadDeviceLog(new JSONObject()
+                    .put("device_id", config.deviceId())
+                    .put("app_version", BuildConfig.VERSION_CODE)
+                    .put("launch", launch)
+                    .put("text", LaunchLog.all()));
             LaunchLog.markSent(launch, lines);
         } catch (IOException | JSONException | RuntimeException e) {
             Log.w(TAG, "launch log upload failed", e);
             LaunchLog.mark("launch log upload failed: " + e.getMessage());
         }
-    }
-
-    private static void uploadLog(SyncClient client, SyncConfig config, String kind, String text, int launch)
-            throws IOException, JSONException {
-        JSONObject body = new JSONObject()
-                .put("device_id", config.deviceId())
-                .put("app_version", BuildConfig.VERSION_CODE)
-                .put("kind", kind)
-                .put("text", text);
-        if (launch >= 0) {
-            body.put("launch", launch);
-        }
-        client.uploadDeviceLog(body);
     }
 }

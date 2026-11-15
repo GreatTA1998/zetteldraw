@@ -2594,11 +2594,6 @@ public final class CanvasActivity extends Activity {
         onTap(compact, v -> startCompactBackup(compact, statusLine, lastBackup));
         addSettingsAction(box, compact, dp(10));
         addSettingsAction(box, lastBackup, dp(6));
-        Button messageElton = tinyButton(getString(R.string.settings_message_elton), 13);
-        messageElton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        messageElton.setPadding(dp(2), dp(4), dp(2), dp(4));
-        onTap(messageElton, v -> showMessageEltonForm());
-        addSettingsAction(box, messageElton, dp(2));
         addSettingsAction(box, statusLine, dp(6));
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
@@ -2830,35 +2825,6 @@ public final class CanvasActivity extends Activity {
         }
         return getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
                 at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
-    }
-
-    /** Offline note → local queue → sync `/sync/device-log`. */
-    private void showMessageEltonForm() {
-        LinearLayout form = panel();
-        form.addView(panelText(getString(R.string.settings_message_elton_title), 15));
-        EditText body = new EditText(this);
-        body.setMinLines(3);
-        body.setMaxLines(6);
-        body.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        body.setHint(R.string.settings_message_elton_hint);
-        body.setTextColor(Color.BLACK);
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        body.setMinWidth(dp(280));
-        form.addView(body, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        addCancelConfirmRow(form, getString(R.string.settings_message_elton_send), () -> {
-            if (!EltonNotes.enqueue(this, body.getText().toString())) {
-                showHint(getString(R.string.settings_message_elton_empty), true);
-                return;
-            }
-            dismissOverlay();
-            showHint(getString(R.string.settings_message_elton_queued), false);
-            SyncScheduler.syncNow(this);
-        }, false);
-        showOverlay(form, anchoredLp(settingsButton, form), root);
-        focusEdit(body);
     }
 
     private void focusEdit(EditText edit) {

@@ -276,38 +276,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return pull(deps.pool, deps.storage, deps.schemaVersion, since, limit, scopeOf(req.principal));
   });
 
-  /** Launch log + Settings → Message Elton (`device_messages`). Google required. */
-  app.post<{
-    Body: {
-      device_id?: unknown;
-      app_version?: unknown;
-      kind?: unknown;
-      launch?: unknown;
-      text?: unknown;
-    };
-  }>("/sync/device-log", async (req) => {
-    if (req.principal?.kind !== "google") {
-      throw new Forbidden("Google sign-in required to upload device notes");
-    }
-    const deviceId = typeof req.body?.device_id === "string" ? req.body.device_id.trim() : "";
-    const text = typeof req.body?.text === "string" ? req.body.text : "";
-    if (!deviceId || !text.trim()) {
-      throw new BadRequest("device_id and text are required");
-    }
-    const kind = req.body?.kind === "note" ? "note" : "launch_log";
-    const appVersion =
-      typeof req.body?.app_version === "number" && Number.isFinite(req.body.app_version)
-        ? Math.trunc(req.body.app_version)
-        : null;
-    const body = text.length > 200_000 ? text.slice(0, 200_000) : text;
-    await deps.pool.query(
-      `INSERT INTO device_messages (user_id, device_id, kind, app_version, body, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [req.principal.user.id, deviceId, kind, appVersion, body, Date.now()],
-    );
-    return { ok: true, kind };
-  });
-
   /** Metadata-only: live log id/hash/bytes for adopting longer cloud logs after cursor skip. */
   app.get("/sync/log-heads", async (req) => {
     return { logs: await logHeads(deps.pool, scopeOf(req.principal)) };
