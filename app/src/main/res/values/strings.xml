@@ -90,4 +90,12 @@
     <string name="settings_compact_done">%1$s → %2$s (%3$d%% smaller) · %4$d of %5$d backed up</string>
     <string name="settings_compact_not_configured">Cloud backup is not set up for this app yet. Nothing was changed.</string>
     <string name="settings_compact_failed">Compact &amp; back-up failed: %1$s. Nothing was changed.</string>
+    <string name="settings_last_backup">last back-up: %1$s</string>
+    <string name="settings_last_backup_never">last back-up: never</string>
+    <string name="settings_message_elton">Message Elton</string>
+    <string name="settings_message_elton_title">Message Elton</string>
+    <string name="settings_message_elton_hint">Short note — queues on this Boox, sends with sync (no email)</string>
+    <string name="settings_message_elton_send">Send</string>
+    <string name="settings_message_elton_queued">Note queued. It sends with the next sync when signed in.</string>
+    <string name="settings_message_elton_empty">Write a short note first.</string>
 </resources>

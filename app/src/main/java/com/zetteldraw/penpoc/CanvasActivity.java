@@ -28,6 +28,7 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.StyleSpan;
 import android.util.TypedValue;
@@ -2591,11 +2592,19 @@ public final class CanvasActivity extends Activity {
 
         Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
         styleButton(compact, true);
-        compact.setBackground(inkBox(6, 2, 0xFF3A3A3A));
+        compact.setBackground(inkBox(6, 2, 0xFF707070)); // mid grey; #3A3A3A≈black on Kaleido
         compact.setTextColor(0xFFF4F4F0);
         compact.setPadding(dp(12), dp(12), dp(12), dp(12));
-        onTap(compact, v -> startCompactBackup(compact, statusLine));
+        TextView lastBackup = panelText(lastBackupLabel(), 12);
+        lastBackup.setTextColor(0xFF666666);
+        onTap(compact, v -> startCompactBackup(compact, statusLine, lastBackup));
         addSettingsAction(box, compact, dp(10));
+        addSettingsAction(box, lastBackup, dp(6));
+        Button messageElton = tinyButton(getString(R.string.settings_message_elton), 13);
+        messageElton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        messageElton.setPadding(dp(2), dp(4), dp(2), dp(4));
+        onTap(messageElton, v -> showMessageEltonForm());
+        addSettingsAction(box, messageElton, dp(2));
         addSettingsAction(box, statusLine, dp(6));
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
@@ -2755,7 +2764,7 @@ public final class CanvasActivity extends Activity {
         });
     }
 
-    private void startCompactBackup(Button button, TextView statusLine) {
+    private void startCompactBackup(Button button, TextView statusLine, TextView lastBackup) {
         if (!compactInFlight.compareAndSet(false, true)) {
             return;
         }
@@ -2768,6 +2777,7 @@ public final class CanvasActivity extends Activity {
         String deviceId = SyncConfig.load(this).deviceId();
         Thread work = new Thread(() -> {
             String result;
+            boolean ok = false;
             try {
                 CloudBackup cloud = CloudBackup.load();
                 if (cloud == null) {
@@ -2782,6 +2792,10 @@ public final class CanvasActivity extends Activity {
                                     statusLine.setText(msg);
                                 }
                             }));
+                    ok = r.backedUp > 0;
+                    if (ok) {
+                        SyncConfig.markCompactBackupAt(CanvasActivity.this, System.currentTimeMillis());
+                    }
                     int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
                     StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
                             InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, r.backedUp, r.total));
@@ -2796,6 +2810,7 @@ public final class CanvasActivity extends Activity {
                 result = getString(R.string.settings_compact_failed, detail);
             }
             String message = result;
+            boolean refreshed = ok;
             runOnUiThread(() -> {
                 compactInFlight.set(false);
                 if (isDestroyed() || generation != settingsGeneration) {
@@ -2803,12 +2818,59 @@ public final class CanvasActivity extends Activity {
                     return;
                 }
                 statusLine.setText(message);
+                if (refreshed) {
+                    lastBackup.setText(lastBackupLabel());
+                }
                 button.setEnabled(true);
                 button.setAlpha(1f);
             });
         }, "zd-compact");
         work.setDaemon(true);
         work.start();
+    }
+
+    private String lastBackupLabel() {
+        long at = SyncConfig.lastCompactBackupAt(this);
+        if (at <= 0) {
+            return getString(R.string.settings_last_backup_never);
+        }
+        return getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
+                at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
+    }
+
+    /** Offline note → local queue → sync `/sync/device-log`. */
+    private void showMessageEltonForm() {
+        LinearLayout form = panel();
+        form.addView(panelText(getString(R.string.settings_message_elton_title), 15));
+        EditText body = new EditText(this);
+        body.setMinLines(3);
+        body.setMaxLines(6);
+        body.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        body.setHint(R.string.settings_message_elton_hint);
+        body.setTextColor(Color.BLACK);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        body.setMinWidth(dp(280));
+        form.addView(body, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        addCancelConfirmRow(form, getString(R.string.settings_message_elton_send), () -> {
+            if (!EltonNotes.enqueue(this, body.getText().toString())) {
+                showHint(getString(R.string.settings_message_elton_empty), true);
+                return;
+            }
+            dismissOverlay();
+            showHint(getString(R.string.settings_message_elton_queued), false);
+            SyncScheduler.syncNow(this);
+        }, false);
+        showOverlay(form, anchoredLp(settingsButton, form), root);
+        body.requestFocus();
+        body.post(() -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(body, InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
     }
 
     /** Settings → Launch log: this launch's timeline and the two before it, newest first. */

@@ -34,6 +34,7 @@ public record SyncConfig(
     private static final String KEY_WRITER_BLOCK = "writer_block_msg";
     /** Last app versionCode that ran {@code queueNestedNotebooksForUpload}. */
     private static final String KEY_NESTING_REPAIR_CODE = "nesting_repair_code";
+    private static final String KEY_LAST_COMPACT = "last_compact_at";
 
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
@@ -132,6 +133,16 @@ public record SyncConfig(
     /** Call after nested notebooks have been queued into the outbox for this version. */
     public static void markNestingRepairDone(Context context) {
         prefs(context).edit().putInt(KEY_NESTING_REPAIR_CODE, BuildConfig.VERSION_CODE).apply();
+    }
+
+    public static long lastCompactBackupAt(Context context) {
+        return prefs(context).getLong(KEY_LAST_COMPACT, 0L);
+    }
+
+    public static void markCompactBackupAt(Context context, long atMs) {
+        if (atMs > 0) {
+            prefs(context).edit().putLong(KEY_LAST_COMPACT, atMs).apply();
+        }
     }
 
     public static void signOut(Context context) {

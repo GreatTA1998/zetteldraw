@@ -9,6 +9,7 @@ import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
 import com.zetteldraw.penpoc.BuildConfig;
+import com.zetteldraw.penpoc.EltonNotes;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
@@ -17,6 +18,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.List;
 
 /** WorkManager entry point. Network errors retry with WorkManager's backoff. */
 public final class SyncWorker extends Worker {
@@ -57,6 +59,7 @@ public final class SyncWorker extends Worker {
                 Log.w(TAG, "not live writer: " + r.writerBlockMessage);
                 SyncConfig.setWriterBlockMessage(getApplicationContext(), r.writerBlockMessage);
                 LaunchLog.mark("sync pull-only: not live writer — " + r.writerBlockMessage);
+                uploadEltonNotes(client, config);
                 return Result.success();
             }
             SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
@@ -64,6 +67,7 @@ public final class SyncWorker extends Worker {
                     + (r.restoredFromCloud ? " (cloud seed)" : "");
             Log.i(TAG, "sync ok: " + detail);
             LaunchLog.mark("sync ok in " + (SystemClock.uptimeMillis() - started) + " ms: " + detail);
+            uploadEltonNotes(client, config);
             uploadLaunchLog(client, config);
             return Result.success();
         } catch (SyncClient.SchemaMismatch e) {
@@ -86,6 +90,29 @@ public final class SyncWorker extends Worker {
         }
     }
 
+    /** Best effort: queued Settings → Message Elton notes. */
+    private void uploadEltonNotes(SyncClient client, SyncConfig config) {
+        Context app = getApplicationContext();
+        List<String> notes = EltonNotes.pending(app);
+        if (notes.isEmpty()) {
+            return;
+        }
+        try {
+            for (String note : notes) {
+                client.uploadDeviceLog(new JSONObject()
+                        .put("device_id", config.deviceId())
+                        .put("app_version", BuildConfig.VERSION_CODE)
+                        .put("kind", "note")
+                        .put("text", note));
+            }
+            EltonNotes.clear(app);
+            LaunchLog.mark("elton notes uploaded: " + notes.size());
+        } catch (IOException | JSONException | RuntimeException e) {
+            Log.w(TAG, "elton note upload failed", e);
+            LaunchLog.mark("elton note upload failed: " + e.getMessage());
+        }
+    }
+
     /** Best effort: a server without the endpoint, or any failure, only costs a log line. */
     private static void uploadLaunchLog(SyncClient client, SyncConfig config) {
         if (!LaunchLog.hasUnsent()) {
@@ -97,6 +124,7 @@ public final class SyncWorker extends Worker {
             client.uploadDeviceLog(new JSONObject()
                     .put("device_id", config.deviceId())
                     .put("app_version", BuildConfig.VERSION_CODE)
+                    .put("kind", "launch_log")
                     .put("launch", launch)
                     .put("text", LaunchLog.all()));
             LaunchLog.markSent(launch, lines);
