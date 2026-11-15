@@ -2574,8 +2574,8 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Gear popover: quiet identity, then Compact &amp; back-up as the primary
-     * action; Sign in/out, Prepare transfer, Launch log stay as a quiet footer.
+     * Gear popover: quiet identity; Compact &amp; back-up as a full-width bordered
+     * primary button; Sign in/out · Prepare transfer · Launch log on one quiet row.
      */
     private void showSettings() {
         settingsGeneration++;
@@ -2597,22 +2597,36 @@ public final class CanvasActivity extends Activity {
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
-        // Primary: Compact & back-up (most used) — larger + bold; others stay 13sp normal.
-        Button compact = tinyButton(getString(R.string.settings_compact_backup), 17);
-        styleButton(compact, true);
+        Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
+        compact.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        GradientDrawable compactBg = new GradientDrawable();
+        compactBg.setCornerRadius(dp(6));
+        compactBg.setColor(Color.WHITE);
+        compactBg.setStroke(dp(2), Color.BLACK);
+        compact.setBackground(compactBg);
+        compact.setPadding(dp(12), dp(12), dp(12), dp(12));
         onTap(compact, v -> startCompactBackup(compact, statusLine));
         addSettingsAction(box, compact, dp(10));
         addSettingsAction(box, statusLine, dp(6));
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
         String writerBlock = SyncConfig.writerBlockMessage(this);
+        String prepareBlockReason = prepareTransferBlockReason(config, writerBlock, lastOk);
+        boolean canPrepare = prepareBlockReason == null;
 
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams footCell = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+
+        Button accountBtn;
         if (!config.hasGoogleAccount()) {
-            Button signIn = tinyButton(getString(R.string.settings_sign_in_google), 13);
-            onTap(signIn, v -> {
+            accountBtn = tinyButton(getString(R.string.settings_sign_in_google), 12);
+            onTap(accountBtn, v -> {
                 statusLine.setVisibility(View.VISIBLE);
                 statusLine.setText(R.string.settings_signing_in);
-                signIn.setEnabled(false);
+                accountBtn.setEnabled(false);
                 GoogleAuth.signIn(this, new GoogleAuth.Callback() {
                     @Override
                     public void onSuccess(String email, String claimStatus) {
@@ -2635,37 +2649,36 @@ public final class CanvasActivity extends Activity {
                     @Override
                     public void onError(String message) {
                         statusLine.setText(message);
-                        signIn.setEnabled(true);
+                        accountBtn.setEnabled(true);
                     }
                 });
             });
-            addSettingsAction(box, signIn, dp(16));
         } else {
-            Button signOut = tinyButton(getString(R.string.settings_sign_out), 13);
-            onTap(signOut, v -> {
+            accountBtn = tinyButton(getString(R.string.settings_sign_out), 12);
+            onTap(accountBtn, v -> {
                 SyncConfig.signOut(this);
                 dismissOverlay();
                 showHint(getString(R.string.settings_not_signed_in), true);
             });
-            addSettingsAction(box, signOut, dp(16));
         }
+        footer.addView(accountBtn, footCell);
 
-        String prepareBlockReason = prepareTransferBlockReason(config, writerBlock, lastOk);
-        boolean canPrepare = prepareBlockReason == null;
-        Button prepare = tinyButton(getString(R.string.settings_prepare_transfer), 13);
+        Button prepare = tinyButton(getString(R.string.settings_prepare_transfer), 12);
         prepare.setEnabled(canPrepare);
         prepare.setAlpha(canPrepare ? 1f : 0.35f);
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
-        addSettingsAction(box, prepare, dp(2));
+        footer.addView(prepare, footCell);
+
+        Button launchLog = tinyButton(getString(R.string.settings_launch_log), 12);
+        onTap(launchLog, v -> showLaunchLog());
+        footer.addView(launchLog, footCell);
+
+        addSettingsAction(box, footer, dp(14));
         if (!canPrepare) {
             addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
         }
-
-        Button launchLog = tinyButton(getString(R.string.settings_launch_log), 13);
-        onTap(launchLog, v -> showLaunchLog());
-        addSettingsAction(box, launchLog, dp(2));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
