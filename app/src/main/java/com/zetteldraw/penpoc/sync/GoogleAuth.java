@@ -168,41 +168,27 @@ public final class GoogleAuth {
         if (lower.contains("cancel")) {
             return "Sign-in cancelled.";
         }
-        // ApiException 10 = DEVELOPER_ERROR. One Tap code 28444 = console SHA-1 / package mismatch.
-        // Play Services answered — this is not "GMS missing".
-        if (lower.contains("28444")
-                || lower.contains("developer console")
-                || lower.contains("developer_error")
-                || lower.contains("apiException: 10")
-                || lower.matches("(?s).*\\b10:\\s*28444\\b.*")
-                || lower.contains(": 10:")) {
-            return "Google rejected this APK’s signing cert (error 10 / 28444). "
-                    + "In Google Cloud Console → Credentials → Android OAuth client for "
-                    + "package com.zetteldraw.penpoc, add SHA-1 "
-                    + "99:0A:D2:BC:14:2A:E3:61:3D:08:CC:B7:2D:6F:AA:C7:A7:0B:C0:73"
-                    + " (tip/debug). Wait ~5 min, then try again. Play upload uses a different SHA.";
+        // ApiException 10 / One Tap 28444 = console SHA-1 / package mismatch (not “GMS missing”).
+        if (lower.contains("28444") || lower.contains("developer_error")
+                || lower.contains("developer console") || lower.contains(": 10:")
+                || lower.matches("(?s).*\\b10:\\s*28444\\b.*")) {
+            return "Google rejected this APK signing cert (10/28444). Add tip SHA-1 "
+                    + "99:0A:D2:BC:14:2A:E3:61:3D:08:CC:B7:2D:6F:AA:C7:A7:0B:C0:73 "
+                    + "to the Android OAuth client for com.zetteldraw.penpoc, wait ~5 min, retry.";
         }
         if (lower.contains("no credentials available")
-                || lower.contains("cannot find a matching credential")
-                || lower.contains("16:")) {
-            return "No Google account available for Sign-In on this device. "
-                    + "Add a Google account in system settings (needs Play Services), then retry.";
+                || lower.contains("cannot find a matching credential") || lower.contains("16:")) {
+            return "No Google account on this device. Add one in system settings, then retry.";
         }
         String simple = e.getClass().getSimpleName();
-        if (lower.contains("service_invalid")
-                || lower.contains("service_missing")
-                || lower.contains("service_disabled")
-                || lower.contains("service_version_update_required")
-                || simple.contains("NoCreateOption")
-                || simple.contains("NoProvider")) {
-            return "Google Play Services is missing or unusable on this Boox. "
-                    + "Install/update Play Services, or sign in on the web companion and use "
-                    + "Move to a new device → I no longer have the old device if this Boox cannot authenticate.";
+        if (lower.contains("service_invalid") || lower.contains("service_missing")
+                || lower.contains("service_disabled") || lower.contains("service_version_update_required")
+                || simple.contains("NoCreateOption") || simple.contains("NoProvider")) {
+            return "Google Play Services missing/unusable. Install/update it, or use web Hand off "
+                    + "(I no longer have the old device) if this Boox cannot authenticate.";
         }
-        // Keep the raw Google message — do not pretend every failure is "Play Services required".
-        if (!msg.isEmpty()) {
-            return "Google Sign-In failed: " + msg;
-        }
-        return "Google Sign-In failed (" + e.getClass().getSimpleName() + ").";
+        return msg.isEmpty()
+                ? "Google Sign-In failed (" + simple + ")."
+                : "Google Sign-In failed: " + msg;
     }
 }

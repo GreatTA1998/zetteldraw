@@ -1311,11 +1311,7 @@ public final class CanvasActivity extends Activity {
     private LinearLayout buildModeBar() {
         LinearLayout stack = new LinearLayout(this);
         stack.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(6));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        stack.setBackground(background);
+        stack.setBackground(inkBox(6, 1));
         stack.setVisibility(View.GONE);
         stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         LinearLayout row = new LinearLayout(this);
@@ -1349,11 +1345,7 @@ public final class CanvasActivity extends Activity {
         LinearLayout stack = new LinearLayout(this);
         stack.setOrientation(LinearLayout.HORIZONTAL);
         stack.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(6));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        stack.setBackground(background);
+        stack.setBackground(inkBox(6, 1));
         stack.setVisibility(View.GONE);
         stack.setPadding(dp(8), dp(8), dp(8), dp(8));
         stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
@@ -1377,12 +1369,8 @@ public final class CanvasActivity extends Activity {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable background = new GradientDrawable();
         // Compact Notes-like capsule (not the wide bottom snackbar chip).
-        background.setCornerRadius(dp(22));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        pill.setBackground(background);
+        pill.setBackground(inkBox(22, 1));
         pill.setVisibility(View.GONE);
         pill.setElevation(0f);
         pill.setPadding(dp(2), dp(1), dp(2), dp(1));
@@ -2351,11 +2339,7 @@ public final class CanvasActivity extends Activity {
         }
 
         private Drawable outline() {
-            GradientDrawable box = new GradientDrawable();
-            box.setCornerRadius(dp(4));
-            box.setColor(Color.WHITE);
-            box.setStroke(dp(1), Color.BLACK);
-            return box;
+            return inkBox(4, 1);
         }
     }
 
@@ -2598,12 +2582,8 @@ public final class CanvasActivity extends Activity {
         statusLine.setVisibility(View.GONE);
 
         Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
-        compact.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        GradientDrawable compactBg = new GradientDrawable();
-        compactBg.setCornerRadius(dp(6));
-        compactBg.setColor(Color.WHITE);
-        compactBg.setStroke(dp(2), Color.BLACK);
-        compact.setBackground(compactBg);
+        styleButton(compact, true);
+        compact.setBackground(inkBox(6, 2));
         compact.setPadding(dp(12), dp(12), dp(12), dp(12));
         onTap(compact, v -> startCompactBackup(compact, statusLine));
         addSettingsAction(box, compact, dp(10));
@@ -2893,13 +2873,18 @@ public final class CanvasActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(6), dp(4), dp(6), dp(4));
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(6));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        list.setBackground(background);
+        list.setBackground(inkBox(6, 1));
         list.setClickable(true);
         return list;
+    }
+
+    /** White fill + black stroke — e-ink panels and the Compact primary button. */
+    private GradientDrawable inkBox(int radiusDp, int strokeDp) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(radiusDp));
+        bg.setColor(Color.WHITE);
+        bg.setStroke(dp(strokeDp), Color.BLACK);
+        return bg;
     }
 
     private TextView panelText(String text, int sp) {
