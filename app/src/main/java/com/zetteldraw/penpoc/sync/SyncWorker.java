@@ -65,23 +65,25 @@ public final class SyncWorker extends Worker {
             uploadLaunchLog(client, config);
             return Result.success();
         } catch (SyncClient.SchemaMismatch e) {
-            Log.w(TAG, "schema mismatch: app " + ZettelDatabase.SCHEMA_VERSION + ", server " + e.serverVersion);
-            LaunchLog.mark("sync stopped: schema mismatch, server " + e.serverVersion);
-            return Result.failure();
+            return halt("schema mismatch: app " + ZettelDatabase.SCHEMA_VERSION + ", server " + e.serverVersion,
+                    "sync stopped: schema mismatch, server " + e.serverVersion, Result.failure());
         } catch (SyncClient.Unauthorized e) {
-            Log.w(TAG, "device token rejected");
-            LaunchLog.mark("sync stopped: device token rejected");
-            return Result.failure();
+            return halt("device token rejected", "sync stopped: device token rejected", Result.failure());
         } catch (SyncClient.NotLiveWriter e) {
-            Log.w(TAG, "not live writer: " + e.serverMessage);
             SyncConfig.setWriterBlockMessage(getApplicationContext(), e.serverMessage);
-            LaunchLog.mark("sync stopped: not live writer — " + e.serverMessage);
-            return Result.success();
+            return halt("not live writer: " + e.serverMessage,
+                    "sync stopped: not live writer — " + e.serverMessage, Result.success());
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "sync failed, will retry", e);
             LaunchLog.mark("sync failed after " + (SystemClock.uptimeMillis() - started) + " ms, will retry: " + e);
             return Result.retry();
         }
+    }
+
+    private static Result halt(String log, String mark, Result result) {
+        Log.w(TAG, log);
+        LaunchLog.mark(mark);
+        return result;
     }
 
     /** Best effort: a server without the endpoint, or any failure, only costs a log line. */

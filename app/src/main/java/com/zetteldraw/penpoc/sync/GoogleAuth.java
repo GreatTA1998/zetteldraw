@@ -168,11 +168,11 @@ public final class GoogleAuth {
             return "APK cert rejected (10/28444). Add tip SHA-1 99:0A:…C0:73 to OAuth; retry.";
         if (lower.contains("no credentials available") || lower.contains("16:")
                 || lower.contains("cannot find a matching credential"))
-            return "No Google account on device. Add one in system settings, then retry.";
+            return "No Google account on device. Add one in Settings, then retry.";
         if (lower.contains("service_invalid") || lower.contains("service_missing")
                 || lower.contains("service_disabled") || lower.contains("service_version_update_required")
                 || simple.contains("NoCreateOption") || simple.contains("NoProvider"))
-            return "Play Services missing/unusable. Install/update, or use web Hand off.";
+            return "Play Services missing/unusable. Update, or use web Hand off.";
         return msg.isEmpty() ? "Google Sign-In failed (" + simple + ")." : "Google Sign-In failed: " + msg;
     }
 }

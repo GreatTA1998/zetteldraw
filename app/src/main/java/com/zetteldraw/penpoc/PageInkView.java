@@ -500,9 +500,7 @@ final class PageInkView extends FrameLayout {
     private void pushToolStyle() {
         boolean droppingScribble = rawOn && renderOn() && tool != firmwareTool;
         // Raw-off before outstanding lists arrive loses Ready ink (eraser after a burst).
-        if (droppingScribble && openStrokeLists > 0) {
-            return;
-        }
+        if (droppingScribble && openStrokeLists > 0) return;
         firmwareTool = tool;
         if (droppingScribble && surfaceView.getWidth() > 0) {
             scheduleResume();
@@ -927,14 +925,9 @@ final class PageInkView extends FrameLayout {
             addStroke(points, drawnOn);
         }
         pointsCommitted = true;
-        if (openStrokeLists > 0) {
-            openStrokeLists--;
-        }
-        if (penLifted) {
-            closeStroke();
-        } else if (openStrokeLists == 0 && tool != firmwareTool) {
-            pushToolStyle();
-        }
+        if (openStrokeLists > 0) openStrokeLists--;
+        if (penLifted) closeStroke();
+        else if (openStrokeLists == 0 && tool != firmwareTool) pushToolStyle();
     }
 
     /** The pen is up. Turn fountain render back on after the side button. */

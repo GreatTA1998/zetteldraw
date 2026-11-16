@@ -29,38 +29,17 @@ public final class SyncScheduler {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             private int started;
 
-            @Override
-            public void onActivityStarted(Activity activity) {
-                started++;
+            @Override public void onActivityStarted(Activity a) { started++; }
+
+            @Override public void onActivityStopped(Activity a) {
+                if (--started == 0 && !a.isChangingConfigurations()) syncNow(app);
             }
 
-            @Override
-            public void onActivityStopped(Activity activity) {
-                started--;
-                if (started == 0 && !activity.isChangingConfigurations()) {
-                    syncNow(app);
-                }
-            }
-
-            @Override
-            public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-            }
-
-            @Override
-            public void onActivityResumed(Activity activity) {
-            }
-
-            @Override
-            public void onActivityPaused(Activity activity) {
-            }
-
-            @Override
-            public void onActivitySaveInstanceState(Activity activity, Bundle outState) {
-            }
-
-            @Override
-            public void onActivityDestroyed(Activity activity) {
-            }
+            @Override public void onActivityCreated(Activity a, Bundle b) {}
+            @Override public void onActivityResumed(Activity a) {}
+            @Override public void onActivityPaused(Activity a) {}
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle o) {}
+            @Override public void onActivityDestroyed(Activity a) {}
         });
     }
 

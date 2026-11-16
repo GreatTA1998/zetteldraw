@@ -2820,11 +2820,9 @@ public final class CanvasActivity extends Activity {
 
     private String lastBackupLabel() {
         long at = SyncConfig.lastCompactBackupAt(this);
-        if (at <= 0) {
-            return getString(R.string.settings_last_backup_never);
-        }
-        return getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
-                at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
+        return at <= 0 ? getString(R.string.settings_last_backup_never)
+                : getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
+                        at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
     }
 
     private void focusEdit(EditText edit) {
