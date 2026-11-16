@@ -142,6 +142,8 @@ final class PageInkView extends FrameLayout {
     private Tool strokeTool;
     private boolean pointsCommitted;
     private boolean penLifted;
+    /** Begins without a point-list yet. Raw-off drops those lists on Boox (Ready loss). */
+    private int openStrokeLists;
     private List<Rect> extraExcludeRects = new ArrayList<>();
 
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -497,6 +499,10 @@ final class PageInkView extends FrameLayout {
      */
     private void pushToolStyle() {
         boolean droppingScribble = rawOn && renderOn() && tool != firmwareTool;
+        // Raw-off before outstanding lists arrive loses Ready ink (eraser after a burst).
+        if (droppingScribble && openStrokeLists > 0) {
+            return;
+        }
         firmwareTool = tool;
         if (droppingScribble && surfaceView.getWidth() > 0) {
             scheduleResume();
@@ -901,6 +907,7 @@ final class PageInkView extends FrameLayout {
         strokeTool = mode;
         pointsCommitted = false;
         penLifted = false;
+        openStrokeLists++;
         // Side button while the pen is the firmware tool: render off for this stroke.
         // That is a snapshot change. Raw drawing stays on; enabling it would restore
         // the default pen and paint ink.
@@ -920,8 +927,13 @@ final class PageInkView extends FrameLayout {
             addStroke(points, drawnOn);
         }
         pointsCommitted = true;
+        if (openStrokeLists > 0) {
+            openStrokeLists--;
+        }
         if (penLifted) {
             closeStroke();
+        } else if (openStrokeLists == 0 && tool != firmwareTool) {
+            pushToolStyle();
         }
     }
 

@@ -298,6 +298,48 @@ public class ToolSwitchTest {
         assertTrue("raw drawing stays on so the next erase drag works", ink.penOn());
     }
 
+    /**
+     * Elton Boox: after a burst of pen strokes, tapping Eraser made recent strokes
+     * vanish from Ready (not undoable). Cause: raw-off drops outstanding
+     * TouchPointLists. Defer the scribble drop until every begin has its list.
+     */
+    @Test
+    public void eraserAfterBurstWaitsForOutstandingListsBeforeLeavingScribble() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        assertTrue(pen.raw);
+
+        ArrayList<TouchPointList> pending = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            float x = 80f + i * 40f;
+            float y = 120f + i * 50f;
+            ArrayList<TouchPoint> path = points(x, y);
+            ink.rawInput().onBeginRawDrawing(false, path.get(0));
+            ink.rawInput().onEndRawDrawing(false, path.get(0));
+            ink.rawInput().onPenUpRefresh(null);
+            pending.add(list(path));
+        }
+        assertEquals("lists still outstanding — nothing in Ready yet", 0, paper.strokes().size());
+
+        ink.setTool(PageInkView.Tool.ERASER);
+        ShadowLooper.idleMainLooper();
+        assertEquals(PageInkView.Tool.ERASER, ink.tool());
+        assertTrue("must not leave scribble while stroke lists are outstanding", pen.raw);
+        assertEquals(0, paper.strokes().size());
+
+        for (TouchPointList each : pending) {
+            ink.rawInput().onRawDrawingTouchPointListReceived(each);
+        }
+        ShadowLooper.idleMainLooper();
+        settle();
+
+        assertEquals("every burst stroke reaches Ready before eraser raw-off", 5, paper.strokes().size());
+        assertEquals(PageInkView.Tool.ERASER, ink.tool());
+        assertFalse(pen.render);
+        assertTrue(ink.penOn());
+    }
+
     @Test
     public void aPenStrokeAlreadyDownStaysAPenStrokeWhenEraserIsTapped() {
         Board page = paperPage();
