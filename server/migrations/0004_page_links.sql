@@ -13,3 +13,14 @@ CREATE TABLE page_links (
 );
 
 CREATE INDEX page_links_rev ON page_links (rev);
+
+-- Supabase grants new public tables to anon/authenticated. The sync server
+-- connects as the table owner, which bypasses row security. Local Postgres
+-- used by tests has neither role, so this is a no-op there.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'ALTER TABLE page_links ENABLE ROW LEVEL SECURITY';
+    EXECUTE 'REVOKE ALL ON TABLE page_links FROM anon, authenticated';
+  END IF;
+END $$;
