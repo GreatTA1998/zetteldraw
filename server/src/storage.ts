@@ -69,6 +69,11 @@ function isMissingBucket(err: unknown): boolean {
   return e.$metadata?.httpStatusCode === 404;
 }
 
+/** Supabase Fair Use / billing restriction — every Storage call returns 402. */
+function isStorageRestricted(err: unknown): boolean {
+  return (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 402;
+}
+
 export class S3InkStorage implements InkStorage, ObjectStore {
   constructor(
     private readonly s3: S3Client,
@@ -83,6 +88,11 @@ export class S3InkStorage implements InkStorage, ObjectStore {
     try {
       await this.s3.send(new HeadBucketCommand({ Bucket: this.bucket }));
     } catch (err) {
+      // Bucket already exists; Fair Use 402 must not kill boot (Render exit 1 emails).
+      if (isStorageRestricted(err)) {
+        console.warn(`S3 HeadBucket ${this.bucket}: storage restricted (402); continuing without ensure`);
+        return;
+      }
       // A credential failure must not fall through to CreateBucket. That second
       // call is what left the process with an uncaught CredentialsProviderError.
       if (!isMissingBucket(err)) {
