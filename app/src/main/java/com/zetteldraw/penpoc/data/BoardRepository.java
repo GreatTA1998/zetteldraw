@@ -28,10 +28,7 @@ public interface BoardRepository {
      */
     Board createPage(String notebookId);
 
-    /**
-     * Ready {@code .zdl} byte size for soft-limit gating (open paper length, else
-     * on-disk file length). 0 when missing.
-     */
+    /** Ready {@code .zdl} bytes for soft-limit (open paper, else file). 0 if missing. */
     default long readyLogBytes(String notebookId) {
         return 0L;
     }

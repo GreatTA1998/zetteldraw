@@ -46,11 +46,7 @@ public class InkFileStore {
             writer.writeTo(out);
             out.getFD().sync();
         }
-        long length = tmp.length();
-        if (length < 0 || length > Integer.MAX_VALUE) {
-            throw new IOException("staged ink too large " + tmp);
-        }
-        return new Staged(tmp, sha256File(tmp), (int) length);
+        return new Staged(tmp, sha256File(tmp), fitLength(tmp));
     }
 
     public interface StreamWriter {
@@ -118,11 +114,7 @@ public class InkFileStore {
         if (!file.exists()) {
             return null;
         }
-        long length = file.length();
-        if (length < 0 || length > Integer.MAX_VALUE) {
-            throw new IOException("ink file too large " + file);
-        }
-        byte[] buf = new byte[(int) length];
+        byte[] buf = new byte[fitLength(file)];
         try (FileInputStream in = new FileInputStream(file)) {
             int read = 0;
             while (read < buf.length) {
@@ -134,6 +126,14 @@ public class InkFileStore {
             }
         }
         return buf;
+    }
+
+    private static int fitLength(File file) throws IOException {
+        long length = file.length();
+        if (length < 0 || length > Integer.MAX_VALUE) {
+            throw new IOException("ink file too large " + file);
+        }
+        return (int) length;
     }
 
     public static String sha256(byte[] bytes) {
@@ -179,11 +179,7 @@ public class InkFileStore {
     }
 
     /** Hex of a raw digest (package — Compact fixed-point). */
-    static String digestHex(byte[] digest) {
-        return toHex(digest);
-    }
-
-    private static String toHex(byte[] digest) {
+    static String toHex(byte[] digest) {
         StringBuilder hex = new StringBuilder(digest.length * 2);
         for (byte b : digest) {
             hex.append(Character.forDigit((b >> 4) & 0xf, 16));

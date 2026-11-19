@@ -1,32 +1,23 @@
 package com.zetteldraw.penpoc;
 
-import java.util.HashSet;
-
-/**
- * Create-page soft memory tip: Ready ≥ {@link #ENTER_BYTES} enters soft risk;
- * Ready &lt; {@link #CLEAR_BYTES} clears the epoch (hysteresis). One tip per
- * epoch per notebook; at most one snackbar per process start.
- */
+/** Create-page soft tip: Ready ≥20MB enter / &lt;12MB clear; one tip/epoch/notebook; one/process. */
 public final class SoftLimitGate {
     public static final long ENTER_BYTES = 20_000_000L;
     public static final long CLEAR_BYTES = 12_000_000L;
 
     private boolean sessionUsed;
-    private final HashSet<String> tippedEpoch = new HashSet<>();
+    private String tipped;
 
-    /**
-     * Call on Create page with that notebook's Ready byte size. Returns true
-     * when the soft snackbar should show (non-blocking).
-     */
+    /** @return true when the soft snackbar should show (non-blocking). */
     public boolean noteCreate(String notebookKey, long readyBytes) {
         String key = notebookKey == null ? "" : notebookKey;
-        if (readyBytes < CLEAR_BYTES) {
-            tippedEpoch.remove(key);
+        if (readyBytes < CLEAR_BYTES && key.equals(tipped)) {
+            tipped = null;
         }
-        if (readyBytes < ENTER_BYTES || sessionUsed || tippedEpoch.contains(key)) {
+        if (readyBytes < ENTER_BYTES || sessionUsed || key.equals(tipped)) {
             return false;
         }
-        tippedEpoch.add(key);
+        tipped = key;
         sessionUsed = true;
         return true;
     }

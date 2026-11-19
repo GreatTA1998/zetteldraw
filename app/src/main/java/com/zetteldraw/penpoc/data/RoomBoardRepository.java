@@ -482,7 +482,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 return sheet.paper.logLength();
             }
         }
-        java.io.File file = ink.logFile(sheetId);
+        File file = ink.logFile(sheetId);
         return file.isFile() ? file.length() : 0L;
     }
 

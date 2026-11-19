@@ -7,12 +7,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.file.Files;
 
 /**
  * Compact &amp; back-up uploads go to the backup drop box — a Cloudflare Worker
@@ -66,14 +65,7 @@ public final class CloudBackup implements InkCompaction.Uploader {
 
     @Override
     public void uploadFile(String name, File file, String sha256) throws IOException {
-        put(name, file.length(), sha256, out -> {
-            byte[] buf = new byte[64 * 1024];
-            try (InputStream in = new FileInputStream(file)) {
-                for (int n; (n = in.read(buf)) > 0; ) {
-                    out.write(buf, 0, n);
-                }
-            }
-        });
+        put(name, file.length(), sha256, out -> Files.copy(file.toPath(), out));
     }
 
     private void put(String name, long length, String sha256, InkFileStore.StreamWriter body)

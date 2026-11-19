@@ -139,7 +139,7 @@ public final class InkCompaction {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             check.writeCompacted(new DigestOutputStream(DISCARD, digest));
-            if (!InkFileStore.digestHex(digest.digest()).equals(staged.sha256())) {
+            if (!InkFileStore.toHex(digest.digest()).equals(staged.sha256())) {
                 throw new IOException("compacted log did not replay to the same ink");
             }
         } catch (NoSuchAlgorithmException e) {
