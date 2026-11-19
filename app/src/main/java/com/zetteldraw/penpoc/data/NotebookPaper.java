@@ -152,8 +152,18 @@ public final class NotebookPaper {
         }
     }
 
+    /** Defensive copy — tests / callers that retain the array across mutations. */
     public byte[] bytes() {
         return Arrays.copyOf(log, log.length);
+    }
+
+    /**
+     * Live log alias (do not mutate). Flush/rewrite/meta use this so Ready fat
+     * is never mirrored by a second full-file {@code byte[]} — append replaces
+     * the ref, so a captured alias stays a stable snapshot.
+     */
+    byte[] logBytes() {
+        return log;
     }
 
     public int sliceCount() {
@@ -463,22 +473,7 @@ public final class NotebookPaper {
         }
     }
 
-    /**
-     * The shortest log with this paper's ink: header plus one APPEND per live
-     * stroke — no erased strokes, no DELETE / TRANSLATE / TEAR history. Pure;
-     * the paper is unchanged. Move/Reorder rebuild their log from exactly these bytes.
-     */
-    public byte[] compactedBytes() {
-        ByteArrayOutputStream raw = new ByteArrayOutputStream();
-        try {
-            writeCompacted(raw);
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
-        return raw.toByteArray();
-    }
-
-    /** Stream compacted form (header + live APPENDs) — Compact's vacuum path. */
+    /** Stream compacted form (header + live APPENDs) — one encode path. */
     public void writeCompacted(OutputStream out) throws IOException {
         out.write(headerBytes());
         for (InkRenderer.InkStroke stroke : strokes) {
@@ -487,7 +482,7 @@ public final class NotebookPaper {
         out.flush();
     }
 
-    /** Drop fat history after a closed-sheet sidecar write so it can GC. */
+    /** Drop fat history so it can GC before a compacted rewrite. */
     void releaseHistory() {
         log = headerBytes();
     }
@@ -500,6 +495,18 @@ public final class NotebookPaper {
         copy.strokes.addAll(strokes);
         copy.lastInked = lastInked;
         return copy;
+    }
+
+    /** Rewrite {@code log} as compacted; drops fat first so both never share the heap. */
+    private void rewriteLogCompacted() {
+        releaseHistory();
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try {
+            writeCompacted(raw);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        log = raw.toByteArray();
     }
 
     /**
@@ -543,7 +550,7 @@ public final class NotebookPaper {
             strokes.add(moved);
             noteStroke(moved);
         }
-        log = compactedBytes();
+        rewriteLogCompacted();
         refreshLastInked();
     }
 

@@ -1588,7 +1588,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         synchronized (lock) {
             InkSheetStore.OpenSheet open = sheetStore.get(NotebookPaper.sheetId(notebookId));
             if (open != null && open.ready && open.paper != null) {
-                open.flushed = open.paper.bytes().length;
+                open.flushed = open.paper.logLength();
             }
         }
     }

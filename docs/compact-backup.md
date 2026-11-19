@@ -2,7 +2,7 @@
 
 One manual action. For every live notebook log it (1) rewrites the append-only `.zdl` as header + one `APPEND` per live stroke — no erased strokes, no `DELETE`/`TRANSLATE`/`TEAR` history — and (2) uploads that compacted copy straight to the private R2 backup bucket through a PUT-only drop box (no sync server in the path). Then it shows `49 MB → 18 MB (63% smaller) · 12 of 12 backed up`. No WorkManager, no server round trip, nothing automatic.
 
-Code: `data/InkCompaction` (the pass), `InkSheetStore.stageCompacted` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.writeCompacted` (streamed vacuum; `compactedBytes` still serves Move/Reorder), `sync/CloudBackup` (HTTP, streams the sidecar file) + `workers/backup-dropbox` (the Worker in front of R2), `CanvasActivity.startCompactBackup` (Settings). Tests: `InkCompactionTest`. Heap: never hold Ready fat + full compacted (+ history snapshot) as simultaneous mirrors — see store `docs/compact-stream-oom.md`.
+Code: `data/InkCompaction` (the pass), `InkSheetStore.stageCompacted` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.writeCompacted` (one encode path; Move/Reorder rewrite via `rewriteLogCompacted`), `sync/CloudBackup` (HTTP, streams the sidecar file) + `workers/backup-dropbox` (the Worker in front of R2), `CanvasActivity.startCompactBackup` (Settings). Tests: `InkCompactionTest`. Heap: no dual full-file mirrors — see store `docs/compact-oom-class-elimination.md`.
 
 ## The safety gate (why live ink cannot be corrupted)
 

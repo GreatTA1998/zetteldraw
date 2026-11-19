@@ -28,6 +28,14 @@ import java.util.function.Consumer;
  * file, swap on the writer only when live still matches the snapshot.
  */
 public final class InkCompaction {
+    private static final OutputStream DISCARD = new OutputStream() {
+        @Override public void write(int b) {
+        }
+
+        @Override public void write(byte[] b, int off, int len) {
+        }
+    };
+
     public interface Uploader {
         void upload(String name, byte[] bytes, String sha256) throws IOException;
 
@@ -130,14 +138,7 @@ public final class InkCompaction {
         }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            OutputStream discard = new OutputStream() {
-                @Override public void write(int b) {
-                }
-
-                @Override public void write(byte[] b, int off, int len) {
-                }
-            };
-            check.writeCompacted(new DigestOutputStream(discard, digest));
+            check.writeCompacted(new DigestOutputStream(DISCARD, digest));
             if (!InkFileStore.digestHex(digest.digest()).equals(staged.sha256())) {
                 throw new IOException("compacted log did not replay to the same ink");
             }
