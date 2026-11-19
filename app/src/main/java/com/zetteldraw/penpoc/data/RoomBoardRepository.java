@@ -474,6 +474,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
+    public long readyLogBytes(String notebookId) {
+        String sheetId = NotebookPaper.sheetId(notebookId);
+        synchronized (lock) {
+            InkSheetStore.OpenSheet sheet = sheetStore.get(sheetId);
+            if (sheet != null && sheet.ready && sheet.paper != null) {
+                return sheet.paper.logLength();
+            }
+        }
+        java.io.File file = ink.logFile(sheetId);
+        return file.isFile() ? file.length() : 0L;
+    }
+
+    @Override
     public void wipePage(String boardId) {
         synchronized (lock) {
             if (paperWipeLocked(boardId)) {

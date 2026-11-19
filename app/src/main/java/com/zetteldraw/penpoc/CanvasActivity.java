@@ -126,6 +126,10 @@ public final class CanvasActivity extends Activity {
     private TextView deleteUndoText;
     /** Timeout / dismiss commits the deferred tear (does not undo). */
     private final Runnable clearDeleteUndo = this::commitDeleteUndo;
+    /** Soft Ready-size tip (Create page ≥ 20 MB). Same chip family as delete undo. */
+    private LinearLayout softLimitBar;
+    private final SoftLimitGate softLimitGate = new SoftLimitGate();
+    private final Runnable clearSoftLimit = this::hideSoftLimitBar;
     /**
      * Notes-like floating pill above the lasso selection (Cut / Copy / Delete,
      * optional Paste). Parent is {@link #root} (same overlay layer as
@@ -257,6 +261,14 @@ public final class CanvasActivity extends Activity {
         undoLp.leftMargin = dp(10);
         undoLp.bottomMargin = dp(12);
         root.addView(deleteUndoBar, undoLp);
+        softLimitBar = buildSoftLimitBar();
+        FrameLayout.LayoutParams softLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        softLp.gravity = Gravity.BOTTOM | Gravity.START;
+        softLp.leftMargin = dp(10);
+        softLp.bottomMargin = dp(12);
+        root.addView(softLimitBar, softLp);
         lassoMenu = buildLassoMenu();
         FrameLayout.LayoutParams lassoLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -1211,15 +1223,22 @@ public final class CanvasActivity extends Activity {
             return;
         }
         commitDeleteUndo();
-        Board created = repository.createPage(notebookKey(collectionId));
+        String notebook = notebookKey(collectionId);
+        long readyBytes = repository.readyLogBytes(notebook);
+        boolean softTip = softLimitGate.noteCreate(notebook, readyBytes);
+        // Keep Y so the new slice lands where + was — do not scroll + back under the stylus.
+        int keepScroll = effectiveScrollY();
+        Board created = repository.createPage(notebook);
         if (created == null) {
             showHint(getString(R.string.create_page_failed), true);
             return;
         }
         List<Board> pages = pagesIn(collectionId);
-        int target = CollectionNav.scrollYBefore(pages, Math.max(0, pages.size() - 1), pageLayout());
         ++loadGeneration;
-        showReady(collectionId, pages, target);
+        showReady(collectionId, pages, keepScroll);
+        if (softTip) {
+            showSoftLimitBar();
+        }
     }
 
     /**
@@ -1365,6 +1384,40 @@ public final class CanvasActivity extends Activity {
         undoLp.leftMargin = dp(8);
         stack.addView(undo, undoLp);
         return stack;
+    }
+
+    /** Soft Ready-size tip — same chip chrome as delete undo; text only, no Confirm. */
+    private LinearLayout buildSoftLimitBar() {
+        LinearLayout stack = new LinearLayout(this);
+        stack.setOrientation(LinearLayout.HORIZONTAL);
+        stack.setGravity(Gravity.CENTER_VERTICAL);
+        stack.setBackground(inkBox(6, 1));
+        stack.setVisibility(View.GONE);
+        stack.setPadding(dp(8), dp(8), dp(8), dp(8));
+        stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
+        TextView text = new TextView(this);
+        text.setTextColor(Color.BLACK);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        text.setText(R.string.soft_limit_tip);
+        text.setMaxWidth(dp(260));
+        onTap(text, v -> hideSoftLimitBar());
+        stack.addView(text, wrap());
+        return stack;
+    }
+
+    private void showSoftLimitBar() {
+        softLimitBar.removeCallbacks(clearSoftLimit);
+        softLimitBar.setVisibility(View.VISIBLE);
+        softLimitBar.postDelayed(clearSoftLimit, 7000);
+        updateExcludeRects();
+    }
+
+    private void hideSoftLimitBar() {
+        softLimitBar.removeCallbacks(clearSoftLimit);
+        if (softLimitBar.getVisibility() != View.GONE) {
+            softLimitBar.setVisibility(View.GONE);
+            updateExcludeRects();
+        }
     }
 
     private LinearLayout buildLassoMenu() {
@@ -3061,6 +3114,7 @@ public final class CanvasActivity extends Activity {
         addExclude(rects, topBar, dp(6), origin, loc);
         addExclude(rects, modeBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         addExclude(rects, deleteUndoBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
+        addExclude(rects, softLimitBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         addExclude(rects, lassoMenu, MOVE_EXCLUDE_PAD_PX, origin, loc);
         int top = scroller.getScrollY();
         int bottom = top + scroller.getHeight();
