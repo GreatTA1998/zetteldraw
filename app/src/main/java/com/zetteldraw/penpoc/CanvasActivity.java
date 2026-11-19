@@ -2489,8 +2489,14 @@ public final class CanvasActivity extends Activity {
             if (created == null) {
                 styleTabs();
             } else if (moveAfter != null && moveAfter.page != null) {
+                // Moved page is the first real page — do not seed a blank ahead of it.
                 movePageToNotebook(moveAfter.page.id, created.id());
             } else {
+                // Same Create (+) path once — real Ready slice, not a soft trailing blank.
+                if (pageHeight > 0
+                        && repository.ensureSheet(created.id(), createPageWidth(), pageHeight)) {
+                    repository.createPage(created.id());
+                }
                 openNotebook(created.id(), null);
             }
         };

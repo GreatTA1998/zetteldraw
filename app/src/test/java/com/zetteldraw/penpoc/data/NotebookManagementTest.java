@@ -65,6 +65,20 @@ public class NotebookManagementTest {
         assertNull("blank titles are rejected", repo.createNotebook("   "));
     }
 
+    /** UI seeds via ensureSheet + createPage (Create (+) path); API stays page-less until then. */
+    @Test
+    public void firstPageUsesCreatePagePath() {
+        BoardRepository.NotebookInfo n = repo.createNotebook("fresh");
+        assertTrue(repo.pages(n.id()).isEmpty());
+        assertTrue(repo.ensureSheet(n.id(), 800));
+        assertTrue(repo.pages(n.id()).isEmpty());
+        Board first = repo.createPage(n.id());
+        assertNotNull(first);
+        assertTrue(first.isBlank());
+        assertEquals(1, repo.pages(n.id()).size());
+        assertTrue(repo.isSheetReady(n.id()));
+    }
+
     @Test
     public void renameBumpsUpdatedAtAndRequeues() {
         repo.queuePlaceholderSeedsForUpload();
