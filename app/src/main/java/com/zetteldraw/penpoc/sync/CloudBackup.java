@@ -1,11 +1,15 @@
 package com.zetteldraw.penpoc.sync;
 
 import com.zetteldraw.penpoc.data.InkCompaction;
+import com.zetteldraw.penpoc.data.InkFileStore;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -57,6 +61,23 @@ public final class CloudBackup implements InkCompaction.Uploader {
 
     @Override
     public void upload(String name, byte[] bytes, String sha256) throws IOException {
+        put(name, bytes.length, sha256, out -> out.write(bytes));
+    }
+
+    @Override
+    public void uploadFile(String name, File file, String sha256) throws IOException {
+        put(name, file.length(), sha256, out -> {
+            byte[] buf = new byte[64 * 1024];
+            try (InputStream in = new FileInputStream(file)) {
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                }
+            }
+        });
+    }
+
+    private void put(String name, long length, String sha256, InkFileStore.StreamWriter body)
+            throws IOException {
         HttpURLConnection conn = open(new URL(uploadUrl + name), "PUT");
         try {
             conn.setDoOutput(true);
@@ -64,9 +85,9 @@ public final class CloudBackup implements InkCompaction.Uploader {
             conn.setRequestProperty("x-zd-sha256", sha256);
             conn.setRequestProperty("Content-Type",
                     name.endsWith(".json") ? "application/json" : "application/octet-stream");
-            conn.setFixedLengthStreamingMode(bytes.length);
+            conn.setFixedLengthStreamingMode((int) length);
             try (OutputStream out = conn.getOutputStream()) {
-                out.write(bytes);
+                body.writeTo(out);
             }
             int code = conn.getResponseCode();
             String text = readBody(conn, code);

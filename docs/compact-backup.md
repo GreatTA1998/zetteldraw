@@ -2,7 +2,7 @@
 
 One manual action. For every live notebook log it (1) rewrites the append-only `.zdl` as header + one `APPEND` per live stroke — no erased strokes, no `DELETE`/`TRANSLATE`/`TEAR` history — and (2) uploads that compacted copy straight to the private R2 backup bucket through a PUT-only drop box (no sync server in the path). Then it shows `49 MB → 18 MB (63% smaller) · 12 of 12 backed up`. No WorkManager, no server round trip, nothing automatic.
 
-Code: `data/InkCompaction` (the pass), `InkSheetStore.snapshotLog` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.compactedBytes` (the same bytes Move/Reorder already write), `sync/CloudBackup` (HTTP) + `workers/backup-dropbox` (the Worker in front of R2), `CanvasActivity.startCompactBackup` (Settings). Tests: `InkCompactionTest`.
+Code: `data/InkCompaction` (the pass), `InkSheetStore.stageCompacted` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.writeCompacted` (streamed vacuum; `compactedBytes` still serves Move/Reorder), `sync/CloudBackup` (HTTP, streams the sidecar file) + `workers/backup-dropbox` (the Worker in front of R2), `CanvasActivity.startCompactBackup` (Settings). Tests: `InkCompactionTest`. Heap: never hold Ready fat + full compacted (+ history snapshot) as simultaneous mirrors — see store `docs/compact-stream-oom.md`.
 
 ## The safety gate (why live ink cannot be corrupted)
 
@@ -10,15 +10,14 @@ The live `.zdl` and the Ready paper are untouched until the last step, and the l
 
 | Step | What is proven | On failure |
 | --- | --- | --- |
-| 1. Snapshot | Open sheet: `paper.bytes()` + `generation` under the repository lock, refused while `holdFlush` (Move / delete in flight). Closed sheet: the disk file. The snapshot's identity is `LogId(length, sha256, generation, open)`. | notebook reported "busy", skipped |
-| 2. Replay + re-encode | `NotebookPaper.replay(snapshot)` must consume every byte (`logIs(length, sha)`), else the log has a damaged tail and is skipped rather than "healed" silently. `compactedBytes()` is pure. | skipped with reason |
-| 3. Fixed point | The compacted bytes are replayed again; they must re-encode to **themselves** with the same slice count, stroke count and last-inked slice. A log that is not its own fixed point is never installed. | exception → sidecar discarded |
-| 4. Sidecar + upload | Bytes go to `<id>.compact.tmp` next to the live file (never the live name). Upload under `<deviceId>/<UTC time>/<sheetId>-<sha256>.zdl`; the server must answer 2xx **and** echo the exact key. The sidecar is re-hashed **after** the upload — the bytes about to go live are the bytes the cloud holds. | sidecar discarded, live log unchanged (a successful upload stays as a backup) |
-| 5. Swap | On the ink-writer thread under the repository lock — the same thread that performs every other ink write, so no flush can interleave. Refused unless the live log is still exactly the snapshot (open: same `generation` + length + sha256 of `paper.log`; closed: still not open, file length + sha256). Then `rename(sidecar → live)`, `paper.adoptLog`, `flushed = compacted.length`, `generation++`, Room meta + outbox + Documents mirror through `ensureNotebookLogMetaLocked` — the spine `rewriteSheetOrFalse` already uses. | refused → "changed while compacting — backed up, not compacted"; nothing on disk or in memory changed |
+| 1. Stage | Open sheet: in-place `logLength`/`logSha256` + structural `snapshotForCompact` under the lock (refused while `holdFlush`); stream `writeCompacted` to `<id>.compact.tmp` outside the lock. Closed sheet: one disk replay, stream, `releaseHistory`. Identity is `LogId(length, sha256, generation, open)`. | notebook reported "busy", skipped |
+| 2. Fixed point | Sidecar is replayed; digest-re-encode must match sha/length with the same slice/stroke/last-inked counts (no second compacted heap array). | exception → sidecar discarded |
+| 3. Upload | Stream the sidecar file under `<deviceId>/<UTC time>/<sheetId>-<sha256>.zdl`; the server must answer 2xx **and** echo the exact key. The sidecar is re-hashed **after** the upload — the bytes about to go live are the bytes the cloud holds. | sidecar discarded, live log unchanged (a successful upload stays as a backup) |
+| 4. Swap | On the ink-writer thread under the repository lock — the same thread that performs every other ink write, so no flush can interleave. Refused unless the live log is still exactly the snapshot (open: same `generation` + length + sha256 of `paper.log`; closed: still not open, file length + sha256). Then `rename(sidecar → live)`, drop fat log ref, read compacted once, `paper.adoptLog`, `flushed = compacted.length`, `generation++`, Room meta + outbox + Documents mirror through `ensureNotebookLogMetaLocked` — the spine `rewriteSheetOrFalse` already uses. | refused → "changed while compacting — backed up, not compacted"; nothing on disk or in memory changed |
 
 Only a **shorter** log is swapped; a log that would not shrink is still backed up. Everything up to step 5 runs off the writer thread, so drawing (once Settings is closed) is never blocked; if the user draws into a notebook mid-run, step 5 simply refuses it.
 
-Memory: a snapshot is at most one extra copy of one log at a time; `replay` aliases the caller's array when the whole log replays, and the snapshot/paper references are dropped before the fixed-point check.
+Memory: Compact streams the sidecar and digest-checks fixed point so Ready fat + full compacted (+ a fat history snapshot) are never simultaneous heap mirrors; see store `docs/compact-stream-oom.md`.
 
 ## Cloud side (least privilege)
 

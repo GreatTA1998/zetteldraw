@@ -6,6 +6,7 @@ import com.zetteldraw.penpoc.InkRenderer;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -470,14 +471,35 @@ public final class NotebookPaper {
     public byte[] compactedBytes() {
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         try {
-            raw.write(headerBytes());
-            for (InkRenderer.InkStroke stroke : strokes) {
-                raw.write(record(OP_APPEND, strokePayload(stroke)));
-            }
+            writeCompacted(raw);
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
         return raw.toByteArray();
+    }
+
+    /** Stream compacted form (header + live APPENDs) — Compact's vacuum path. */
+    public void writeCompacted(OutputStream out) throws IOException {
+        out.write(headerBytes());
+        for (InkRenderer.InkStroke stroke : strokes) {
+            out.write(record(OP_APPEND, strokePayload(stroke)));
+        }
+        out.flush();
+    }
+
+    /** Drop fat history after a closed-sheet sidecar write so it can GC. */
+    void releaseHistory() {
+        log = headerBytes();
+    }
+
+    /** Structural Compact snapshot: shared strokes, header-only log (no fat copy). */
+    NotebookPaper snapshotForCompact() {
+        NotebookPaper copy = new NotebookPaper(pageWidth, sliceHeight, headerBytes());
+        copy.heights.addAll(heights);
+        copy.sliceIds.addAll(sliceIds);
+        copy.strokes.addAll(strokes);
+        copy.lastInked = lastInked;
+        return copy;
     }
 
     /**
@@ -492,6 +514,14 @@ public final class NotebookPaper {
     /** True when the log is exactly {@code length} bytes hashing to {@code sha256} — without copying it. */
     boolean logIs(int length, String sha256) {
         return log.length == length && InkFileStore.sha256(log).equals(sha256);
+    }
+
+    int logLength() {
+        return log.length;
+    }
+
+    String logSha256() {
+        return InkFileStore.sha256(log);
     }
 
     /** Insert an empty slice at {@code index} and shift ink at/below it down. */

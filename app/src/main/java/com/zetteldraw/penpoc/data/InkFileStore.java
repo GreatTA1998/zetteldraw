@@ -39,6 +39,27 @@ public class InkFileStore {
         return tmp;
     }
 
+    /** Stream-write a sidecar; hash from disk — never a second full-body heap array. */
+    public Staged stageDigested(String id, String tag, StreamWriter writer) throws IOException {
+        File tmp = new File(dir, id + "." + tag + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            writer.writeTo(out);
+            out.getFD().sync();
+        }
+        long length = tmp.length();
+        if (length < 0 || length > Integer.MAX_VALUE) {
+            throw new IOException("staged ink too large " + tmp);
+        }
+        return new Staged(tmp, sha256File(tmp), (int) length);
+    }
+
+    public interface StreamWriter {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
+    public record Staged(File file, String sha256, int length) {
+    }
+
     public void commitTo(File staged, File target) throws IOException {
         if (!staged.renameTo(target)) {
             throw new IOException("rename failed for " + target);
@@ -155,6 +176,11 @@ public class InkFileStore {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Hex of a raw digest (package — Compact fixed-point). */
+    static String digestHex(byte[] digest) {
+        return toHex(digest);
     }
 
     private static String toHex(byte[] digest) {

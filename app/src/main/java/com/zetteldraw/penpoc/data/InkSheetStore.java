@@ -553,52 +553,64 @@ public final class InkSheetStore {
     record LogId(String notebookId, int length, String sha256, int generation, boolean open) {
     }
 
-    /** One log as read: the bytes to compact plus its {@link LogId}. */
-    record LogSnapshot(byte[] bytes, LogId id) {
-    }
-
-    /** Null when the sheet is mid-Move / mid-delete (holdFlush) or has no log yet. */
-    LogSnapshot snapshotLog(String sheetId) throws IOException {
-        byte[] bytes;
-        String notebookId;
-        int generation = 0;
-        boolean open;
-        synchronized (deps.lock()) {
-            OpenSheet sheet = sheets.get(sheetId);
-            open = sheet != null;
-            if (open) {
-                if (!sheet.ready || sheet.holdFlush) {
-                    return null;
-                }
-                bytes = sheet.paper.bytes();
-                notebookId = sheet.notebookId;
-                generation = sheet.generation;
-            } else {
-                NotebookLogEntity row = deps.dao().notebookLog(sheetId);
-                notebookId = row == null ? null : row.notebookId;
-                bytes = null;
-            }
-        }
-        if (!open) {
-            bytes = deps.ink().readLog(sheetId);
-            if (bytes == null) {
-                return null;
-            }
-        }
-        return new LogSnapshot(bytes,
-                new LogId(notebookId, bytes.length, InkFileStore.sha256(bytes), generation, open));
+    /** Streamed Compact sidecar + live-log identity. No fat/compacted {@code byte[]} retained. */
+    record CompactStaging(LogId from, File staged, String sha256, int length,
+                          int slices, int strokes, int lastInked) {
     }
 
     /**
-     * Writer thread. Install a proven-equivalent shorter log: the staged
-     * sidecar becomes the {@code .zdl} (one rename) and the Ready paper adopts
-     * the same bytes, so the next flush appends after the compacted end.
-     * Refuses — leaving disk, paper and sidecar alone — unless the live log is
-     * still exactly {@code from}. Meta/outbox/mirror follow the same post-write
-     * spine as {@link #rewriteSheetOrFalse}. {@code compactedPaper} (the
-     * sidecar replayed) is only needed when the sheet is not open.
+     * Vacuum into {@code <id>.compact.tmp}. Open: in-place identity + structural
+     * snapshot under the lock, stream outside. Closed: one replay, stream,
+     * {@link NotebookPaper#releaseHistory}. Null when busy or missing.
      */
-    boolean swapCompactedLog(String sheetId, LogId from, File staged, byte[] compacted,
+    CompactStaging stageCompacted(String sheetId) throws IOException {
+        LogId from;
+        NotebookPaper encode;
+        synchronized (deps.lock()) {
+            OpenSheet sheet = sheets.get(sheetId);
+            if (sheet != null) {
+                if (!sheet.ready || sheet.holdFlush) {
+                    return null;
+                }
+                from = new LogId(sheet.notebookId, sheet.paper.logLength(),
+                        sheet.paper.logSha256(), sheet.generation, true);
+                encode = sheet.paper.snapshotForCompact();
+            } else {
+                from = null;
+                encode = null;
+            }
+        }
+        if (encode != null) {
+            return streamSidecar(sheetId, from, encode);
+        }
+        byte[] bytes = deps.ink().readLog(sheetId);
+        if (bytes == null) {
+            return null;
+        }
+        NotebookLogEntity row = deps.dao().notebookLog(sheetId);
+        from = new LogId(row == null ? null : row.notebookId, bytes.length,
+                InkFileStore.sha256(bytes), 0, false);
+        encode = NotebookPaper.replay(bytes);
+        if (!encode.logIs(from.length(), from.sha256())) {
+            throw new IOException("log has a damaged tail; open it once to heal, then retry");
+        }
+        CompactStaging staged = streamSidecar(sheetId, from, encode);
+        encode.releaseHistory();
+        return staged;
+    }
+
+    private CompactStaging streamSidecar(String sheetId, LogId from, NotebookPaper paper)
+            throws IOException {
+        InkFileStore.Staged staged = deps.ink().stageDigested(sheetId, "compact", paper::writeCompacted);
+        return new CompactStaging(from, staged.file(), staged.sha256(), staged.length(),
+                paper.sliceCount(), paper.strokes().size(), paper.lastInkedSlice());
+    }
+
+    /**
+     * Writer thread. Rename sidecar → live when still identical to {@code from};
+     * drop fat log before reading compacted so both never share the heap.
+     */
+    boolean swapCompactedLog(String sheetId, LogId from, File staged,
                              NotebookPaper compactedPaper) throws IOException {
         synchronized (deps.lock()) {
             OpenSheet open = sheets.get(sheetId);
@@ -614,10 +626,18 @@ public final class InkSheetStore {
             }
             deps.ink().commitTo(staged, live);
             if (open != null) {
+                open.paper.releaseHistory();
+            }
+            byte[] compacted = deps.ink().readLog(sheetId);
+            if (compacted == null) {
+                throw new IOException("compacted log missing after rename " + sheetId);
+            }
+            if (open != null) {
                 open.paper.adoptLog(compacted);
                 open.flushed = compacted.length;
                 open.generation++;
             } else {
+                compactedPaper.adoptLog(compacted);
                 open = new OpenSheet(sheetId, from.notebookId(), compactedPaper, compacted.length);
             }
             ensureNotebookLogMetaLocked(open, compacted, true);
