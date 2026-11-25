@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -65,18 +66,29 @@ public class NotebookManagementTest {
         assertNull("blank titles are rejected", repo.createNotebook("   "));
     }
 
-    /** UI seeds via ensureSheet + createPage (Create (+) path); API stays page-less until then. */
+    /** UI seeds via ensureSheet + ensureFirstPage (Create (+) path). */
     @Test
     public void firstPageUsesCreatePagePath() {
         BoardRepository.NotebookInfo n = repo.createNotebook("fresh");
         assertTrue(repo.pages(n.id()).isEmpty());
         assertTrue(repo.ensureSheet(n.id(), 800));
-        assertTrue(repo.pages(n.id()).isEmpty());
-        Board first = repo.createPage(n.id());
+        Board first = repo.ensureFirstPage(n.id());
         assertNotNull(first);
         assertTrue(first.isBlank());
         assertEquals(1, repo.pages(n.id()).size());
+        assertSame(first, repo.ensureFirstPage(n.id()));
         assertTrue(repo.isSheetReady(n.id()));
+    }
+
+    @Test
+    public void scratchpadEnsureFirstPageSeedsOneBlank() {
+        assertTrue(repo.ensureSheet(null, 800));
+        assertTrue(repo.pages(null).isEmpty());
+        Board first = repo.ensureFirstPage(null);
+        assertNotNull(first);
+        assertTrue(first.isBlank());
+        assertEquals(1, repo.pages(null).size());
+        assertSame(first, repo.ensureFirstPage(null));
     }
 
     @Test

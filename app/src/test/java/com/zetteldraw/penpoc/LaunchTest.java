@@ -82,6 +82,31 @@ public class LaunchTest {
         assertEquals("[1/1]", waitForPages(launch()).toString());
     }
 
+    /** Fresh install: no pre-seed — openScratchpad must Create (+) once (v228). */
+    @Test
+    public void freshScratchpadOpenSeedsOnePage() throws Exception {
+        ZettelData.resetForTest();
+        UiExecutors.useSynchronousForTest();
+        RoomBoardRepository repo = ZettelData.repository(app);
+        assertTrue(repo.scratchpadPages().isEmpty());
+        assertEquals("[1/1]", waitForPages(launch()).toString());
+        assertEquals(1, repo.scratchpadPages().size());
+    }
+
+    /** Air Note 6C-sized drawing area — seed is page-count, not a size-path failure. */
+    @Test
+    @Config(qualifiers = "w1400dp-h1870dp")
+    public void largeDeviceFreshScratchpadStillSeedsOnePage() throws Exception {
+        ZettelData.resetForTest();
+        UiExecutors.useSynchronousForTest();
+        RoomBoardRepository repo = ZettelData.repository(app);
+        assertTrue(repo.scratchpadPages().isEmpty());
+        assertEquals("[1/1]", waitForPages(launch()).toString());
+        assertEquals(1, repo.scratchpadPages().size());
+        assertTrue(repo.scratchpadPages().get(0).isBlank());
+        assertTrue(repo.scratchpadPages().get(0).slicePx > 0);
+    }
+
     @Test
     public void aSyncStuckOnADeadNetworkDoesNotDelayLaunch() throws Exception {
         productionThreads();

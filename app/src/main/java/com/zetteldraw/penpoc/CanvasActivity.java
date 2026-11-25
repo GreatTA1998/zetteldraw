@@ -1062,8 +1062,12 @@ public final class CanvasActivity extends Activity {
                         LaunchLog.mark("page list " + name + " sheet not ready");
                         return;
                     }
+                    // Scratchpad must open with one real page (fresh install). Same
+                    // Create (+) path as new-notebook seed — not a soft trailing blank.
+                    if (scratch) {
+                        repository.ensureFirstPage(null);
+                    }
                     pages = repository.pages(notebook);
-                    // Empty Ready sheet is valid — Create new page button only.
                     if (first) {
                         LaunchLog.mark("page list " + name + " read: " + pages.size() + " pages, "
                                 + notebooks.size() + " notebooks in "
@@ -2495,7 +2499,7 @@ public final class CanvasActivity extends Activity {
                 // Same Create (+) path once — real Ready slice, not a soft trailing blank.
                 if (pageHeight > 0
                         && repository.ensureSheet(created.id(), createPageWidth(), pageHeight)) {
-                    repository.createPage(created.id());
+                    repository.ensureFirstPage(created.id());
                 }
                 openNotebook(created.id(), null);
             }
