@@ -1062,11 +1062,8 @@ public final class CanvasActivity extends Activity {
                         LaunchLog.mark("page list " + name + " sheet not ready");
                         return;
                     }
-                    // Scratchpad must open with one real page (fresh install). Same
-                    // Create (+) path as new-notebook seed — not a soft trailing blank.
-                    if (scratch) {
-                        repository.ensureFirstPage(null);
-                    }
+                    // Scratchpad: one Create (+) blank on fresh/empty Ready (not soft trailing).
+                    if (scratch) repository.ensureFirstPage(null);
                     pages = repository.pages(notebook);
                     if (first) {
                         LaunchLog.mark("page list " + name + " read: " + pages.size() + " pages, "
@@ -1402,9 +1399,7 @@ public final class CanvasActivity extends Activity {
     }
 
     private void hideSoftLimitChip() {
-        if (softLimitShowing) {
-            hideDeleteUndoBar();
-        }
+        if (softLimitShowing) hideDeleteUndoBar();
     }
 
     private LinearLayout buildLassoMenu() {
@@ -2496,10 +2491,9 @@ public final class CanvasActivity extends Activity {
                 // Moved page is the first real page — do not seed a blank ahead of it.
                 movePageToNotebook(moveAfter.page.id, created.id());
             } else {
-                // Same Create (+) path once — real Ready slice, not a soft trailing blank.
                 if (pageHeight > 0
                         && repository.ensureSheet(created.id(), createPageWidth(), pageHeight)) {
-                    repository.ensureFirstPage(created.id());
+                    repository.ensureFirstPage(created.id()); // Create (+) path; not soft trailing
                 }
                 openNotebook(created.id(), null);
             }

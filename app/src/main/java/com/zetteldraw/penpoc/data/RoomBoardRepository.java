@@ -474,19 +474,11 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public Board ensureFirstPage(String notebookId) {
-        List<Board> pages = pages(notebookId);
-        return pages.isEmpty() ? createPage(notebookId) : pages.get(0);
-    }
-
-    @Override
     public long readyLogBytes(String notebookId) {
         String sheetId = NotebookPaper.sheetId(notebookId);
         synchronized (lock) {
             InkSheetStore.OpenSheet sheet = sheetStore.get(sheetId);
-            if (sheet != null && sheet.ready && sheet.paper != null) {
-                return sheet.paper.logLength();
-            }
+            if (sheet != null && sheet.ready && sheet.paper != null) return sheet.paper.logLength();
         }
         File file = ink.logFile(sheetId);
         return file.isFile() ? file.length() : 0L;

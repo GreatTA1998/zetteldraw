@@ -28,12 +28,10 @@ public interface BoardRepository {
      */
     Board createPage(String notebookId);
 
-    /**
-     * If Ready and empty, one Create (+) blank ({@link #createPage}). Returns the
-     * first page, or null when not Ready / create failed. Not a soft trailing blank.
-     */
+    /** If Ready and empty, one Create (+) blank. Null when not Ready / create failed. */
     default Board ensureFirstPage(String notebookId) {
-        return null;
+        List<Board> pages = pages(notebookId);
+        return pages.isEmpty() ? createPage(notebookId) : pages.get(0);
     }
 
     /** Ready {@code .zdl} bytes for soft-limit (open paper, else file). 0 if missing. */

@@ -11,12 +11,8 @@ public final class SoftLimitGate {
     /** @return true when the soft snackbar should show (non-blocking). */
     public boolean noteCreate(String notebookKey, long readyBytes) {
         String key = notebookKey == null ? "" : notebookKey;
-        if (readyBytes < CLEAR_BYTES && key.equals(tipped)) {
-            tipped = null;
-        }
-        if (readyBytes < ENTER_BYTES || sessionUsed || key.equals(tipped)) {
-            return false;
-        }
+        if (readyBytes < CLEAR_BYTES && key.equals(tipped)) tipped = null;
+        if (readyBytes < ENTER_BYTES || sessionUsed || key.equals(tipped)) return false;
         tipped = key;
         sessionUsed = true;
         return true;

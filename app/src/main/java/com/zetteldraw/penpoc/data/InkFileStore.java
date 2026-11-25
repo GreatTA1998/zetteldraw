@@ -130,9 +130,7 @@ public class InkFileStore {
 
     private static int fitLength(File file) throws IOException {
         long length = file.length();
-        if (length < 0 || length > Integer.MAX_VALUE) {
-            throw new IOException("ink file too large " + file);
-        }
+        if (length < 0 || length > Integer.MAX_VALUE) throw new IOException("ink file too large " + file);
         return (int) length;
     }
 
@@ -150,9 +148,7 @@ public class InkFileStore {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[64 * 1024];
             try (InputStream in = new DigestInputStream(new FileInputStream(file), digest)) {
-                while (in.read(buf) >= 0) {
-                    // digest updated by DigestInputStream
-                }
+                while (in.read(buf) >= 0) { /* DigestInputStream updates digest */ }
             }
             return toHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
@@ -166,8 +162,7 @@ public class InkFileStore {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[64 * 1024];
             try (InputStream in = new FileInputStream(file)) {
-                int n;
-                while ((n = in.read(buf)) > 0) {
+                for (int n; (n = in.read(buf)) > 0; ) {
                     digest.update(buf, 0, n);
                     out.write(buf, 0, n);
                 }
