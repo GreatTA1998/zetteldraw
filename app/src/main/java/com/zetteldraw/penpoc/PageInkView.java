@@ -105,6 +105,10 @@ final class PageInkView extends FrameLayout {
     /** Id of the full repaint not yet on screen, or 0; the pen stays off until it is. */
     private long fullFrameId;
     private int fullFramesPainted;
+    /** Surface bounds of Ready ink drawn this scribble session (Pen → Eraser flash). */
+    private final RectF scribbleDirty = new RectF();
+    /** Test: last leave-scribble used scribbleDirty HAND_WRITING (not full-panel). */
+    boolean lastScribbleDropWasDirty;
     /** Eraser pass in progress: the SDK must not draw ink for it. */
     private boolean eraseRenderOff;
     private static final long PEN_OFF_DEADLINE_MS = 1_000;
@@ -488,14 +492,10 @@ final class PageInkView extends FrameLayout {
     }
 
     /**
-     * The firmware follows the button. Leaving live ink for another tool is the
-     * same move as leaving a lasso selection: on Boox a stroke leaves the panel
-     * ignoring the toolbar until raw drawing goes off, going off shows the
-     * pre-stroke glass, so the frozen ink is repainted in the same breath — and
-     * live ink waits {@link #RENDER_RESUME_MS} for that repaint to land. Turning
-     * render on while the panel is still flushing makes the next stroke paint
-     * over the old glass: every stroke vanishes while still sitting in memory
-     * (v186–v190 Pen → Lasso). The eraser keeps render off anyway.
+     * Firmware follows the button. Leave-scribble shows pre-stroke glass; Ready
+     * ink is repainted in the same breath — dirty HAND_WRITING of
+     * {@link #scribbleDirty} when known, else full. Live ink waits
+     * {@link #RENDER_RESUME_MS} (v186–v190). Eraser keeps render off.
      */
     private void pushToolStyle() {
         boolean droppingScribble = rawOn && renderOn() && tool != firmwareTool;
@@ -504,7 +504,12 @@ final class PageInkView extends FrameLayout {
         firmwareTool = tool;
         if (droppingScribble && surfaceView.getWidth() > 0) {
             scheduleResume();
-            requestFrame(true, null, null);
+            RectF dirty = scribbleDirty.isEmpty() ? null : new RectF(scribbleDirty);
+            scribbleDirty.setEmpty();
+            lastScribbleDropWasDirty = dirty != null;
+            // full=true leaves scribble; dirty HAND_WRITING avoids a full-panel flash.
+            requestFrame(true, dirty,
+                    dirty != null ? UpdateMode.HAND_WRITING_REPAINT_MODE : null);
         } else {
             syncRaw();
         }
@@ -718,6 +723,9 @@ final class PageInkView extends FrameLayout {
         long id = ++frameSeq;
         if (full) {
             fullFrameId = id;
+            if (dirty == null || dirty.isEmpty()) {
+                scribbleDirty.setEmpty();
+            }
             syncRaw();
         }
         worker.paint(buildFrame(id, full, dirty, mode));
@@ -739,7 +747,8 @@ final class PageInkView extends FrameLayout {
 
     private SurfaceWorker.Frame buildFrame(long id, boolean full, RectF dirty, UpdateMode mode) {
         Rect area = null;
-        if (!full && dirty != null && !dirty.isEmpty()) {
+        // Honor dirty even when full=true (leave-scribble holds the pen).
+        if (dirty != null && !dirty.isEmpty()) {
             area = new Rect();
             dirty.roundOut(area);
             int pad = (int) Math.ceil(InkRenderer.BASE_WIDTH_PX * 2f);
@@ -1479,6 +1488,11 @@ final class PageInkView extends FrameLayout {
         // a dense notebook) and made color ink look delayed when live overlay
         // was blank without Color CU.
         paintStrokeOntoPaperCaches(drawnOn, paper, stroke);
+        float k = drawnOn.layout.scale;
+        RectF surface = new RectF(stroke.bounds.left * k, drawnOn.surfaceY(stroke.bounds.top),
+                stroke.bounds.right * k, drawnOn.surfaceY(stroke.bounds.bottom));
+        if (scribbleDirty.isEmpty()) scribbleDirty.set(surface);
+        else scribbleDirty.union(surface);
         notifyChanged(page);
     }
 

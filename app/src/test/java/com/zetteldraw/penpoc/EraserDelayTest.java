@@ -11,6 +11,7 @@ import android.view.View;
 import androidx.test.core.app.ApplicationProvider;
 
 import com.onyx.android.sdk.data.note.TouchPoint;
+import com.onyx.android.sdk.pen.data.TouchPointList;
 import com.zetteldraw.penpoc.data.NotebookPaper;
 import com.zetteldraw.penpoc.data.TestStrokes;
 
@@ -87,6 +88,37 @@ public class EraserDelayTest {
                 + " full_frames_delta=0 remaining=" + paper.strokes().size());
         assertTrue("hit-test+region refresh should stay well under the old full rebuild",
                 eraseUs < 200_000);
+    }
+
+    /**
+     * Boox: after fresh pen ink, Pen → Eraser leave-scribble cleared the firmware
+     * overlay then full-panel repainted — the just-written strokes flashed.
+     * Dirty HAND_WRITING of scribble bounds restores Ready ink without that flash.
+     */
+    @Test
+    public void penThenEraserRestoresFreshInkWithDirtyDrop() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        ArrayList<TouchPoint> path = points(120f, 180f);
+        ink.rawInput().onBeginRawDrawing(false, path.get(0));
+        ink.rawInput().onRawDrawingTouchPointListReceived(touchList(path));
+        ink.rawInput().onPenUpRefresh(null);
+        settle();
+        assertEquals(1, paper.strokes().size());
+        int framesBefore = ink.fullFramesPainted();
+
+        ink.setTool(PageInkView.Tool.ERASER);
+        ShadowLooper.idleMainLooper();
+        settle();
+
+        assertEquals("Ready ink untouched", 1, paper.strokes().size());
+        assertTrue("leave-scribble still holds the pen for one frame",
+                ink.fullFramesPainted() > framesBefore);
+        assertTrue("fresh scribble restores via dirty HAND_WRITING, not full panel",
+                ink.lastScribbleDropWasDirty);
+        assertEquals(PageInkView.Tool.ERASER, ink.tool());
+        assertTrue(ink.penOn());
     }
 
     @Test
@@ -174,6 +206,14 @@ public class EraserDelayTest {
         ArrayList<TouchPoint> list = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
             list.add(new TouchPoint(x + i * 6f, y + i * 4f, 0.5f, 1f, 0, 0, 1L + i));
+        }
+        return list;
+    }
+
+    private static TouchPointList touchList(List<TouchPoint> points) {
+        TouchPointList list = new TouchPointList();
+        for (TouchPoint point : points) {
+            list.add(point);
         }
         return list;
     }
