@@ -578,7 +578,7 @@ final class PageInkView extends FrameLayout {
         // Paper edits are recorded against one board (usually slice 0) but move
         // ink on every slice the strokes touch — clear every page of that sheet.
         for (NotebookPaper paper : papers) {
-            invalidatePaper(shown, paper);
+            invalidatePaperRegion(paper, new RectF(-1e9f, -1e9f, 1e9f, 1e9f));
         }
         if (!changed.isEmpty()) {
             redrawAll();
@@ -1496,15 +1496,19 @@ final class PageInkView extends FrameLayout {
         if (removed.isEmpty()) {
             return;
         }
-        ArrayList<String> ids = new ArrayList<>();
+        ArrayList<String> ids = new ArrayList<>(removed.size());
+        RectF touched = new RectF(removed.get(0).bounds);
         for (InkRenderer.InkStroke stroke : removed) {
             ids.add(stroke.id);
+            touched.union(stroke.bounds);
         }
         paper.deleteIds(ids);
         history.record(InkHistory.Edit.of(InkHistory.Part.paperRemoved(page, removed)));
         historyChanged();
-        invalidatePaper(view, paper);
-        redrawAll();
+        invalidatePaperRegion(paper, touched);
+        float k = view.layout.scale;
+        requestFrame(false, new RectF(touched.left * k, view.surfaceY(touched.top),
+                touched.right * k, view.surfaceY(touched.bottom)), UpdateMode.HAND_WRITING_REPAINT_MODE);
         notifyChanged(page);
     }
 
@@ -1606,15 +1610,6 @@ final class PageInkView extends FrameLayout {
         notifyChanged(s.page);
         if (listener != null) {
             listener.onLassoMoved(new Lasso.Move(s.page, dx, dy));
-        }
-    }
-
-    private void invalidatePaper(InkViewport view, NotebookPaper paper) {
-        for (int i = 0; i < view.layout.size(); i++) {
-            Board each = view.page(i);
-            if (each.paper == paper) {
-                invalidatePage(each.id);
-            }
         }
     }
 
