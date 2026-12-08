@@ -681,6 +681,51 @@ public class CanvasActivitySmokeTest {
         }
         assertNotNull("a visible Move is excluded", hole);
         assertNotNull("page number is a hole in the pen reader", cover(ink, pageLabelViews(root).get(0), holes));
+        View create = byDescription(root, "Create new page").get(0);
+        assertNotNull("+ Create block is a hole so stylus taps click, not raw dots",
+                cover(ink, create, ink.penExcludes()));
+
+        controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void createPageExcludeClearsWhenScrolledOffAndClickStillCreates() {
+        Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+        BoardRepository repo = ZettelData.repository(app);
+        // Tall stack so + can leave the viewport.
+        for (int i = 0; i < 4; i++) {
+            Board page = repo.createPage(null);
+            TestInk.appendCovering(page.paper,
+                    com.zetteldraw.penpoc.data.TestStrokes.stroke(10f + i, page.paperOrigin + 10f), page.id);
+            repo.saveInk(page);
+        }
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        loadScratchpad(root);
+        idle();
+        PageInkView ink = findInk(root);
+        View create = byDescription(root, "Create new page").get(0);
+        assertNotNull(cover(ink, create, ink.penExcludes()));
+
+        PageScroller scroller = findScroller(root);
+        assertNotNull(scroller);
+        scroller.scrollTo(0, 0);
+        ShadowLooper.idleMainLooper();
+        // Settle scroll hold so excludes refresh.
+        ShadowLooper.shadowMainLooper().idleFor(java.time.Duration.ofMillis(400));
+        create = byDescription(root, "Create new page").get(0);
+        Rect visible = new Rect();
+        if (!create.getGlobalVisibleRect(visible)) {
+            assertNull("+ off-screen must not leave a TouchHelper hole",
+                    cover(ink, create, ink.penExcludes()));
+        }
+
+        int before = repo.scratchpadPages().size();
+        assertTrue(byDescription(root, "Create new page").get(0).performClick());
+        idle();
+        assertEquals("finger/click path still creates", before + 1, repo.scratchpadPages().size());
 
         controller.pause().stop().destroy();
     }
@@ -836,6 +881,22 @@ public class CanvasActivitySmokeTest {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
                 PageInkView found = findInk(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static PageScroller findScroller(View view) {
+        if (view instanceof PageScroller) {
+            return (PageScroller) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                PageScroller found = findScroller(group.getChildAt(i));
                 if (found != null) {
                     return found;
                 }

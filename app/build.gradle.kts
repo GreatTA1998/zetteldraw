@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v202: roll back v201 page-space (layout loop); v200 behavior (debug.keystore).
-        versionCode = 231
-        versionName = "5.10"
+        // Tip v232: stylus tap on + Create excludes TouchHelper (debug.keystore).
+        versionCode = 232
+        versionName = "5.11"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

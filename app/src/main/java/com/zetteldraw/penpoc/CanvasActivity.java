@@ -352,7 +352,9 @@ public final class CanvasActivity extends Activity {
         createPageButton.setPadding(dp(12), dp(14), dp(12), dp(14));
         // No top stroke — clashes with the dashed page separator above the button.
         createPageButton.setBackground(createNewPageButtonBackground());
-        createPageButton.setOnClickListener(v -> onCreateNewPage());
+        // Same onTap path as page chrome: ambient DOWN + click; TouchHelper hole below.
+        onTap(createPageButton, v -> onCreateNewPage());
+        createPageButton.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         pageColumn.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (pendingScrollY < 0) {
                 updateExcludeRects();
@@ -3097,6 +3099,8 @@ public final class CanvasActivity extends Activity {
         addExclude(rects, modeBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         addExclude(rects, deleteUndoBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         addExclude(rects, lassoMenu, MOVE_EXCLUDE_PAD_PX, origin, loc);
+        // + Create block: same hole as Link/Move so stylus taps click, not raw dots.
+        addExclude(rects, createPageButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
         int top = scroller.getScrollY();
         int bottom = top + scroller.getHeight();
         int first = indexAt(top);
@@ -3124,13 +3128,23 @@ public final class CanvasActivity extends Activity {
         if (chrome == null || chrome.getWidth() <= 0 || chrome.getVisibility() != View.VISIBLE) {
             return;
         }
+        // Off-screen chrome (scrolled-away + block) must not leave a hole over page ink.
+        if (!chrome.getGlobalVisibleRect(new Rect())) {
+            return;
+        }
         chrome.getLocationOnScreen(loc);
-        Rect rect = new Rect(
-                loc[0] - origin[0] - padPx,
-                loc[1] - origin[1] - padPx,
-                loc[0] - origin[0] + chrome.getWidth() + padPx,
-                loc[1] - origin[1] + chrome.getHeight() + padPx);
-        rects.add(rect);
+        rects.add(chromeExcludeRect(origin[0], origin[1], loc[0], loc[1],
+                chrome.getWidth(), chrome.getHeight(), padPx));
+    }
+
+    /** TouchHelper hole for chrome, in ink-surface coordinates. Package-visible for tests. */
+    static Rect chromeExcludeRect(int originX, int originY, int locX, int locY,
+            int width, int height, int padPx) {
+        return new Rect(
+                locX - originX - padPx,
+                locY - originY - padPx,
+                locX - originX + width + padPx,
+                locY - originY + height + padPx);
     }
 
     private PageSlot slotFor(String pageId) {
