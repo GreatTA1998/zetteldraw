@@ -484,8 +484,10 @@ public class CanvasActivitySmokeTest {
         String movedSecond = repo.scratchpadPages().get(0).id;
         clickFirstEnabled(root, "Move");
         clickLast(root, "fresh");
-        assertEquals(1, repo.notebookPages(fresh.id()).size());
-        assertEquals(movedSecond, repo.notebookPages(fresh.id()).get(0).id);
+        // New notebook already has one Create (+) seed page (v227); Move appends.
+        List<Board> freshPages = repo.notebookPages(fresh.id());
+        assertEquals(2, freshPages.size());
+        assertEquals(movedSecond, freshPages.get(freshPages.size() - 1).id);
         assertTrue("Scratchpad may be empty after filing the last page",
                 repo.scratchpadPages().isEmpty());
 
