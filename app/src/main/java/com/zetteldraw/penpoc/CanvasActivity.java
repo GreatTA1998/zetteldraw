@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -88,6 +89,8 @@ public final class CanvasActivity extends Activity {
     private static final String PREFS = "canvas";
     /** Most recently opened normal notebook — chip label while on Scratchpad. */
     private static final String PREF_LAST_NOTEBOOK = "lastNotebookId";
+    /** Re-open Settings after {@link #recreate()} when UI size changes. */
+    private static final String PREF_REOPEN_SETTINGS = "reopenSettings";
     /**
      * Scroll intent lives in {@link CollectionNav} (Y only — not page count).
      * Length SoT is Ready ink-log via the repository. Remember via
@@ -205,6 +208,13 @@ public final class CanvasActivity extends Activity {
     private final Runnable scrollSettled = this::onScrollSettled;
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        // One place: densityDpi + fontScale from UiScale so chrome text/spacing/targets grow together.
+        // Ink page gap uses system density (see onCreate) so page-space geometry stays put.
+        super.attachBaseContext(UiScale.wrap(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LaunchLog.mark("screen created" + (savedInstanceState != null ? " (restored)" : ""));
@@ -212,7 +222,8 @@ public final class CanvasActivity extends Activity {
         repository = ZettelData.repository(this);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         collectionNav = new CollectionNav(prefs);
-        pageGap = dp(24);
+        // Unscaled system density: page gap is ink-adjacent layout, not chrome.
+        pageGap = Math.round(24 * Resources.getSystem().getDisplayMetrics().density);
         // Restored after inkView is created below.
 
         root = new FrameLayout(this);
@@ -401,6 +412,10 @@ public final class CanvasActivity extends Activity {
         // (2) First real page height → openScratchpad — exact same path as tapping it.
         styleTabs();
         inkView.setLive(true);
+        if (prefs.getBoolean(PREF_REOPEN_SETTINGS, false)) {
+            prefs.edit().putBoolean(PREF_REOPEN_SETTINGS, false).apply();
+            root.post(this::showSettings);
+        }
     }
 
     /**
@@ -2628,6 +2643,10 @@ public final class CanvasActivity extends Activity {
                 : getString(R.string.settings_not_signed_in);
         box.addView(panelText(identity, 13));
 
+        Button uiSize = tinyButton(uiSizeLabel(UiScale.load(this)), 14);
+        onTap(uiSize, v -> cycleUiSize());
+        addSettingsAction(box, uiSize, dp(8));
+
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
@@ -2749,6 +2768,28 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = topMarginPx;
         box.addView(row, lp);
+    }
+
+    private String uiSizeLabel(UiScale.Size size) {
+        int res = switch (size) {
+            case LARGE -> R.string.settings_ui_size_large;
+            case LARGER -> R.string.settings_ui_size_larger;
+            default -> R.string.settings_ui_size_normal;
+        };
+        return getString(R.string.settings_ui_size, getString(res));
+    }
+
+    /** Cycle Normal → Large → Larger; recreate so Configuration wrap reapplies. */
+    private void cycleUiSize() {
+        UiScale.Size next = UiScale.load(this).next();
+        if (!UiScale.save(this, next)) {
+            return;
+        }
+        rememberOpenScroll();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(PREF_REOPEN_SETTINGS, true)
+                .apply();
+        recreate();
     }
 
     /**

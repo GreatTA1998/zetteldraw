@@ -93,4 +93,8 @@
     <string name="settings_compact_failed">Compact &amp; back-up failed: %1$s. Nothing was changed.</string>
     <string name="settings_last_backup">last back-up: %1$s</string>
     <string name="settings_last_backup_never">last back-up: never</string>
+    <string name="settings_ui_size">UI size: %1$s</string>
+    <string name="settings_ui_size_normal">Normal</string>
+    <string name="settings_ui_size_large">Large</string>
+    <string name="settings_ui_size_larger">Larger</string>
 </resources>

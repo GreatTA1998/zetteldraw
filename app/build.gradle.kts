@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v235: Move-open heal on stylus-+ stack (#63+#64+#66).
-        versionCode = 235
-        versionName = "5.14"
+        // Tip v236: Settings UI size on Move-heal + stylus-+ stack.
+        versionCode = 236
+        versionName = "5.15"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
