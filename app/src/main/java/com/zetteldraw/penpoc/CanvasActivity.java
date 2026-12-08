@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
@@ -19,6 +20,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -51,6 +53,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import com.zetteldraw.penpoc.data.BoardRepository;
 import com.zetteldraw.penpoc.data.InkCompaction;
 import com.zetteldraw.penpoc.data.NotebookPaper;
@@ -67,6 +71,7 @@ import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -110,6 +115,9 @@ public final class CanvasActivity extends Activity {
     /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
+    /** Blocks overlapping page-share renders; bumped to drop a stale chooser open. */
+    private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
+    private int shareGeneration;
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
@@ -2001,6 +2009,57 @@ public final class CanvasActivity extends Activity {
         showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
     }
 
+    /**
+     * Share one Ready page as PNG via the system sheet. Snapshot strokes on the
+     * main thread; render + FileProvider write off it. Never mutates ink/sync.
+     */
+    private void sharePage(PageSlot slot) {
+        Board page = slot.page;
+        if (page.paper == null) {
+            showHint(getString(R.string.share_not_ready), true);
+            return;
+        }
+        if (!shareInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        page.paperOrigin = page.paper.origin(page.sliceIndex);
+        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
+        float origin = page.paperOrigin;
+        int width = page.paper.pageWidth;
+        int height = Math.max(1, page.slicePx);
+        String pageId = page.id;
+        int generation = ++shareGeneration;
+        File cache = getCacheDir();
+        UiExecutors.renderer.execute(() -> {
+            File png = null;
+            Exception error = null;
+            try {
+                png = PageInkView.writeSharePng(cache, pageId, strokes, width, height, origin);
+            } catch (Exception e) {
+                error = e;
+            }
+            File out = png;
+            Exception err = error;
+            main.post(() -> {
+                shareInFlight.set(false);
+                if (generation != shareGeneration) {
+                    return;
+                }
+                if (out == null) {
+                    Log.w("zd-share", "share failed", err);
+                    showHint(getString(R.string.share_failed), true);
+                    return;
+                }
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".share", out);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("image/png");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, getString(R.string.share_page)));
+            });
+        });
+    }
+
     private void confirmWipe(PageSlot slot) {
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.wipe_page_title), 15));
@@ -3158,9 +3217,10 @@ public final class CanvasActivity extends Activity {
         int last = indexAt(Math.max(top, bottom - 1));
         for (int i = first; i >= 0 && i <= last && i < slots.size(); i++) {
             PageSlot slot = slots.get(i);
-            // Link / Reorder / Move are only the word. The link lines are the same kind of hole.
+            // Link / Reorder / Share / Move are only the word. Link lines same hole kind.
             addExclude(rects, slot.linkButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.reorderButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
+            addExclude(rects, slot.shareButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.moveButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             // moreButton already has a finger-sized min box; small pad only.
             addExclude(rects, slot.moreButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
@@ -3217,8 +3277,8 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Transparent stand-in for one page above the ink surface: carries the
-     * page's "k/n" number (top-left, Ready slice count), Link and
-     * Reorder with stacked references (bottom-left), Move and ⋮ (bottom-right),
+     * page's "k/n" number (top-left, Ready slice count), Link / Reorder /
+     * Share with stacked references (bottom-left), Move and ⋮ (bottom-right),
      * and the dashed separator below it. Slots are rebuilt whenever the list
      * changes, so n is always current.
      */
@@ -3230,6 +3290,7 @@ public final class CanvasActivity extends Activity {
         final LinearLayout actions;
         final Button linkButton;
         final Button reorderButton;
+        final Button shareButton;
         final Button moveButton;
         final Button moreButton;
         final ArrayList<View> linkLines = new ArrayList<>();
@@ -3252,10 +3313,12 @@ public final class CanvasActivity extends Activity {
 
             linkButton = tinyButton(getString(R.string.link), 14);
             reorderButton = tinyButton(getString(R.string.reorder), 14);
+            shareButton = tinyButton(getString(R.string.share_page), 14);
             moveButton = tinyButton(getString(R.string.move), 14);
             // Hit ≈ visible label (no 48dp min / pad slop) so lasso can reach near the word.
             chromeWord(linkButton);
             chromeWord(reorderButton);
+            chromeWord(shareButton);
             chromeWord(moveButton);
             // 20sp glyph + finger min box (pad still 0). See chromeMore().
             moreButton = tinyButton(getString(R.string.notebook_options), 20);
@@ -3263,6 +3326,7 @@ public final class CanvasActivity extends Activity {
             moreButton.setContentDescription(getString(R.string.page_options));
             onTap(linkButton, v -> startMode(this, false));
             onTap(reorderButton, v -> startMode(this, true));
+            onTap(shareButton, v -> sharePage(this));
             onTap(moveButton, v -> showMoveMenu(this));
             onTap(moreButton, v -> showPageMenu(this));
 
@@ -3277,7 +3341,7 @@ public final class CanvasActivity extends Activity {
             int lift = inkMidlineAboveBottom(moreButton, dots)
                     - inkMidlineAboveBottom(moveButton, inkBounds(moveButton));
 
-            // Left: references above Link · Reorder (both navigate-to-target).
+            // Left: references above Link · Reorder · Share.
             LinearLayout left = new LinearLayout(context);
             left.setOrientation(LinearLayout.VERTICAL);
             LinearLayout lines = new LinearLayout(context);
@@ -3292,6 +3356,9 @@ public final class CanvasActivity extends Activity {
             LinearLayout.LayoutParams reorderLp = wrap();
             reorderLp.leftMargin = dp(14); // was 4+6+4
             leftRow.addView(reorderButton, reorderLp);
+            LinearLayout.LayoutParams shareLp = wrap();
+            shareLp.leftMargin = dp(14);
+            leftRow.addView(shareButton, shareLp);
             left.addView(leftRow, wrap());
             FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -3384,9 +3451,9 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Page chrome Link / Reorder / Move: padding 0 and no min size so the hit
-     * target is the visible label. Visual gaps live on layout margins (outside
-     * the hit rect). Ink exclude holes follow view bounds.
+     * Page chrome Link / Reorder / Share / Move: padding 0 and no min size so the
+     * hit target is the visible label. Visual gaps live on layout margins
+     * (outside the hit rect). Ink exclude holes follow view bounds.
      */
     private void chromeWord(Button button) {
         button.setMinimumWidth(0);

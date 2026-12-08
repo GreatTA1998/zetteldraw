@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v236: Settings UI size on Move-heal + stylus-+ stack.
-        versionCode = 236
-        versionName = "5.15"
+        // Tip v237: Share page as PNG from page chrome.
+        versionCode = 237
+        versionName = "5.16"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
@@ -169,6 +169,7 @@ dependencies {
     implementation("com.onyx.android.sdk:onyxsdk-pen:1.5.5")
     implementation("com.onyx.android.sdk:onyxsdk-device:1.3.6")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.room:room-runtime:2.6.1")
     annotationProcessor("androidx.room:room-compiler:2.6.1")
     implementation("androidx.work:work-runtime:2.9.1")

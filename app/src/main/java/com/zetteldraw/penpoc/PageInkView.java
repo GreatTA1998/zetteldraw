@@ -25,6 +25,9 @@ import com.onyx.android.sdk.pen.TouchHelper;
 import com.onyx.android.sdk.pen.data.TouchPointList;
 import com.zetteldraw.penpoc.data.NotebookPaper;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -1725,6 +1728,35 @@ final class PageInkView extends FrameLayout {
         InkRenderer.drawAll(canvas, ink, strokes);
         canvas.restore();
         return bitmap;
+    }
+
+    /**
+     * Off the UI thread: one Ready slice at page width × height (downscaled when
+     * over {@link InkViewport#MAX_SHARE_PIXELS}) → {@code cacheDir/share/page-*.png}.
+     * Read-only on {@code strokes}; does not touch paper / sync.
+     */
+    static File writeSharePng(File cacheDir, String pageId, List<InkRenderer.InkStroke> strokes,
+            int pageWidth, int pageHeight, float paperOrigin) throws IOException {
+        float scale = InkViewport.shareScale(pageWidth, pageHeight, InkViewport.MAX_SHARE_PIXELS);
+        // Floor so width×height stays ≤ MAX_SHARE_PIXELS (round can push over).
+        int width = Math.max(1, (int) (pageWidth * scale));
+        int height = Math.max(1, (int) (pageHeight * scale));
+        Bitmap bitmap = renderPaperSnapshot(strokes, width, height, paperOrigin, scale);
+        try {
+            File dir = new File(cacheDir, "share");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                throw new IOException("share cache");
+            }
+            File file = new File(dir, "page-" + pageId + ".png");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw new IOException("png");
+                }
+            }
+            return file;
+        } finally {
+            bitmap.recycle();
+        }
     }
 
     private static final class Selection {

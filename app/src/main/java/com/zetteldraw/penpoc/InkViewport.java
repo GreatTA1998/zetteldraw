@@ -17,6 +17,8 @@ import java.util.List;
  */
 final class InkViewport {
     static final InkViewport EMPTY = new InkViewport(Layout.EMPTY, 0);
+    /** Share PNG pixel cap (~32MB ARGB). Tall Ready slices downscale uniformly. */
+    static final int MAX_SHARE_PIXELS = 8_388_608;
 
     /** Pages stacked top to bottom, each with its own height and a fixed gap below it. */
     static final class Layout {
@@ -63,6 +65,22 @@ final class InkViewport {
             return 1f;
         }
         return Math.min(1f, surfaceWidth / (float) pageWidth);
+    }
+
+    /**
+     * Scale for sharing one page at its own width × height. {@code 1} when the
+     * full page fits under {@code maxPixels}; otherwise downscales uniformly so
+     * the bitmap cannot OOM on a tall slice.
+     */
+    static float shareScale(int pageWidth, int pageHeight, int maxPixels) {
+        if (maxPixels <= 0) {
+            return 1f;
+        }
+        long pixels = (long) Math.max(1, pageWidth) * Math.max(1, pageHeight);
+        if (pixels <= maxPixels) {
+            return 1f;
+        }
+        return (float) Math.sqrt(maxPixels / (double) pixels);
     }
 
     final Layout layout;

@@ -17,6 +17,9 @@
     <string name="undo_nothing">Nothing left to undo</string>
     <string name="redo_nothing">Nothing left to redo</string>
     <string name="move">Move</string>
+    <string name="share_page">Share</string>
+    <string name="share_not_ready">Page is still loading — try Share again in a moment.</string>
+    <string name="share_failed">Couldn’t share that page.</string>
     <string name="move_failed">Couldn’t move that page. It is still here.</string>
     <string name="place_failed">Couldn’t move that notebook. It is still where it was.</string>
     <string name="reorder">Reorder</string>

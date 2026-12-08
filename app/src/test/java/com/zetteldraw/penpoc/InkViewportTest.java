@@ -51,6 +51,20 @@ public class InkViewportTest {
     }
 
     @Test
+    public void shareScaleKeepsNormalPagesFullAndCapsTallSlices() {
+        int max = InkViewport.MAX_SHARE_PIXELS;
+        assertEquals(1f, InkViewport.shareScale(NotebookPaper.PAGE_WIDTH, 1680, max), 0f);
+        assertEquals(1f, InkViewport.shareScale(0, 0, max), 0f);
+        float tall = InkViewport.shareScale(NotebookPaper.PAGE_WIDTH, NotebookPaper.MAX_SLICE_HEIGHT, max);
+        assertTrue(tall < 1f);
+        int w = Math.max(1, (int) (NotebookPaper.PAGE_WIDTH * tall));
+        int h = Math.max(1, (int) (NotebookPaper.MAX_SLICE_HEIGHT * tall));
+        assertTrue((long) w * h <= max);
+        assertTrue(w < NotebookPaper.PAGE_WIDTH || h < NotebookPaper.MAX_SLICE_HEIGHT);
+        assertEquals(1f, InkViewport.shareScale(NotebookPaper.PAGE_WIDTH, 1680, 0), 0f);
+    }
+
+    @Test
     public void aShrunkPageMapsStrokesWithoutDistortion() {
         InkViewport half = new InkViewport(layout(HALF, a, b), 300);
 
