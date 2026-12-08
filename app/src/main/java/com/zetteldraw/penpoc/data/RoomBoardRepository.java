@@ -3,6 +3,7 @@ package com.zetteldraw.penpoc.data;
 import android.util.Log;
 
 import com.zetteldraw.penpoc.Board;
+import com.zetteldraw.penpoc.CrashStateReport;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.Notebook;
 import com.zetteldraw.penpoc.data.db.BoardEntity;
@@ -320,19 +321,23 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             if (!sameNotebook) {
                 syncAllSliceIndices(moving.paper);
             }
-            // One persist spine: hold → dest-first rewrite → release → (cross) flush.
+            // One persist spine: hold → dest rewrite → verify → release → (cross) flush.
             sheetStore.setPairFlushHeld(sourceSheetId, destSheetId, true);
             final String movedId = boardId;
             final String destNb = destNotebookId;
             final String sourceNb = notebookIdOfSheet(sourceSheetId);
             final boolean cross = !sameNotebook;
+            // Sync writers (tests) see verify/restore before this returns; async tips
+            // still return after the memory tear and rely on reload-on-failure.
+            boolean[] persisted = {true};
             writer.execute(() -> {
-                persistPlaceSheets(destSheetId, sourceSheetId);
-                if (cross) {
+                persisted[0] = persistPlaceSheets(destSheetId, sourceSheetId,
+                        cross ? movedId : null);
+                if (persisted[0] && cross) {
                     assertMoveLandedOrLog(movedId, destNb, sourceNb);
                 }
             });
-            return true;
+            return persisted[0];
         }
     }
 
@@ -385,20 +390,55 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /**
      * Writer thread: dest-first rewrite for same-nb reorder and cross-nb Move.
-     * Same-nb passes {@code source == dest} (rewrite is enough; skip flush).
-     * Holds must already be set. Dest failure → reload pair from disk.
+     * Cross-notebook: verify dest on disk before source flush. Dest failure →
+     * restore preimage when possible and reload pair from disk.
+     *
+     * @return false when dest did not land; memory reloaded from disk
      */
-    private void persistPlaceSheets(String destSheetId, String sourceSheetId) {
+    private boolean persistPlaceSheets(String destSheetId, String sourceSheetId, String movedPageId) {
+        byte[] destBackup = null;
+        if (movedPageId != null) {
+            try {
+                destBackup = ink.readLog(destSheetId);
+            } catch (IOException e) {
+                Log.w(TAG, "dest preimage read failed " + destSheetId, e);
+            }
+        }
         if (!sheetStore.rewriteSheetOrFalse(destSheetId)) {
             LaunchLog.mark("place-before dest rewrite failed; source not torn on disk");
             Log.e(TAG, "place-before dest rewrite failed; source not torn on disk");
             reloadPairFromDiskAndRelease(sourceSheetId, destSheetId);
-            return;
+            return false;
+        }
+        if (movedPageId != null && !sheetStore.verifySheetContainsPage(destSheetId, movedPageId)) {
+            LaunchLog.mark("place-before dest verify failed page=" + movedPageId
+                    + "; restoring dest preimage, source not torn on disk");
+            Log.e(TAG, "place-before dest verify failed page=" + movedPageId);
+            File inkParent = ink.logFile(destSheetId).getParentFile();
+            File reportRoot = inkParent == null ? null : inkParent.getParentFile();
+            try {
+                if (destBackup != null) {
+                    ink.writeLog(destSheetId, destBackup);
+                    CrashStateReport.record(reportRoot,
+                            "move dest verify failed page=" + movedPageId
+                                    + "; dest preimage restored");
+                } else {
+                    File q = ink.quarantineLog(destSheetId);
+                    CrashStateReport.record(reportRoot,
+                            "move dest verify failed page=" + movedPageId
+                                    + (q == null ? "" : ("\n→ " + q.getName())));
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "dest preimage restore failed " + destSheetId, e);
+            }
+            reloadPairFromDiskAndRelease(sourceSheetId, destSheetId);
+            return false;
         }
         sheetStore.setPairFlushHeld(sourceSheetId, destSheetId, false);
         if (!Objects.equals(sourceSheetId, destSheetId)) {
             sheetStore.flushSheetOrFalse(sourceSheetId);
         }
+        return true;
     }
 
     /** Pre-tear disk wins; restore memory and drop holdFlush. */

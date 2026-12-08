@@ -912,7 +912,11 @@ public final class CanvasActivity extends Activity {
             Log.e(TAG, "notebooks() after open escape failed", e);
         }
         firstListShown = true;
-        Toast.makeText(this, "Could not open sheet — tap a notebook", Toast.LENGTH_LONG).show();
+        String heal = CrashStateReport.last();
+        String msg = heal == null || heal.isEmpty()
+                ? "Could not open sheet — tap a notebook"
+                : "Opened with recovery — see Settings → Launch log";
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
     /** Drops painted slots so a pending load cannot be mistaken for the open notebook. */
@@ -1050,18 +1054,14 @@ public final class CanvasActivity extends Activity {
                                     java.util.Collections.emptyList())));
                             return;
                         }
-                        // Scratchpad/huge sheet refused (Error path): stay alive.
-                        if (scratch) {
-                            main.post(() -> {
-                                if (generation == loadGeneration && !isDestroyed()) {
-                                    escapeOpenFailure(new IllegalStateException(
-                                            "ensureSheet returned false for Scratchpad"));
-                                }
-                            });
-                            return;
-                        }
-                        // Not Ready — do not show; armed retry.
-                        LaunchLog.mark("page list " + name + " sheet not ready");
+                        // Sheet refused (Error / missing): stay alive — never crash-loop one
+                        // notebook. Heal/quarantine already ran inside ensureSheet when possible.
+                        main.post(() -> {
+                            if (generation == loadGeneration && !isDestroyed()) {
+                                escapeOpenFailure(new IllegalStateException(
+                                        "ensureSheet returned false for " + name));
+                            }
+                        });
                         return;
                     }
                     // Scratchpad: one Create (+) blank on fresh/empty Ready (not soft trailing).
@@ -1139,19 +1139,29 @@ public final class CanvasActivity extends Activity {
         if (loaded.generation() != loadGeneration || shownGeneration == loaded.generation() || isDestroyed()) {
             return;
         }
-        rebuildNotebookTabs(loaded.notebooks());
-        if (!SCRATCHPAD.equals(loaded.id()) && notebookById(loaded.id()) == null) {
-            // The notebook went away (deleted elsewhere).
-            reopenAfterNotebookGone(loaded.notebooks());
-            return;
-        }
-        // Empty Ready list is valid — Create new page button only.
-        // Ready first-paint runs off main via PageInkView / UiExecutors.renderer.
-        showReady(loaded.id(), loaded.pages(), loaded.keepScroll());
-        if (!firstListShown) {
-            firstListShown = true;
-            LaunchLog.mark("first page list on screen: " + label(loaded.id()) + ", " + loaded.pages().size()
-                    + " pages, " + loaded.notebooks().size() + " notebook tabs");
+        try {
+            rebuildNotebookTabs(loaded.notebooks());
+            if (!SCRATCHPAD.equals(loaded.id()) && notebookById(loaded.id()) == null) {
+                // The notebook went away (deleted elsewhere).
+                reopenAfterNotebookGone(loaded.notebooks());
+                return;
+            }
+            // Empty Ready list is valid — Create new page button only.
+            // Ready first-paint runs off main via PageInkView / UiExecutors.renderer.
+            showReady(loaded.id(), loaded.pages(), loaded.keepScroll());
+            if (!firstListShown) {
+                firstListShown = true;
+                LaunchLog.mark("first page list on screen: " + label(loaded.id()) + ", " + loaded.pages().size()
+                        + " pages, " + loaded.notebooks().size() + " notebook tabs");
+            }
+            String heal = CrashStateReport.last();
+            if (heal != null && heal.contains("open-heal")) {
+                Toast.makeText(this, "Repaired damaged page(s) — Launch log has details",
+                        Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable e) {
+            // Incl. OOM on layout/Bitmap — never die opening one notebook.
+            escapeOpenFailure(e);
         }
     }
 

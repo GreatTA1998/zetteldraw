@@ -102,6 +102,25 @@ public class InkFileStore {
         return dest;
     }
 
+    /**
+     * Copies current bytes aside before an in-place heal rewrite (keeps the
+     * preimage without removing the live {@code .zdl}).
+     */
+    public File quarantineCopy(String sheetId, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return null;
+        }
+        File dest = new File(dir, sheetId + ".zdl.corrupt." + System.currentTimeMillis());
+        try {
+            commitTo(stage(sheetId, "corrupt", bytes), dest);
+            return dest;
+        } catch (IOException e) {
+            //noinspection ResultOfMethodCallIgnored
+            dest.delete();
+            return null;
+        }
+    }
+
     public void discard(File staged) {
         if (staged != null) {
             //noinspection ResultOfMethodCallIgnored

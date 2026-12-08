@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc.data;
 
 import android.util.Log;
 
+import com.zetteldraw.penpoc.CrashStateReport;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.db.NotebookEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
@@ -11,6 +12,7 @@ import com.zetteldraw.penpoc.data.db.ZettelDatabase;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -215,28 +217,49 @@ public final class InkSheetStore {
             try {
                 RoomBoardRepository.logReplays.incrementAndGet();
                 NotebookPaper paper = NotebookPaper.replay(existing);
+                ArrayList<String> sliceNotes = paper.healDamagedSlices();
                 // Alias when whole log replayed — no fat copy beside Ready.
                 byte[] healed = paper.logBytes();
-                // Prefix heal (bad tail skipped): rewrite in place so the next open
-                // is clean. Never queue — do not push a truncated body over cloud.
-                if (healed.length < existing.length) {
+                // Prefix heal / slice heal: rewrite in place so the next open is clean.
+                // Never queue — do not push a truncated/healed body over cloud.
+                boolean rewritten = healed.length != existing.length
+                        || !sliceNotes.isEmpty();
+                if (rewritten) {
+                    // Keep the pre-heal bytes aside when slices were clamped/dropped.
+                    if (!sliceNotes.isEmpty()) {
+                        File q = deps.ink().quarantineCopy(sheetId, existing);
+                        CrashStateReport.record(reportRoot(),
+                                "sheet " + sheetId + " open-heal\n"
+                                        + String.join("\n", sliceNotes)
+                                        + (q == null ? "" : ("\npreimage → " + q.getName())));
+                    }
                     deps.ink().writeLog(sheetId, healed);
                     LaunchLog.mark("healed ink log " + sheetId + " "
-                            + existing.length + "→" + healed.length + " bytes");
+                            + existing.length + "→" + healed.length + " bytes"
+                            + (sliceNotes.isEmpty() ? "" : (" slices=" + sliceNotes.size())));
                 }
                 installSheet(notebookId, sheetId, paper, healed.length, false, healed);
                 return isSheetReady(notebookId);
             } catch (Error e) {
-                // Legitimate huge replay / OOM: leave .zdl intact (no quarantine).
-                // Caller escapes to empty chrome — never wipe the library.
-                Log.e(TAG, "ink log replay Error; leaving file intact " + sheetId, e);
-                LaunchLog.mark("ink log Error leave intact " + sheetId + ": " + e);
-                return false;
+                // Huge replay / OOM: quarantine (keep bytes) + empty Ready so open
+                // cannot crash-loop this notebook. Rest of the library stays usable.
+                Log.e(TAG, "ink log replay Error; quarantining " + sheetId, e);
+                File quarantined = deps.ink().quarantineLog(sheetId);
+                CrashStateReport.record(reportRoot(),
+                        "sheet " + sheetId + " replay-Error quarantine\n"
+                                + e + (quarantined == null ? "" : ("\n→ " + quarantined.getName())));
+                LaunchLog.mark("quarantined ink log after Error " + sheetId
+                        + (quarantined == null ? "" : (" → " + quarantined.getName())));
+                return installEmptyReady(notebookId, pageWidth, pageHeight, false);
             } catch (IOException | RuntimeException e) {
                 // Header-level corruption: quarantine the file (keep bytes on disk),
                 // then empty Ready so *this* sheet opens and other notebooks stay usable.
                 Log.e(TAG, "ink log will not replay " + sheetId + "; quarantining", e);
                 File quarantined = deps.ink().quarantineLog(sheetId);
+                CrashStateReport.record(reportRoot(),
+                        "sheet " + sheetId + " header-fatal quarantine\n"
+                                + e.getMessage()
+                                + (quarantined == null ? "" : ("\n→ " + quarantined.getName())));
                 LaunchLog.mark("quarantined ink log " + sheetId
                         + (quarantined == null ? "" : (" → " + quarantined.getName())));
                 return installEmptyReady(notebookId, pageWidth, pageHeight, false);
@@ -252,6 +275,12 @@ public final class InkSheetStore {
         }
         // First open of an empty notebook — Ready .zdl, queue LOG.
         return installEmptyReady(notebookId, pageWidth, pageHeight, true);
+    }
+
+    /** App files dir (parent of {@code ink/}) for {@link CrashStateReport}. */
+    private File reportRoot() {
+        File ink = deps.ink().logFile("_").getParentFile();
+        return ink == null ? null : ink.getParentFile();
     }
 
     /**
@@ -488,6 +517,26 @@ public final class InkSheetStore {
         } catch (IOException e) {
             Log.e(TAG, "local ink log hash failed " + sheetId, e);
             return "";
+        }
+    }
+
+    /**
+     * After a Move dest rewrite: disk must replay and still name {@code pageId}.
+     * False → caller restores the dest preimage and does not flush the source tear.
+     */
+    boolean verifySheetContainsPage(String sheetId, String pageId) {
+        if (sheetId == null || pageId == null) {
+            return false;
+        }
+        try {
+            byte[] bytes = deps.ink().readLog(sheetId);
+            if (bytes == null || bytes.length == 0) {
+                return false;
+            }
+            return NotebookPaper.replay(bytes).indexOfSliceId(pageId) >= 0;
+        } catch (IOException | RuntimeException | Error e) {
+            Log.e(TAG, "dest verify failed " + sheetId, e);
+            return false;
         }
     }
 

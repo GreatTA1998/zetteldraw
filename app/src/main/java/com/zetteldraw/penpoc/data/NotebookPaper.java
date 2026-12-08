@@ -31,6 +31,11 @@ public final class NotebookPaper {
             "zetteldraw:sheet:scratchpad".getBytes(StandardCharsets.UTF_8)).toString();
     /** Go 7 width — default {@link #pageWidth} for v1 logs. */
     public static final int PAGE_WIDTH = 1264;
+    /**
+     * Paint/layout ceiling for one slice. Corrupt Move/open tails have used
+     * multi‑tens‑of‑millions heights that OOM {@code Bitmap.createBitmap} on open.
+     */
+    public static final int MAX_SLICE_HEIGHT = 32_768;
 
     private static final byte[] MAGIC = {'Z', 'D', 'L'};
     private static final int VERSION_LEGACY = 1; // sliceHeight + slices
@@ -150,6 +155,88 @@ public final class NotebookPaper {
             // Header itself is unreadable — caller may quarantine + empty Ready.
             throw new IOException("corrupt notebook ink log", e);
         }
+    }
+
+    /**
+     * Open-boundary heal: clamp absurd slice heights (paint/Bitmap killers),
+     * drop empty/duplicate slice ids. Returns human labels for the crash-state
+     * report; rewrites a compacted log when anything changed. Never deletes the
+     * caller's on-disk bytes — caller may quarantine a copy first.
+     */
+    public ArrayList<String> healDamagedSlices() {
+        ArrayList<String> notes = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        ArrayList<Integer> keepH = new ArrayList<>(heights.size());
+        ArrayList<String> keepIds = new ArrayList<>(heights.size());
+        boolean dropAny = false;
+        boolean clamped = false;
+        for (int i = 0; i < heights.size(); i++) {
+            String id = sliceIds.get(i);
+            int height = heights.get(i);
+            if (id == null || id.isEmpty() || !seen.add(id)) {
+                notes.add("quarantined-page:" + (id == null || id.isEmpty() ? ("index-" + i) : id)
+                        + " (duplicate-or-empty-id)");
+                dropAny = true;
+                continue;
+            }
+            if (height <= 0 || height > MAX_SLICE_HEIGHT) {
+                int safe = height <= 0 ? sliceHeight : MAX_SLICE_HEIGHT;
+                notes.add("clamped-page:" + id + " height " + height + "→" + safe);
+                height = safe;
+                clamped = true;
+            }
+            keepH.add(height);
+            keepIds.add(id);
+        }
+        if (!dropAny && !clamped) {
+            return notes;
+        }
+        if (dropAny) {
+            float[] tops = new float[keepH.size()];
+            float y = 0f;
+            for (int i = 0; i < keepH.size(); i++) {
+                tops[i] = y;
+                y += keepH.get(i);
+            }
+            float oldY = 0f;
+            float[] oldTops = new float[heights.size()];
+            for (int i = 0; i < heights.size(); i++) {
+                oldTops[i] = oldY;
+                oldY += heights.get(i);
+            }
+            ArrayList<InkRenderer.InkStroke> keptStrokes = new ArrayList<>();
+            for (InkRenderer.InkStroke stroke : strokes) {
+                if (stroke == null || stroke.points == null || stroke.points.isEmpty()) {
+                    continue;
+                }
+                float sy = stroke.points.get(0).y;
+                int oldSlice = -1;
+                for (int i = 0; i < heights.size(); i++) {
+                    float top = oldTops[i];
+                    float bottom = top + heights.get(i);
+                    if (sy >= top && sy < bottom) {
+                        oldSlice = i;
+                        break;
+                    }
+                }
+                String oldId = oldSlice >= 0 ? sliceIds.get(oldSlice) : null;
+                int newIndex = oldId == null ? -1 : keepIds.indexOf(oldId);
+                if (newIndex < 0) {
+                    continue;
+                }
+                float shift = tops[newIndex] - oldTops[oldSlice];
+                keptStrokes.add(shift == 0f ? stroke : shiftY(stroke, shift));
+            }
+            strokes.clear();
+            strokes.addAll(keptStrokes);
+        }
+        heights.clear();
+        heights.addAll(keepH);
+        sliceIds.clear();
+        sliceIds.addAll(keepIds);
+        rewriteLogCompacted();
+        refreshLastInked();
+        return notes;
     }
 
     /** Defensive copy — tests / callers that retain the array across mutations. */
