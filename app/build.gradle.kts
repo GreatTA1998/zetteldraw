@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v237: Share page as PNG from page chrome.
-        versionCode = 238
-        versionName = "5.17"
+        // Tip v239: UI-scale top bar — Lasso reachable at Larger on Go 7.
+        versionCode = 239
+        versionName = "5.18"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

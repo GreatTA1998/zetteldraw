@@ -489,7 +489,12 @@ public final class CanvasActivity extends Activity {
         super.onDestroy();
     }
 
-    /** Scratchpad | chip | hint | undo/redo | tools | settings. */
+    /**
+     * Scratchpad | chip (flex, ellipsize) | scrollable tools
+     * (hint | undo/redo | pen/eraser/lasso | settings).
+     * Chip yields width first; the tool strip scrolls so every control
+     * stays reachable when UiScale grows chrome on a narrow device.
+     */
     private LinearLayout buildTopBar() {
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
         scratchpadTab = iconButton(R.drawable.ic_scratchpad, R.string.scratchpad);
@@ -522,17 +527,22 @@ public final class CanvasActivity extends Activity {
             }
             return false;
         });
-        bar.addView(activeNotebookButton, wrap());
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        chipLp.gravity = Gravity.CENTER_VERTICAL;
+        bar.addView(activeNotebookButton, chipLp);
 
+        LinearLayout strip = row(Gravity.CENTER_VERTICAL);
         toolHint = new TextView(this);
         toolHint.setTextColor(Color.DKGRAY);
         toolHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         toolHint.setSingleLine(true);
         toolHint.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
         hintLp.leftMargin = dp(8);
-        bar.addView(toolHint, hintLp);
+        strip.addView(toolHint, hintLp);
 
         undoButton = iconButton(R.drawable.ic_undo, R.string.undo);
         redoButton = iconButton(R.drawable.ic_redo, R.string.redo);
@@ -567,14 +577,26 @@ public final class CanvasActivity extends Activity {
         });
         settingsButton = iconButton(R.drawable.ic_settings, R.string.settings);
         onTap(settingsButton, v -> toggleSettings());
-        bar.addView(undoButton, iconLp(0));
-        bar.addView(redoButton, iconLp(4));
-        bar.addView(rule(), barDividerLp());
-        bar.addView(penButton, iconLp(0));
-        bar.addView(eraserButton, iconLp(6));
-        bar.addView(lassoButton, iconLp(6));
-        bar.addView(rule(), barDividerLp());
-        bar.addView(settingsButton, iconLp(0));
+        strip.addView(undoButton, iconLp(0));
+        strip.addView(redoButton, iconLp(4));
+        strip.addView(rule(), barDividerLp());
+        strip.addView(penButton, iconLp(0));
+        strip.addView(eraserButton, iconLp(6));
+        strip.addView(lassoButton, iconLp(6));
+        strip.addView(rule(), barDividerLp());
+        strip.addView(settingsButton, iconLp(0));
+
+        HorizontalScrollView toolsScroll = new HorizontalScrollView(this);
+        toolsScroll.setHorizontalScrollBarEnabled(false);
+        toolsScroll.setFillViewport(true);
+        toolsScroll.addView(strip, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
+        // Weight 2 vs chip's 1: prefer giving the strip room; chip ellipsizes first.
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f);
+        scrollLp.gravity = Gravity.CENTER_VERTICAL;
+        bar.addView(toolsScroll, scrollLp);
         rebuildNotebookTabs(null);
         return bar;
     }
