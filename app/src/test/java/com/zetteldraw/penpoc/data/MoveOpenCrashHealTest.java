@@ -72,13 +72,56 @@ public class MoveOpenCrashHealTest {
         assertTrue("open must Ready after heal", repo.ensureSheet(drawer, PAGE));
         List<Board> pages = repo.pages(drawer);
         assertFalse(pages.isEmpty());
-        for (Board page : pages) {
-            assertTrue("paint-safe height, was " + page.slicePx,
-                    page.slicePx > 0 && page.slicePx <= NotebookPaper.MAX_SLICE_HEIGHT);
-        }
+        assertEquals("recoverable page kept", pageId, pages.get(0).id);
+        // Clamp to notebook sliceHeight (PAGE), not MAX_SLICE_HEIGHT — 32k still OOMs paint.
+        assertEquals(PAGE, pages.get(0).slicePx);
         assertNotNull(CrashStateReport.read(device.root));
         assertTrue(CrashStateReport.read(device.root).contains(pageId)
                 || CrashStateReport.read(device.root).contains("height"));
+    }
+
+    @Test
+    public void readLogThrowableQuarantinesAndOpensEmptyReady() throws Exception {
+        // v237 dead end: OOM/Error on read before heal recorded → ensure false →
+        // "Could not open sheet — tap a notebook" with no pages. Must quarantine
+        // bytes, install empty Ready, and write crash-state.
+        String pageId = UUID.randomUUID().toString();
+        writeLog(drawer, zdlWithSlice(PAGE, pageId, PAGE));
+        repo.invalidateOpenSheet(drawer);
+
+        ThrowingReadInkStore boom = new ThrowingReadInkStore(device.inkDir());
+        device.db.close();
+        device.db = androidx.room.Room.databaseBuilder(
+                        androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+                        com.zetteldraw.penpoc.data.db.ZettelDatabase.class,
+                        new File(device.root, "zetteldraw.db").getPath())
+                .allowMainThreadQueries()
+                .build();
+        repo = new RoomBoardRepository(device.db, boom, new DirectoryMirror(device.mirrorDir()),
+                Runnable::run, Runnable::run, device.clock::get);
+
+        assertTrue(repo.ensureSheet(drawer, PAGE));
+        assertTrue(repo.isSheetReady(drawer));
+        assertTrue("empty Ready after read Throwable", repo.pages(drawer).isEmpty());
+        String report = CrashStateReport.read(device.root);
+        assertNotNull(report);
+        assertTrue(report.contains("open-Throwable") || report.contains("quarantine"));
+        File[] corrupt = device.inkDir().listFiles((dir, name) -> name.contains(".zdl.corrupt"));
+        assertTrue(corrupt != null && corrupt.length >= 1);
+    }
+
+    @Test
+    public void forceEmptyReadyOpensCreateOnlyWithoutWipingOtherNotebooks() throws Exception {
+        Board stay = createInked(null, "scratch");
+        writeLog(drawer, zdlWithSlice(PAGE, UUID.randomUUID().toString(), ABSURD_HEIGHT));
+        repo.invalidateOpenSheet(drawer);
+        assertTrue(repo.forceEmptyReady(drawer, NotebookPaper.PAGE_WIDTH, PAGE, "test force"));
+        assertTrue(repo.isSheetReady(drawer));
+        assertTrue(repo.pages(drawer).isEmpty());
+        assertTrue(repo.ensureSheet(null, PAGE));
+        assertTrue("Scratchpad untouched",
+                repo.pages(null).stream().anyMatch(b -> stay.id.equals(b.id)));
+        assertNotNull(CrashStateReport.read(device.root));
     }
 
     @Test
@@ -251,6 +294,18 @@ public class MoveOpenCrashHealTest {
                 return;
             }
             super.commitTo(staged, target);
+        }
+    }
+
+    /** Simulates OOM/Error while reading the live {@code .zdl}. */
+    private static final class ThrowingReadInkStore extends InkFileStore {
+        ThrowingReadInkStore(File dir) {
+            super(dir);
+        }
+
+        @Override
+        public byte[] readLog(String sheetId) {
+            throw new OutOfMemoryError("simulated read OOM for " + sheetId);
         }
     }
 }

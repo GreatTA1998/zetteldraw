@@ -1631,6 +1631,20 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     /**
+     * Quarantine this notebook's {@code .zdl} (bytes kept) and install empty
+     * Ready so UI can open Create-only instead of the "Could not open sheet"
+     * dead end. Other notebooks untouched.
+     */
+    public boolean forceEmptyReady(String notebookId, int pageWidth, int pageHeight, String reason) {
+        if (pageWidth <= 0 || pageHeight <= 0) {
+            return false;
+        }
+        knownPageWidth = pageWidth;
+        knownPageHeight = pageHeight;
+        return sheetStore.forceEmptyReady(notebookId, pageWidth, pageHeight, reason);
+    }
+
+    /**
      * Test hook: pretend the open sheet is fully flushed even when memory was
      * rewritten shorter (as after tearMoveInsert). Used to exercise the
      * holdFlush pull guard.

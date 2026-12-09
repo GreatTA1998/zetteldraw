@@ -206,6 +206,19 @@ public final class InkSheetStore {
     }
 
     private boolean ensureSheetBody(String notebookId, String sheetId, int pageWidth, int pageHeight) {
+        try {
+            return openOrHealSheet(notebookId, sheetId, pageWidth, pageHeight);
+        } catch (Throwable t) {
+            // Incl. OOM on readLog/replay before the inner catches — never leave
+            // ensure false with no crash-state (UI "Could not open sheet" dead end).
+            Log.e(TAG, "ink log open Throwable; quarantining " + sheetId, t);
+            return quarantineToEmptyReady(notebookId, sheetId, pageWidth, pageHeight,
+                    "open-Throwable quarantine\n" + t);
+        }
+    }
+
+    private boolean openOrHealSheet(String notebookId, String sheetId, int pageWidth, int pageHeight)
+            throws IOException {
         byte[] existing;
         try {
             existing = deps.ink().readLog(sheetId);
@@ -244,25 +257,14 @@ public final class InkSheetStore {
                 // Huge replay / OOM: quarantine (keep bytes) + empty Ready so open
                 // cannot crash-loop this notebook. Rest of the library stays usable.
                 Log.e(TAG, "ink log replay Error; quarantining " + sheetId, e);
-                File quarantined = deps.ink().quarantineLog(sheetId);
-                CrashStateReport.record(reportRoot(),
-                        "sheet " + sheetId + " replay-Error quarantine\n"
-                                + e + (quarantined == null ? "" : ("\n→ " + quarantined.getName())));
-                LaunchLog.mark("quarantined ink log after Error " + sheetId
-                        + (quarantined == null ? "" : (" → " + quarantined.getName())));
-                return installEmptyReady(notebookId, pageWidth, pageHeight, false);
+                return quarantineToEmptyReady(notebookId, sheetId, pageWidth, pageHeight,
+                        "replay-Error quarantine\n" + e);
             } catch (IOException | RuntimeException e) {
                 // Header-level corruption: quarantine the file (keep bytes on disk),
                 // then empty Ready so *this* sheet opens and other notebooks stay usable.
                 Log.e(TAG, "ink log will not replay " + sheetId + "; quarantining", e);
-                File quarantined = deps.ink().quarantineLog(sheetId);
-                CrashStateReport.record(reportRoot(),
-                        "sheet " + sheetId + " header-fatal quarantine\n"
-                                + e.getMessage()
-                                + (quarantined == null ? "" : ("\n→ " + quarantined.getName())));
-                LaunchLog.mark("quarantined ink log " + sheetId
-                        + (quarantined == null ? "" : (" → " + quarantined.getName())));
-                return installEmptyReady(notebookId, pageWidth, pageHeight, false);
+                return quarantineToEmptyReady(notebookId, sheetId, pageWidth, pageHeight,
+                        "header-fatal quarantine\n" + e.getMessage());
             }
         }
         synchronized (deps.lock()) {
@@ -270,11 +272,49 @@ public final class InkSheetStore {
                 // Meta says log-backed but file gone — open blank locally; cloud
                 // blob untouched (queue=false). Hand-off only if user chooses later.
                 LaunchLog.mark("ink log missing for " + sheetId + "; empty Ready heal");
+                CrashStateReport.record(reportRoot(),
+                        "sheet " + sheetId + " missing-file empty Ready");
                 return installEmptyReady(notebookId, pageWidth, pageHeight, false);
             }
         }
         // First open of an empty notebook — Ready .zdl, queue LOG.
         return installEmptyReady(notebookId, pageWidth, pageHeight, true);
+    }
+
+    /**
+     * Move bad {@code .zdl} aside (bytes kept), install empty Ready, always
+     * write {@link CrashStateReport}. Used for header-fatal / Error / Throwable.
+     */
+    private boolean quarantineToEmptyReady(String notebookId, String sheetId,
+                                           int pageWidth, int pageHeight, String reason) {
+        File quarantined = deps.ink().quarantineLog(sheetId);
+        CrashStateReport.record(reportRoot(),
+                "sheet " + sheetId + " " + reason
+                        + (quarantined == null ? "" : ("\n→ " + quarantined.getName())));
+        LaunchLog.mark("quarantined ink log " + sheetId
+                + (quarantined == null ? "" : (" → " + quarantined.getName())));
+        try {
+            return installEmptyReady(notebookId, pageWidth, pageHeight, false);
+        } catch (Throwable t) {
+            CrashStateReport.record(reportRoot(),
+                    "sheet " + sheetId + " empty Ready failed after quarantine\n" + t);
+            LaunchLog.mark("empty Ready failed " + sheetId + ": " + t);
+            return false;
+        }
+    }
+
+    /**
+     * Last-resort open: drop in-memory Ready, quarantine live {@code .zdl},
+     * install empty Ready. Keeps quarantined bytes; never wipes other notebooks.
+     */
+    public boolean forceEmptyReady(String notebookId, int pageWidth, int pageHeight, String reason) {
+        if (pageWidth <= 0 || pageHeight <= 0) {
+            return false;
+        }
+        String sheetId = NotebookPaper.sheetId(notebookId);
+        invalidate(notebookId);
+        return quarantineToEmptyReady(notebookId, sheetId, pageWidth, pageHeight,
+                "force-empty " + (reason == null ? "" : reason));
     }
 
     /** App files dir (parent of {@code ink/}) for {@link CrashStateReport}. */

@@ -180,7 +180,10 @@ public final class NotebookPaper {
                 continue;
             }
             if (height <= 0 || height > MAX_SLICE_HEIGHT) {
-                int safe = height <= 0 ? sliceHeight : MAX_SLICE_HEIGHT;
+                // Corrupt Move tails used multi‑tens‑of‑millions; clamp to the
+                // notebook's normal page height (capped), never to MAX alone —
+                // MAX (32k) still OOMs one ARGB slice bitmap on Boox open.
+                int safe = Math.max(1, Math.min(sliceHeight, MAX_SLICE_HEIGHT));
                 notes.add("clamped-page:" + id + " height " + height + "→" + safe);
                 height = safe;
                 clamped = true;
