@@ -81,6 +81,25 @@ public class NotebookDragReorderTest {
     }
 
     @Test
+    public void hierarchyRowsUseTwoTypeLevels() {
+        openSwitcherMenu();
+        TextView rootRow = last(root, "shelf");
+        TextView child = last(root, "chapter");
+        TextView deep = last(root, "scene");
+        float sp = root.getResources().getDisplayMetrics().scaledDensity;
+        assertEquals("root 17sp", 17f, rootRow.getTextSize() / sp, 0.1f);
+        assertEquals("nested 14sp", 14f, child.getTextSize() / sp, 0.1f);
+        assertEquals("any depth stays 14sp", 14f, deep.getTextSize() / sp, 0.1f);
+        assertEquals(Typeface.BOLD, rootRow.getTypeface().getStyle() & Typeface.BOLD);
+        assertEquals(0, child.getTypeface().getStyle() & Typeface.BOLD);
+        assertEquals(0, deep.getTypeface().getStyle() & Typeface.BOLD);
+        assertTrue("child indented", child.getPaddingLeft() > rootRow.getPaddingLeft());
+        assertTrue("deeper indented", deep.getPaddingLeft() > child.getPaddingLeft());
+        // Same addPanelButton(depth) path builds Move/Place rows.
+        controller.pause().stop().destroy();
+    }
+
+    @Test
     public void archiveHidesFromDefaultMenuAndShowsAsArchiveRootLeaf() {
         repo.setNotebookArchived(scene.id(), true);
         openSwitcherMenuExpecting("shelf");

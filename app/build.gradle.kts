@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v242: Create (+) bounded scroll — page top near fold, + stays below.
-        versionCode = 242
-        versionName = "5.21"
+        // Tip v243: notebook menu root vs nested type hierarchy (17 bold / 14 regular).
+        versionCode = 243
+        versionName = "5.22"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

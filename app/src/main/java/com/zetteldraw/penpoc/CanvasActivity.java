@@ -2202,14 +2202,14 @@ public final class CanvasActivity extends Activity {
         View anchor = activeNotebookButton;
         LinearLayout menu = panel();
         menu.setMinimumWidth(Math.max(dp(200), anchor.getWidth()));
-        addPanelButton(menu, getString(R.string.rename), 0, () -> showNameForm(id, anchor, null, null));
+        addPanelButton(menu, getString(R.string.rename), () -> showNameForm(id, anchor, null, null));
         if (!archived) {
-            addPanelButton(menu, getString(R.string.place_under), 0, () -> showPlaceUnderMenu(id));
-            addPanelButton(menu, getString(R.string.make_top_level), 0, () -> placeNotebook(id, null, null));
+            addPanelButton(menu, getString(R.string.place_under), () -> showPlaceUnderMenu(id));
+            addPanelButton(menu, getString(R.string.make_top_level), () -> placeNotebook(id, null, null));
         }
-        addPanelButton(menu, getString(archived ? R.string.unarchive : R.string.archive), 0,
+        addPanelButton(menu, getString(archived ? R.string.unarchive : R.string.archive),
                 () -> setNotebookArchived(id, !archived));
-        addPanelButton(menu, getString(R.string.delete), 0, () -> confirmDelete(id, anchor));
+        addPanelButton(menu, getString(R.string.delete), () -> confirmDelete(id, anchor));
         showOverlay(menu, anchoredLp(anchor, menu), root);
     }
 
@@ -3190,9 +3190,14 @@ public final class CanvasActivity extends Activity {
         addPanelButton(list, label, 0, action);
     }
 
+    /**
+     * Hierarchy row: two type levels only — root 17sp bold, any nested depth 14sp
+     * regular — plus 20dp/level indent. Flat menus use {@link #addPanelButton(LinearLayout, String, Runnable)}.
+     */
     private Button addPanelButton(LinearLayout list, String label, int depth, Runnable action) {
-        Button item = tinyButton(label, 16);
-        // Hierarchy indent: 20dp/level (was 16) so nested notebooks read clearly.
+        boolean root = depth <= 0;
+        Button item = tinyButton(label, root ? 17 : 14);
+        item.setTypeface(Typeface.DEFAULT, root ? Typeface.BOLD : Typeface.NORMAL);
         item.setPadding(dp(12 + 20 * depth), 0, dp(12), 0);
         item.setMinimumHeight(dp(48));
         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
