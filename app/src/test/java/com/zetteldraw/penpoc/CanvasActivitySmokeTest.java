@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -670,8 +671,10 @@ public class CanvasActivitySmokeTest {
         List<Rect> holes = ink.penExcludes();
 
         View topBar = (View) byDescription(root, "Scratchpad").get(0).getParent();
-        assertSame("tools share the compact top bar with Scratchpad",
-                topBar, byDescription(root, "Lasso").get(0).getParent());
+        View lasso = byDescription(root, "Lasso").get(0);
+        // Lasso sits in the scrollable tool strip under the same top bar as Scratchpad.
+        assertTrue("Lasso lives under the compact top bar with Scratchpad",
+                under(topBar, lasso));
         assertNotNull("compact top bar is a hole in the pen reader", cover(ink, topBar, holes));
 
         Rect hole = null;
@@ -730,6 +733,15 @@ public class CanvasActivitySmokeTest {
         assertEquals("finger/click path still creates", before + 1, repo.scratchpadPages().size());
 
         controller.pause().stop().destroy();
+    }
+
+    private static boolean under(View ancestor, View child) {
+        for (ViewParent p = child.getParent(); p != null; p = p.getParent()) {
+            if (p == ancestor) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The exclude rect that contains {@code view}, in the ink surface's coordinates. */
