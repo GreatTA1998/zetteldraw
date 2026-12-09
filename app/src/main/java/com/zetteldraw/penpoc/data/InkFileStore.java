@@ -6,9 +6,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 
 /**
  * App-private Ready ink files: {@code <dir>/<sheetId>.zdl}.
@@ -87,6 +89,40 @@ public class InkFileStore {
     }
 
     /**
+     * True when the log's bytes contain {@code text} (a page id) — streamed,
+     * nothing kept, so asking every closed notebook costs no heap.
+     */
+    public boolean logMentions(String sheetId, String text) throws IOException {
+        File log = logFile(sheetId);
+        if (!log.isFile()) {
+            return false;
+        }
+        byte[] buf = new byte[64 * 1024];
+        int carry = 0;
+        try (InputStream in = new FileInputStream(log)) {
+            for (int n; (n = in.read(buf, carry, buf.length - carry)) > 0; ) {
+                int end = carry + n;
+                if (new String(buf, 0, end, StandardCharsets.ISO_8859_1).contains(text)) {
+                    return true;
+                }
+                carry = Math.min(text.length() - 1, end);
+                System.arraycopy(buf, end - carry, buf, 0, carry);
+            }
+        }
+        return false;
+    }
+
+    /** This sheet's quarantined logs ({@link #quarantineLog} / {@link #quarantineCopy}), newest first. */
+    public File[] quarantined(String sheetId) {
+        File[] parked = dir.listFiles((d, name) -> name.startsWith(sheetId + ".zdl.corrupt."));
+        if (parked == null) {
+            return new File[0];
+        }
+        Arrays.sort(parked, (a, b) -> b.getName().compareTo(a.getName()));
+        return parked;
+    }
+
+    /**
      * Moves a bad {@code .zdl} aside so open can heal without deleting ink.
      * Returns the quarantine path, or null when there was nothing to move.
      */
@@ -129,7 +165,7 @@ public class InkFileStore {
     }
 
     /** Null when missing. */
-    private static byte[] readFile(File file) throws IOException {
+    static byte[] readFile(File file) throws IOException {
         if (!file.exists()) {
             return null;
         }

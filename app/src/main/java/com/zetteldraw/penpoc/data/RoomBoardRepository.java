@@ -683,9 +683,20 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return null;
     }
 
-    /** Opens the sheet if this screen already knows a page height, then looks the id up. */
+    /**
+     * Looks the id up in this notebook, opening a closed sheet only when its log
+     * names the page: a link to a deleted page must not replay (and keep Ready)
+     * the whole library — that OOM'd every open of a notebook holding such a link.
+     */
     private PagePlace placeIn(String notebookId, String pageId) {
-        if (knownPageHeight > 0) {
+        if (knownPageHeight > 0 && !isSheetReady(notebookId)) {
+            try {
+                if (!ink.logMentions(NotebookPaper.sheetId(notebookId), pageId)) {
+                    return null;
+                }
+            } catch (IOException e) {
+                return null;
+            }
             ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         List<Board> list = pages(notebookId);
@@ -1628,20 +1639,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      */
     public void invalidateOpenSheet(String notebookId) {
         sheetStore.invalidate(notebookId);
-    }
-
-    /**
-     * Quarantine this notebook's {@code .zdl} (bytes kept) and install empty
-     * Ready so UI can open Create-only instead of the "Could not open sheet"
-     * dead end. Other notebooks untouched.
-     */
-    public boolean forceEmptyReady(String notebookId, int pageWidth, int pageHeight, String reason) {
-        if (pageWidth <= 0 || pageHeight <= 0) {
-            return false;
-        }
-        knownPageWidth = pageWidth;
-        knownPageHeight = pageHeight;
-        return sheetStore.forceEmptyReady(notebookId, pageWidth, pageHeight, reason);
     }
 
     /**

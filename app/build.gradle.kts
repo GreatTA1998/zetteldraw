@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v239: UI-scale top bar — Lasso reachable at Larger on Go 7.
-        versionCode = 239
-        versionName = "5.18"
+        // Tip v240: a link to a deleted page no longer replays the library (open OOM); parked ink restored.
+        versionCode = 240
+        versionName = "5.19"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
@@ -81,6 +81,8 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("zd.repoRoot", rootProject.projectDir.absolutePath)
+                // Device-sized heap for scripts/repro-library-open.sh (Boox: 192m).
+                System.getenv("ZD_TEST_HEAP")?.let { heap -> it.maxHeapSize = heap }
             }
         }
     }

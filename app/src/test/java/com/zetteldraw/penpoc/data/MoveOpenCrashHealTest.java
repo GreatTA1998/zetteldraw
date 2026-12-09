@@ -3,6 +3,7 @@ package com.zetteldraw.penpoc.data;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -81,12 +82,12 @@ public class MoveOpenCrashHealTest {
     }
 
     @Test
-    public void readLogThrowableQuarantinesAndOpensEmptyReady() throws Exception {
-        // v237 dead end: OOM/Error on read before heal recorded → ensure false →
-        // "Could not open sheet — tap a notebook" with no pages. Must quarantine
-        // bytes, install empty Ready, and write crash-state.
+    public void readLogOutOfMemoryLeavesInkUntouched() throws Exception {
+        // v238 quarantined on OOM: once the heap ran out, every healthy notebook
+        // opened next was swapped for an empty log. OOM says nothing about bytes.
         String pageId = UUID.randomUUID().toString();
         writeLog(drawer, zdlWithSlice(PAGE, pageId, PAGE));
+        byte[] before = readLog(drawer);
         repo.invalidateOpenSheet(drawer);
 
         ThrowingReadInkStore boom = new ThrowingReadInkStore(device.inkDir());
@@ -100,28 +101,46 @@ public class MoveOpenCrashHealTest {
         repo = new RoomBoardRepository(device.db, boom, new DirectoryMirror(device.mirrorDir()),
                 Runnable::run, Runnable::run, device.clock::get);
 
-        assertTrue(repo.ensureSheet(drawer, PAGE));
-        assertTrue(repo.isSheetReady(drawer));
-        assertTrue("empty Ready after read Throwable", repo.pages(drawer).isEmpty());
-        String report = CrashStateReport.read(device.root);
-        assertNotNull(report);
-        assertTrue(report.contains("open-Throwable") || report.contains("quarantine"));
-        File[] corrupt = device.inkDir().listFiles((dir, name) -> name.contains(".zdl.corrupt"));
-        assertTrue(corrupt != null && corrupt.length >= 1);
+        assertFalse(repo.ensureSheet(drawer, PAGE));
+        assertTrue(CrashStateReport.read(device.root).contains("ink untouched"));
+        assertTrue(java.util.Arrays.equals(before, readLog(drawer)));
+        assertEquals(0, device.inkDir().list((dir, name) -> name.contains(".zdl.corrupt")).length);
     }
 
     @Test
-    public void forceEmptyReadyOpensCreateOnlyWithoutWipingOtherNotebooks() throws Exception {
-        Board stay = createInked(null, "scratch");
-        writeLog(drawer, zdlWithSlice(PAGE, UUID.randomUUID().toString(), ABSURD_HEIGHT));
+    public void linkToDeletedPageDoesNotReplayTheLibrary() {
+        // v239 "Zetteldraw": its page linked to a deleted page, and labelling the
+        // link replayed every notebook into the heap until the process died.
+        String other = repo.createNotebook("Other").id();
+        assertTrue(repo.ensureSheet(other, PAGE));
+        Board kept = createInked(other, "other");
+        repo.invalidateOpenSheet(other);
+        long replays = RoomBoardRepository.logReplays.get();
+
+        assertNull(repo.placeOf(UUID.randomUUID().toString()));
+        assertFalse("closed notebook stays closed", repo.isSheetReady(other));
+        assertEquals(replays, RoomBoardRepository.logReplays.get());
+
+        BoardRepository.PagePlace place = repo.placeOf(kept.id);
+        assertEquals(other, place.notebookId());
+        assertEquals(0, place.index());
+    }
+
+    @Test
+    public void emptyLogWithQuarantinedInkIsRestored() throws Exception {
+        // What v238 left on Elton's device: live log empty, real ink parked beside it.
+        Board inked = createInked(drawer, "parked");
+        byte[] ink = readLog(drawer);
         repo.invalidateOpenSheet(drawer);
-        assertTrue(repo.forceEmptyReady(drawer, NotebookPaper.PAGE_WIDTH, PAGE, "test force"));
-        assertTrue(repo.isSheetReady(drawer));
-        assertTrue(repo.pages(drawer).isEmpty());
-        assertTrue(repo.ensureSheet(null, PAGE));
-        assertTrue("Scratchpad untouched",
-                repo.pages(null).stream().anyMatch(b -> stay.id.equals(b.id)));
-        assertNotNull(CrashStateReport.read(device.root));
+        File live = new File(device.inkDir(), NotebookPaper.sheetId(drawer) + ".zdl");
+        File parked = new File(device.inkDir(), live.getName() + ".corrupt." + System.currentTimeMillis());
+        assertTrue(live.renameTo(parked));
+        writeLog(drawer, NotebookPaper.empty(NotebookPaper.PAGE_WIDTH, PAGE).logBytes());
+
+        assertTrue(repo.ensureSheet(drawer, PAGE));
+        assertTrue(repo.pages(drawer).stream().anyMatch(b -> inked.id.equals(b.id)));
+        assertTrue(java.util.Arrays.equals(ink, readLog(drawer)));
+        assertTrue("parked copy kept", parked.isFile());
     }
 
     @Test

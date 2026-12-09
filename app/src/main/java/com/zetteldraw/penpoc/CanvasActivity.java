@@ -935,9 +935,8 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Open failed after last-resort empty Ready also failed: stay alive with
-     * tabs + empty chrome; never wipe the library. Prefer
-     * {@link #openEmptySafe} whenever quarantine→empty Ready can still run.
+     * Open failed (incl. OutOfMemoryError): stay alive with tabs + empty chrome
+     * and say so; never touch the notebook's ink.
      */
     private void escapeOpenFailure(Throwable cause) {
         Log.e(TAG, "open failed; staying on empty chrome", cause);
@@ -965,45 +964,12 @@ public final class CanvasActivity extends Activity {
         Toast.makeText(this, openFailureToast(cause), Toast.LENGTH_LONG).show();
     }
 
-    /** Precise toast from crash-state when present; never a silent dead end. */
+    /** Says why from the cause or crash-state; never a silent dead end. */
     private String openFailureToast(Throwable cause) {
-        String heal = CrashStateReport.last();
-        if (heal != null && !heal.isEmpty()) {
-            if (heal.contains("open-heal") || heal.contains("clamped-page")) {
-                return "Repaired damaged page(s) — see Settings → Launch log";
-            }
-            if (heal.contains("quarantine") || heal.contains("force-empty")
-                    || heal.contains("missing-file")) {
-                return "Sheet unreadable — opened empty; Launch log has details";
-            }
-            return "Could not open sheet — see Settings → Launch log";
-        }
-        String why = cause == null ? "unknown" : cause.getClass().getSimpleName();
-        return "Could not open sheet (" + why + ") — see Settings → Launch log";
-    }
-
-    /**
-     * Quarantine bad sheet → empty Ready → show Create-only chrome for this
-     * notebook. Returns false only when even empty Ready cannot install.
-     */
-    private boolean openEmptySafe(String id, String reason) {
-        if (!(repository instanceof RoomBoardRepository) || pageHeight <= 0) {
-            return false;
-        }
-        String notebook = notebookKey(id);
-        boolean ok = ((RoomBoardRepository) repository)
-                .forceEmptyReady(notebook, createPageWidth(), pageHeight, reason);
-        if (!ok) {
-            return false;
-        }
-        List<Board> pages = repository.pages(notebook);
-        ++loadGeneration;
-        shownGeneration = loadGeneration;
-        inkView.release(PageInkView.Hold.LOADING);
-        showReady(id, pages, 0);
-        firstListShown = true;
-        Toast.makeText(this, openFailureToast(null), Toast.LENGTH_LONG).show();
-        return true;
+        String why = cause + " " + CrashStateReport.last();
+        return why.contains("OutOfMemoryError")
+                ? "Not enough memory to open this notebook — its ink is untouched"
+                : "Could not open this notebook — its ink is untouched; Settings → Launch log has details";
     }
 
     /** Drops painted slots so a pending load cannot be mistaken for the open notebook. */
@@ -1141,16 +1107,9 @@ public final class CanvasActivity extends Activity {
                                     java.util.Collections.emptyList())));
                             return;
                         }
-                        // Last-resort empty Ready so the notebook still opens (Create-only)
-                        // instead of the "Could not open sheet" dead end with no pages.
                         main.post(() -> {
-                            if (generation != loadGeneration || isDestroyed()) {
-                                return;
-                            }
-                            IllegalStateException cause = new IllegalStateException(
-                                    "ensureSheet returned false for " + name);
-                            if (!openEmptySafe(id, "ensureSheet false for " + name)) {
-                                escapeOpenFailure(cause);
+                            if (generation == loadGeneration && !isDestroyed()) {
+                                escapeOpenFailure(new IllegalStateException("ensureSheet returned false for " + name));
                             }
                         });
                         return;
@@ -1168,10 +1127,7 @@ public final class CanvasActivity extends Activity {
                     Log.e(TAG, "page list load failed", e);
                     LaunchLog.mark("page list load failed: " + e);
                     main.post(() -> {
-                        if (generation != loadGeneration || isDestroyed()) {
-                            return;
-                        }
-                        if (!openEmptySafe(id, "page list load failed: " + e)) {
+                        if (generation == loadGeneration && !isDestroyed()) {
                             escapeOpenFailure(e);
                         }
                     });
@@ -1254,12 +1210,10 @@ public final class CanvasActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             }
         } catch (Throwable e) {
-            // Incl. OOM on layout/Bitmap — quarantine→empty Ready before escape.
+            // Incl. OOM on layout/Bitmap — say so; the ink on disk is fine.
             CrashStateReport.record(getFilesDir(),
                     "finishLoad failed for " + label(loaded.id()) + "\n" + e);
-            if (!openEmptySafe(loaded.id(), "finishLoad failed: " + e)) {
-                escapeOpenFailure(e);
-            }
+            escapeOpenFailure(e);
         }
     }
 
