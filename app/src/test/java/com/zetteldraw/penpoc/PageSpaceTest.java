@@ -105,6 +105,13 @@ public class PageSpaceTest {
 
     private static Board firstPage(View root) {
         ShadowLooper.idleMainLooper();
+        // Scratchpad cold-open already seeds one Create (+) page — use it.
+        // Do not click + here: that appends another page and bounded-scrolls.
+        List<Board> pages = ZettelData.repository(ApplicationProvider.getApplicationContext())
+                .scratchpadPages();
+        if (!pages.isEmpty()) {
+            return pages.get(0);
+        }
         ArrayList<View> create = new ArrayList<>();
         root.findViewsWithText(create, "Create new page", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
         create.get(0).performClick();

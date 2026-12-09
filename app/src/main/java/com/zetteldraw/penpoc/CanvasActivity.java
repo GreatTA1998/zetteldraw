@@ -1301,8 +1301,6 @@ public final class CanvasActivity extends Activity {
         commitDeleteUndo();
         String notebook = notebookKey(collectionId);
         boolean softTip = softLimitGate.noteCreate(notebook, repository.readyLogBytes(notebook));
-        // Keep Y so the new slice lands where + was — do not scroll + back under the stylus.
-        int keepScroll = effectiveScrollY();
         Board created = repository.createPage(notebook);
         if (created == null) {
             showHint(getString(R.string.create_page_failed), true);
@@ -1310,10 +1308,36 @@ public final class CanvasActivity extends Activity {
         }
         List<Board> pages = pagesIn(collectionId);
         ++loadGeneration;
-        showReady(collectionId, pages, keepScroll);
+        showReady(collectionId, pages, scrollAfterCreate(pages));
         if (softTip) {
             showBottomChip(true);
         }
+    }
+
+    /**
+     * Scroll the new page toward the viewport top, clamped so the next + stays
+     * below the fold (no accidental chain-create).
+     */
+    private int scrollAfterCreate(List<Board> pages) {
+        if (pages == null || pages.isEmpty()) {
+            return 0;
+        }
+        CollectionNav.PageLayout layout = pageLayout();
+        int pageTop = CollectionNav.scrollYBefore(pages, pages.size() - 1, layout);
+        int plusTop = CollectionNav.scrollYBefore(pages, pages.size(), layout);
+        return CollectionNav.createPageScrollY(pageTop, plusTop, contentViewportHeight());
+    }
+
+    /** Visible scroller height in content (page-pixel) units. */
+    private int contentViewportHeight() {
+        int px = scroller.getHeight();
+        if (px <= 0 && drawingArea != null) {
+            px = drawingArea.getHeight();
+        }
+        if (px <= 0) {
+            return Math.max(0, pageHeight);
+        }
+        return pageScale > 0f ? Math.round(px / pageScale) : px;
     }
 
     /**

@@ -137,6 +137,19 @@ public final class CollectionNav {
         return scroll;
     }
 
+    /**
+     * After Create (+): prefer the new page top at the viewport top, but never
+     * scroll far enough that the trailing + block's top enters the viewport.
+     * All values are content (page-pixel) coordinates.
+     */
+    public static int createPageScrollY(int pageTop, int plusTop, int viewportHeight) {
+        int ideal = Math.max(0, pageTop);
+        if (viewportHeight <= 0) {
+            return ideal;
+        }
+        return Math.min(ideal, Math.max(0, plusTop - viewportHeight));
+    }
+
     public String anchorPageId(List<Board> pages, int scrollY, PageLayout layout) {
         if (pages == null || pages.isEmpty() || layout == null) {
             return null;

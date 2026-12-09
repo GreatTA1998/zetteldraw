@@ -62,6 +62,24 @@ public class CollectionNavTest {
         assertEquals("count mismatch ⇒ first-open last page, not stale Y", 200, y);
     }
 
+    @Test
+    public void createPageScrollYPrefersPageTopWhenPlusStaysBelowFold() {
+        // pageTop=400, page 500 tall + gap → plusTop=900; viewport 500 → clamp 400.
+        assertEquals(400, CollectionNav.createPageScrollY(400, 900, 500));
+    }
+
+    @Test
+    public void createPageScrollYClampsWhenPageShorterThanViewport() {
+        // pageTop=400, short page → plusTop=550; viewport 500 → max 50.
+        assertEquals(50, CollectionNav.createPageScrollY(400, 550, 500));
+    }
+
+    @Test
+    public void createPageScrollYStaysZeroWhenPlusFitsInViewport() {
+        // First page of empty notebook: page at 0, plus below page still on-screen.
+        assertEquals(0, CollectionNav.createPageScrollY(0, 400, 500));
+    }
+
     private static List<Board> pages(int n) {
         ArrayList<Board> list = new ArrayList<>();
         for (int i = 0; i < n; i++) {
