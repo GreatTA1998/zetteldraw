@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v240: a link to a deleted page no longer replays the library (open OOM); parked ink restored.
-        versionCode = 240
-        versionName = "5.19"
+        // Tip v241: UI size options — Normal=pre-scale; font>density; 3-way chooser.
+        versionCode = 241
+        versionName = "5.20"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

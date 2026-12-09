@@ -217,7 +217,7 @@ public final class CanvasActivity extends Activity {
 
     @Override
     protected void attachBaseContext(Context newBase) {
-        // One place: densityDpi + fontScale from UiScale so chrome text/spacing/targets grow together.
+        // Normal = identity. Large/Larger bump font more than density (see UiScale).
         // Ink page gap uses system density (see onCreate) so page-space geometry stays put.
         super.attachBaseContext(UiScale.wrap(newBase));
     }
@@ -490,10 +490,9 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Scratchpad | chip (flex, ellipsize) | scrollable tools
-     * (hint | undo/redo | pen/eraser/lasso | settings).
-     * Chip yields width first; the tool strip scrolls so every control
-     * stays reachable when UiScale grows chrome on a narrow device.
+     * Top bar. {@link UiScale.Size#NORMAL} keeps the pre-UiScale layout
+     * (chip wrap + hint weight + tools as siblings). Large/Larger flex the
+     * chip and scroll the tool strip so every control stays reachable.
      */
     private LinearLayout buildTopBar() {
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
@@ -527,22 +526,12 @@ public final class CanvasActivity extends Activity {
             }
             return false;
         });
-        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        chipLp.gravity = Gravity.CENTER_VERTICAL;
-        bar.addView(activeNotebookButton, chipLp);
 
-        LinearLayout strip = row(Gravity.CENTER_VERTICAL);
         toolHint = new TextView(this);
         toolHint.setTextColor(Color.DKGRAY);
         toolHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         toolHint.setSingleLine(true);
         toolHint.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        hintLp.leftMargin = dp(8);
-        strip.addView(toolHint, hintLp);
 
         undoButton = iconButton(R.drawable.ic_undo, R.string.undo);
         redoButton = iconButton(R.drawable.ic_redo, R.string.redo);
@@ -577,26 +566,55 @@ public final class CanvasActivity extends Activity {
         });
         settingsButton = iconButton(R.drawable.ic_settings, R.string.settings);
         onTap(settingsButton, v -> toggleSettings());
-        strip.addView(undoButton, iconLp(0));
-        strip.addView(redoButton, iconLp(4));
-        strip.addView(rule(), barDividerLp());
-        strip.addView(penButton, iconLp(0));
-        strip.addView(eraserButton, iconLp(6));
-        strip.addView(lassoButton, iconLp(6));
-        strip.addView(rule(), barDividerLp());
-        strip.addView(settingsButton, iconLp(0));
 
-        HorizontalScrollView toolsScroll = new HorizontalScrollView(this);
-        toolsScroll.setHorizontalScrollBarEnabled(false);
-        toolsScroll.setFillViewport(true);
-        toolsScroll.addView(strip, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT));
-        // Weight 2 vs chip's 1: prefer giving the strip room; chip ellipsizes first.
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f);
-        scrollLp.gravity = Gravity.CENTER_VERTICAL;
-        bar.addView(toolsScroll, scrollLp);
+        boolean classic = UiScale.load(this) == UiScale.Size.NORMAL;
+        if (classic) {
+            // Pre-#65 structure: chip wrap, hint flex, tools as direct siblings.
+            bar.addView(activeNotebookButton, wrap());
+            LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            hintLp.leftMargin = dp(8);
+            bar.addView(toolHint, hintLp);
+            bar.addView(undoButton, iconLp(0));
+            bar.addView(redoButton, iconLp(4));
+            bar.addView(rule(), barDividerLp());
+            bar.addView(penButton, iconLp(0));
+            bar.addView(eraserButton, iconLp(6));
+            bar.addView(lassoButton, iconLp(6));
+            bar.addView(rule(), barDividerLp());
+            bar.addView(settingsButton, iconLp(0));
+        } else {
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            chipLp.gravity = Gravity.CENTER_VERTICAL;
+            bar.addView(activeNotebookButton, chipLp);
+
+            LinearLayout strip = row(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            hintLp.leftMargin = dp(8);
+            strip.addView(toolHint, hintLp);
+            strip.addView(undoButton, iconLp(0));
+            strip.addView(redoButton, iconLp(4));
+            strip.addView(rule(), barDividerLp());
+            strip.addView(penButton, iconLp(0));
+            strip.addView(eraserButton, iconLp(6));
+            strip.addView(lassoButton, iconLp(6));
+            strip.addView(rule(), barDividerLp());
+            strip.addView(settingsButton, iconLp(0));
+
+            HorizontalScrollView toolsScroll = new HorizontalScrollView(this);
+            toolsScroll.setHorizontalScrollBarEnabled(false);
+            toolsScroll.setFillViewport(true);
+            toolsScroll.addView(strip, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f);
+            scrollLp.gravity = Gravity.CENTER_VERTICAL;
+            bar.addView(toolsScroll, scrollLp);
+        }
         rebuildNotebookTabs(null);
         return bar;
     }
@@ -2731,9 +2749,8 @@ public final class CanvasActivity extends Activity {
                 : getString(R.string.settings_not_signed_in);
         box.addView(panelText(identity, 13));
 
-        Button uiSize = tinyButton(uiSizeLabel(UiScale.load(this)), 14);
-        onTap(uiSize, v -> cycleUiSize());
-        addSettingsAction(box, uiSize, dp(8));
+        addSettingsAction(box, panelText(getString(R.string.settings_ui_size_title), 13), dp(8));
+        addSettingsAction(box, buildUiSizeChooser(), dp(6));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
@@ -2858,19 +2875,92 @@ public final class CanvasActivity extends Activity {
         box.addView(row, lp);
     }
 
-    private String uiSizeLabel(UiScale.Size size) {
-        int res = switch (size) {
-            case LARGE -> R.string.settings_ui_size_large;
-            case LARGER -> R.string.settings_ui_size_larger;
-            default -> R.string.settings_ui_size_normal;
+    /**
+     * Three equal cards (Normal / Large / Larger), each with a live Aa + mini
+     * button sample sized from system density × that option's factors — so the
+     * preview is absolute, not relative to the current wrap. Selected = 2 dp
+     * black stroke + bold label; no animation.
+     */
+    private LinearLayout buildUiSizeChooser() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        UiScale.Size selected = UiScale.load(this);
+        UiScale.Size[] sizes = {
+                UiScale.Size.NORMAL, UiScale.Size.LARGE, UiScale.Size.LARGER
         };
-        return getString(R.string.settings_ui_size, getString(res));
+        int[] labels = {
+                R.string.settings_ui_size_normal,
+                R.string.settings_ui_size_large,
+                R.string.settings_ui_size_larger
+        };
+        for (int i = 0; i < sizes.length; i++) {
+            UiScale.Size size = sizes[i];
+            View card = uiSizeCard(getString(labels[i]), size, size == selected);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) {
+                lp.leftMargin = dp(6);
+            }
+            row.addView(card, lp);
+        }
+        return row;
     }
 
-    /** Cycle Normal → Large → Larger; recreate so Configuration wrap reapplies. */
-    private void cycleUiSize() {
-        UiScale.Size next = UiScale.load(this).next();
-        if (!UiScale.save(this, next)) {
+    private View uiSizeCard(String label, UiScale.Size size, boolean selected) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setMinimumHeight(dp(88));
+        card.setPadding(dp(6), dp(8), dp(6), dp(8));
+        card.setBackground(inkBox(6, selected ? 2 : 1));
+        card.setContentDescription(getString(R.string.settings_ui_size_option, label));
+
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+        title.setGravity(Gravity.CENTER_HORIZONTAL);
+        title.setSingleLine(true);
+        card.addView(title, matchWrap());
+
+        // Absolute preview from system metrics so each option shows its own size.
+        float sysScaled = Resources.getSystem().getDisplayMetrics().scaledDensity;
+        float sysDensity = Resources.getSystem().getDisplayMetrics().density;
+        TextView sample = new TextView(this);
+        sample.setText(R.string.settings_ui_size_sample);
+        sample.setTextColor(Color.BLACK);
+        sample.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                18f * sysScaled * UiScale.fontFactor(size));
+        sample.setGravity(Gravity.CENTER_HORIZONTAL);
+        sample.setPadding(0, dp(4), 0, dp(4));
+        card.addView(sample, matchWrap());
+
+        Button mini = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        mini.setText(R.string.settings_ui_size_sample_btn);
+        mini.setAllCaps(false);
+        mini.setTextColor(Color.BLACK);
+        mini.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                12f * sysScaled * UiScale.fontFactor(size));
+        mini.setMinHeight(0);
+        mini.setMinWidth(0);
+        int h = Math.max(dp(28), Math.round(32 * sysDensity * UiScale.densityFactor(size)));
+        mini.setMinimumHeight(h);
+        mini.setPadding(dp(8), 0, dp(8), 0);
+        mini.setBackground(inkBox(4, 1));
+        mini.setStateListAnimator(null);
+        mini.setClickable(false);
+        mini.setFocusable(false);
+        card.addView(mini, wrap());
+
+        onTap(card, v -> applyUiSize(size));
+        return card;
+    }
+
+    /** Persist size and recreate so {@link UiScale#wrap} reapplies; Settings reopens. */
+    private void applyUiSize(UiScale.Size size) {
+        if (!UiScale.save(this, size)) {
             return;
         }
         rememberOpenScroll();

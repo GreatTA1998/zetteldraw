@@ -5,28 +5,29 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 
 /**
- * Device-local chrome size: one named factor scales {@link Configuration#fontScale}
- * and {@code densityDpi} together so text, spacing, and touch targets grow as one.
- * Not synced / not in {@code .zdl}. Ink page space stays on unscaled pixels — see
- * {@link CanvasActivity} page gap + drawing-area width.
+ * Device-local chrome size. Text grows more than spacing: {@code fontScale}
+ * and a slight {@code densityDpi} nudge for Large/Larger. {@link Size#NORMAL}
+ * is an identity wrap — same Configuration as the base context, matching the
+ * pre-UiScale UI. Not synced / not in {@code .zdl}. Ink page space stays on
+ * unscaled pixels — see {@link CanvasActivity} page gap + drawing-area width.
  */
 public final class UiScale {
     public enum Size {
-        NORMAL("normal", 1f),
-        LARGE("large", 1.25f),
-        LARGER("larger", 1.5f);
+        /** Pre-scaling chrome: no Configuration override. */
+        NORMAL("normal", 1f, 1f),
+        /** Readable text bump; density barely moves so bars still fit. */
+        LARGE("large", 1.18f, 1.04f),
+        /** Stronger text; light density so Go 7 chrome still fits. */
+        LARGER("larger", 1.32f, 1.08f);
 
         final String key;
-        final float factor;
+        final float font;
+        final float density;
 
-        Size(String key, float factor) {
+        Size(String key, float font, float density) {
             this.key = key;
-            this.factor = factor;
-        }
-
-        Size next() {
-            Size[] all = values();
-            return all[(ordinal() + 1) % all.length];
+            this.font = font;
+            this.density = density;
         }
 
         static Size fromKey(String key) {
@@ -60,24 +61,24 @@ public final class UiScale {
         return true;
     }
 
-    public static float factor(Size size) {
-        return size.factor;
+    public static float fontFactor(Size size) {
+        return size.font;
     }
 
-    public static float factor(Context context) {
-        return load(context).factor;
+    public static float densityFactor(Size size) {
+        return size.density;
     }
 
-    /** Activity base context with density + fontScale multiplied by the saved size. */
+    /** Activity base context: Normal is a no-op; else font + light density. */
     public static Context wrap(Context base) {
-        float f = factor(base);
-        if (f == 1f) {
+        Size size = load(base);
+        if (size == Size.NORMAL) {
             return base;
         }
         Configuration cfg = new Configuration(base.getResources().getConfiguration());
-        cfg.fontScale = cfg.fontScale * f;
+        cfg.fontScale = cfg.fontScale * size.font;
         int dpi = base.getResources().getDisplayMetrics().densityDpi;
-        cfg.densityDpi = Math.max(1, Math.round(dpi * f));
+        cfg.densityDpi = Math.max(1, Math.round(dpi * size.density));
         return base.createConfigurationContext(cfg);
     }
 
