@@ -43,6 +43,8 @@ lib="$(cd "${1:?library dir}" && pwd)"
 links=""
 [[ -f "$lib/links.txt" ]] && links="$(paste -sd, "$lib/links.txt")"
 cd "$(dirname "$0")/.."
+# A JVM killed by OOM leaves Robolectric's copy of the library behind.
+trap 'rm -rf "${TMPDIR:-/tmp}"/robolectric-LibraryOpenHarnessTest_*' EXIT
 ZD_LIBRARY="$lib" ZD_OPEN="${2:-}" ZD_LINKS="$links" ZD_TEST_HEAP="${ZD_TEST_HEAP:-384m}" \
   ./gradlew :app:testDebugUnitTest --rerun --tests com.zetteldraw.penpoc.LibraryOpenHarnessTest -i --console=plain |
   grep -E "zd-harness|OutOfMemoryError|THREW|quarantined|ink changed|BUILD"
