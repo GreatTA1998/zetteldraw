@@ -183,15 +183,25 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const { deviceId, deviceLabel } = parseDeviceBody(req.body);
     const scope = scopeOf(req.principal);
     const backup = await backupStatus(deps.pool, deps.storage, scope);
+    if (!backup.ready_for_device_restore) {
+      const missing = backup.missing.length;
+      throw new BadRequest(
+        missing > 0
+          ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
+          : backup.boards_with_ink > 0
+            ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
+            : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
+      );
+    }
     try {
       const status = await prepareTransfer(
         deps.pool,
         req.principal.user.id,
         deviceId,
         deviceLabel,
-        backup.ready_for_device_restore,
+        true,
       );
-      return { ok: true, ...status };
+      return { ok: true, ...status, backup };
     } catch (err) {
       if (err instanceof NotLiveWriter) {
         throw err;

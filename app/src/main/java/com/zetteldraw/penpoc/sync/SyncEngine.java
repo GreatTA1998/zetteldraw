@@ -131,13 +131,15 @@ public final class SyncEngine {
     public Result prepareTransfer() throws IOException {
         GATE.lock();
         try {
-            // Re-PUT every local Ready blob first so cloud object storage matches
-            // the live Boox when prior store is empty/unreadable (R2 cutover / 402).
+            // Queue live Ready logs (outbox may be empty) then PUT blobs + push meta
+            // so Postgres ink_hash and R2 objects both match the Boox before handoff.
+            store.queueAllLiveLogsForUpload();
             uploadLocalInkBlobs();
             Result result = runLocked();
             if (result.blockedAsNonWriter) {
                 return result;
             }
+            uploadLocalInkBlobs();
             if (store.outboxSize() != 0) {
                 throw new IOException("Sync still has " + store.outboxSize()
                         + " change(s) waiting. Wait until caught up, then Prepare transfer again.");

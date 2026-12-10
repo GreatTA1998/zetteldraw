@@ -58,6 +58,16 @@ public interface SyncStore {
         return Map.of();
     }
 
+    /**
+     * Queue every live Ready log for upsert so Prepare can push current
+     * {@code ink_hash} meta alongside blob PUTs (outbox may be empty after sync).
+     *
+     * @return how many new outbox rows were added
+     */
+    default int queueAllLiveLogsForUpload() {
+        return 0;
+    }
+
     void markSynced(long now);
 
     int outboxSize();

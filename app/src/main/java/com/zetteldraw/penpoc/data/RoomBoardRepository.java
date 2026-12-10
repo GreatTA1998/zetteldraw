@@ -1067,6 +1067,30 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return out;
     }
 
+    @Override
+    public int queueAllLiveLogsForUpload() {
+        synchronized (lock) {
+            int[] added = {0};
+            db.runInTransaction(() -> {
+                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                    if (row.deletedAt != null || row.conflictOf != null || row.inkHash == null) {
+                        continue;
+                    }
+                    if (!ink.logFile(row.id).isFile()) {
+                        continue;
+                    }
+                    if (queueIfAbsent(OutboxEntry.LOG, row.id)) {
+                        added[0]++;
+                    }
+                }
+            });
+            if (added[0] > 0) {
+                LaunchLog.mark("queueAllLiveLogsForUpload added " + added[0] + " outbox rows");
+            }
+            return added[0];
+        }
+    }
+
     /**
      * Log blobs are verified and staged (fsync'd) before the lock is taken.
      * Remote BOARD ink is ignored — Hand-off requires Ready-cover; catch-up
