@@ -139,7 +139,8 @@ public final class SyncClient {
         String q = deviceId == null || deviceId.isEmpty()
                 ? ""
                 : "?device_id=" + URLEncoder.encode(deviceId, StandardCharsets.UTF_8.name());
-        HttpURLConnection conn = open("PUT", "/sync/blob/" + hash + q, READ_TIMEOUT_MS);
+        // Same headroom as GET — large Scratchpad upload on slow Wi‑Fi + cold Render.
+        HttpURLConnection conn = open("PUT", "/sync/blob/" + hash + q, BLOB_READ_TIMEOUT_MS);
         try {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/octet-stream");

@@ -3034,7 +3034,7 @@ public final class CanvasActivity extends Activity {
             } catch (Throwable e) {
                 // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
-                LaunchLog.mark("prepare failed: " + e);
+                LaunchLog.mark("prepare failed: " + SyncUserCopy.prepareFailureDetail(e));
                 err = SyncUserCopy.prepareFailure(CanvasActivity.this, e);
             }
             String message = err;
