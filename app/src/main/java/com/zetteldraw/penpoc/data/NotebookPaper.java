@@ -38,18 +38,8 @@ public final class NotebookPaper {
     public static final int MAX_SLICE_HEIGHT = 32_768;
 
     private static final byte[] MAGIC = {'Z', 'D', 'L'};
-    /**
-     * On-disk writer version. Keep equal to {@code shared/zdl/versions.json}
-     * {@code writerVersion}. Readers refuse anything outside {@link #SUPPORTED_VERSIONS}.
-     */
-    public static final int WRITER_VERSION = 2;
-    private static final int VERSION_LEGACY = 1; // sliceHeight + slices (no pageWidth)
-    private static final int VERSION = WRITER_VERSION; // pageWidth + sliceHeight + slices
-    /**
-     * Versions this reader accepts. Keep equal to {@code shared/zdl/versions.json}
-     * {@code supportedVersions}. Unknown version → loud error (never blank ink).
-     */
-    public static final int[] SUPPORTED_VERSIONS = {VERSION_LEGACY, WRITER_VERSION};
+    private static final int VERSION_LEGACY = 1; // sliceHeight + slices
+    private static final int VERSION = 2; // pageWidth + sliceHeight + slices
     private static final int OP_APPEND = 1;
     private static final int OP_DELETE = 2;
     private static final int OP_TRANSLATE = 3;
@@ -110,7 +100,7 @@ public final class NotebookPaper {
             throw new IOException("not a notebook ink log");
         }
         int version = bytes[3] & 0xff;
-        if (!supportedVersion(version)) {
+        if (version != VERSION && version != VERSION_LEGACY) {
             throw new IOException("unsupported notebook log " + version);
         }
         try {
@@ -1044,15 +1034,6 @@ public final class NotebookPaper {
             }
         }
         return -1;
-    }
-
-    private static boolean supportedVersion(int version) {
-        for (int supported : SUPPORTED_VERSIONS) {
-            if (supported == version) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private byte[] headerBytes() {

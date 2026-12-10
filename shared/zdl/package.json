@@ -5,22 +5,17 @@
   "type": "module",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "default": "./dist/index.js"
+      "types": "./dist/zdl.d.ts",
+      "import": "./dist/zdl.js",
+      "default": "./dist/zdl.js"
     },
     "./versions.json": "./versions.json"
   },
-  "files": [
-    "dist",
-    "versions.json",
-    "testdata"
-  ],
+  "files": ["dist", "versions.json", "testdata"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "test": "npm run build && vitest run"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

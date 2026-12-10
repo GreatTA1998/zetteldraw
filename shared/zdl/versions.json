@@ -1,16 +1,5 @@
 {
   "writerVersion": 2,
   "supportedVersions": [1, 2],
-  "legacyPageWidth": 1264,
-  "ops": {
-    "APPEND": 1,
-    "DELETE": 2,
-    "TRANSLATE": 3,
-    "TEAR": 4,
-    "EXTEND": 5
-  },
-  "tear": {
-    "DELETE": 1,
-    "WIPE": 2
-  }
+  "legacyPageWidth": 1264
 }

@@ -1,7 +1,4 @@
-/**
- * Companion ZDL reader — re-exports the canonical codec.
- * Do not redefine MAGIC / version / ops here; edit shared/zdl.
- */
+/** Companion ZDL reader — re-exports canonical codec. Edit shared/zdl. */
 export {
   ZdlFormatError,
   PAGE_WIDTH_PX,

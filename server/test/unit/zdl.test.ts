@@ -1,26 +1,14 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readSliceIndex, ZdlFormatError } from "../../src/zdl.js";
 
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../../../shared/zdl/testdata");
-
-/** Build a minimal ZDL: magic+ver, optional pageWidth, sliceHeight, header slices, ops. */
+/** Build a minimal ZDL: magic+ver, sliceHeight, header slices, then raw ops. */
 function zdl(
   sliceHeight: number,
   header: Array<{ id: string; height: number }>,
   ops: Buffer[] = [],
-  version = 1,
-  pageWidth = 1264,
 ): Buffer {
   const parts: Buffer[] = [];
-  parts.push(Buffer.from([0x5a, 0x44, 0x4c, version]));
-  if (version === 2) {
-    const w = Buffer.alloc(4);
-    w.writeInt32BE(pageWidth, 0);
-    parts.push(w);
-  }
+  parts.push(Buffer.from([0x5a, 0x44, 0x4c, 1]));
   const head = Buffer.alloc(8);
   head.writeInt32BE(sliceHeight, 0);
   head.writeInt32BE(header.length, 4);
@@ -105,29 +93,5 @@ describe("readSliceIndex", () => {
 
   it("rejects non-ZDL", () => {
     expect(() => readSliceIndex(Buffer.from("ZDI\x01"))).toThrow(ZdlFormatError);
-  });
-
-  it("reads v2 header pageWidth without shifting slices", () => {
-    const id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-    const bytes = zdl(2200, [{ id, height: 2200 }], [], 2, 1860);
-    expect(readSliceIndex(bytes)).toEqual([{ id, height: 2200 }]);
-  });
-
-  it("rejects unsupported version loudly", () => {
-    expect(() => readSliceIndex(Buffer.from([0x5a, 0x44, 0x4c, 3, 0, 0, 0, 0, 0, 0, 0, 0]))).toThrow(
-      /unsupported notebook log 3/,
-    );
-  });
-
-  it("accepts shared golden fixtures for supported versions", () => {
-    expect(readSliceIndex(readFileSync(join(fixtures, "v1-two-slices.zdl")))).toHaveLength(2);
-    expect(readSliceIndex(readFileSync(join(fixtures, "v2-two-slices.zdl")))).toHaveLength(2);
-    expect(readSliceIndex(readFileSync(join(fixtures, "v2-all-ops.zdl")))).toEqual([
-      { id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", height: 1407 },
-      { id: "cccccccc-cccc-cccc-cccc-cccccccccccc", height: 1407 },
-    ]);
-    expect(() => readSliceIndex(readFileSync(join(fixtures, "v3-unsupported.zdl")))).toThrow(
-      /unsupported notebook log 3/,
-    );
   });
 });

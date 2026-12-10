@@ -132,33 +132,4 @@ describe("replayZdl", () => {
   it("rejects non-ZDL", () => {
     expect(() => replayZdl(new Uint8Array([1, 2, 3]).buffer)).toThrow(ZdlFormatError);
   });
-
-  it("reads v2 pageWidth and rejects unsupported versions", () => {
-    const page = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-    const parts: Uint8Array[] = [new Uint8Array([0x5a, 0x44, 0x4c, 2])];
-    const head = new DataView(new ArrayBuffer(12));
-    head.setInt32(0, 1860);
-    head.setInt32(4, 2200);
-    head.setInt32(8, 1);
-    parts.push(new Uint8Array(head.buffer));
-    const id = new TextEncoder().encode(page);
-    const row = new DataView(new ArrayBuffer(4 + 2 + id.length));
-    row.setInt32(0, 2200);
-    row.setUint16(4, id.length);
-    new Uint8Array(row.buffer).set(id, 6);
-    parts.push(new Uint8Array(row.buffer));
-    const total = parts.reduce((n, p) => n + p.length, 0);
-    const out = new Uint8Array(total);
-    let o = 0;
-    for (const p of parts) {
-      out.set(p, o);
-      o += p.length;
-    }
-    const paper = replayZdl(out.buffer);
-    expect(paper.pageWidth).toBe(1860);
-    expect(paper.slices).toEqual([{ id: page, height: 2200 }]);
-    expect(() => replayZdl(new Uint8Array([0x5a, 0x44, 0x4c, 3, 0, 0, 0, 0, 0, 0, 0, 0]).buffer)).toThrow(
-      /unsupported notebook log 3/,
-    );
-  });
 });

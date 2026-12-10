@@ -1,23 +1,25 @@
 /**
- * Canonical Ready notebook ink log (.zdl) codec.
- * Matches {@code NotebookPaper} (device writer/reader). Web + sync import this module —
- * do not re-define MAGIC / version / ops elsewhere.
+ * Canonical Ready .zdl codec (device NotebookPaper layout).
+ * Web + sync import this — do not redefine MAGIC / version / ops elsewhere.
+ * Numbers must match ../versions.json (enforced by fixtures test).
  */
-
-import {
-  assertSupportedVersion,
-  LEGACY_PAGE_WIDTH,
-  OP,
-  PAGE_WIDTH_PX,
-  TEAR,
-  WRITER_VERSION,
-} from "./versions.js";
-
-export { LEGACY_PAGE_WIDTH, PAGE_WIDTH_PX, WRITER_VERSION };
 
 const MAGIC0 = 0x5a; // Z
 const MAGIC1 = 0x44; // D
 const MAGIC2 = 0x4c; // L
+/** On-disk versions this codec accepts. Unknown → loud error. */
+export const SUPPORTED_VERSIONS = Object.freeze([1, 2]);
+/** Version byte the device writer currently emits. */
+export const WRITER_VERSION = 2;
+/** Go 7 portrait width — default pageWidth for v1 logs. */
+export const PAGE_WIDTH_PX = 1264;
+export const LEGACY_PAGE_WIDTH = PAGE_WIDTH_PX;
+const OP_APPEND = 1;
+const OP_DELETE = 2;
+const OP_TRANSLATE = 3;
+const OP_TEAR = 4;
+const OP_EXTEND = 5;
+const TEAR_WIPE = 2;
 const STROKE_POINT_BYTES = 28;
 const BASE_WIDTH_PX = 5.91;
 
@@ -25,6 +27,12 @@ export class ZdlFormatError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ZdlFormatError";
+  }
+}
+
+export function assertSupportedVersion(version: number): void {
+  if (!(SUPPORTED_VERSIONS as readonly number[]).includes(version)) {
+    throw new ZdlFormatError(`unsupported notebook log ${version}`);
   }
 }
 
@@ -243,23 +251,12 @@ function originOf(heights: number[], index: number): number {
   return y;
 }
 
-function asView(bytes: ArrayBuffer | Uint8Array): DataView {
-  if (bytes instanceof Uint8Array) {
-    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  }
-  return new DataView(bytes);
-}
-
-function openLog(bytes: ArrayBuffer | Uint8Array): {
-  view: DataView;
-  version: number;
-  pageWidth: number;
-  sliceHeight: number;
-  heights: number[];
-  sliceIds: string[];
-  offset: number;
-} {
-  const view = asView(bytes);
+/** Full Ready replay — strokes + structure. */
+export function replayZdl(bytes: ArrayBuffer | Uint8Array): ZdlPaper {
+  const view =
+    bytes instanceof Uint8Array
+      ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new DataView(bytes);
   if (
     view.byteLength < 12 ||
     view.getUint8(0) !== MAGIC0 ||
@@ -269,10 +266,8 @@ function openLog(bytes: ArrayBuffer | Uint8Array): {
     throw new ZdlFormatError("not a notebook ink log");
   }
   const version = view.getUint8(3);
-  try {
-    assertSupportedVersion(version);
-  } catch (err) {
-    throw new ZdlFormatError(err instanceof Error ? err.message : String(err));
+  if (!(SUPPORTED_VERSIONS as readonly number[]).includes(version)) {
+    throw new ZdlFormatError(`unsupported notebook log ${version}`);
   }
   let o = 4;
   let pageWidth = PAGE_WIDTH_PX;
@@ -300,17 +295,6 @@ function openLog(bytes: ArrayBuffer | Uint8Array): {
     heights.push(height);
     sliceIds.push(id.id);
   }
-  return { view, version, pageWidth, sliceHeight, heights, sliceIds, offset: o };
-}
-
-/** Full Ready replay — strokes + structure. */
-export function replayZdl(bytes: ArrayBuffer | Uint8Array): ZdlPaper {
-  const opened = openLog(bytes);
-  const { view, pageWidth, sliceHeight } = opened;
-  const heights = opened.heights;
-  const sliceIds = opened.sliceIds;
-  let o = opened.offset;
-  const bytesForOps = view.buffer;
 
   let strokes: PaperStroke[] = [];
 
@@ -366,7 +350,7 @@ export function replayZdl(bytes: ArrayBuffer | Uint8Array): ZdlPaper {
 
   const applyTear = (slice: number, kind: number, newIds: string[]) => {
     cut(slice, newIds);
-    if (kind !== TEAR.WIPE) closeGap(slice);
+    if (kind !== TEAR_WIPE) closeGap(slice);
   };
 
   while (o + 5 <= view.byteLength) {
@@ -379,23 +363,23 @@ export function replayZdl(bytes: ArrayBuffer | Uint8Array): ZdlPaper {
     const end = o + len;
     o = end;
     try {
-      const payload = new DataView(bytesForOps, view.byteOffset + start, len);
+      const payload = new DataView(view.buffer, view.byteOffset + start, len);
       let p = 0;
-      if (op === OP.APPEND) {
+      if (op === OP_APPEND) {
         const { stroke } = readStroke(payload, 0);
         strokes.push(stroke);
-      } else if (op === OP.DELETE) {
+      } else if (op === OP_DELETE) {
         const { ids } = readIds(payload, 0);
         const gone = new Set(ids);
         strokes = strokes.filter((s) => !gone.has(s.id));
-      } else if (op === OP.TRANSLATE) {
+      } else if (op === OP_TRANSLATE) {
         const ids = readIds(payload, 0);
         p = ids.next;
         const dx = payload.getFloat32(p);
         const dy = payload.getFloat32(p + 4);
         const want = new Set(ids.ids);
         strokes = strokes.map((s) => (want.has(s.id) ? translateStroke(s, dx, dy) : s));
-      } else if (op === OP.TEAR) {
+      } else if (op === OP_TEAR) {
         if (len < 5) throw new ZdlFormatError("truncated tear");
         const kind = payload.getUint8(0);
         const slice = payload.getInt32(1);
@@ -403,7 +387,7 @@ export function replayZdl(bytes: ArrayBuffer | Uint8Array): ZdlPaper {
         if (slice >= 0 && slice < heights.length) {
           applyTear(slice, kind, newIds);
         }
-      } else if (op === OP.EXTEND) {
+      } else if (op === OP_EXTEND) {
         const id = readId(payload, 0);
         p = id.next;
         if (p + 4 > len) throw new ZdlFormatError("truncated extend");
@@ -450,57 +434,66 @@ export function indexOfSliceId(paper: ZdlPaper, id: string): number {
 }
 
 /**
- * Live page order: header slices, then EXTEND appends, minus TEAR deletes
- * (wipe keeps the empty slice). Stroke ops skipped by length.
+ * Live page order: header slices + EXTEND − TEAR deletes (wipe keeps empty).
+ * Stroke ops skipped by length.
  */
 export function readSliceIndex(bytes: ArrayBuffer | Uint8Array): ZdlSlice[] {
-  const opened = openLog(bytes);
-  const { view } = opened;
-  const slices: ZdlSlice[] = opened.sliceIds.map((id, i) => ({
-    id,
-    height: opened.heights[i],
-  }));
-  let o = opened.offset;
-
+  const view =
+    bytes instanceof Uint8Array
+      ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new DataView(bytes);
+  if (
+    view.byteLength < 12 ||
+    view.getUint8(0) !== MAGIC0 ||
+    view.getUint8(1) !== MAGIC1 ||
+    view.getUint8(2) !== MAGIC2
+  ) {
+    throw new ZdlFormatError("not a notebook ink log");
+  }
+  const version = view.getUint8(3);
+  assertSupportedVersion(version);
+  let o = 4;
+  if (version === WRITER_VERSION) o += 4; // pageWidth
+  o += 4; // sliceHeight
+  const sliceCount = view.getInt32(o);
+  o += 4;
+  if (sliceCount < 0 || sliceCount > 100_000) {
+    throw new ZdlFormatError(`bad slice count ${sliceCount}`);
+  }
+  const slices: ZdlSlice[] = [];
+  for (let i = 0; i < sliceCount; i++) {
+    if (o + 4 > view.byteLength) throw new ZdlFormatError("truncated slice height");
+    const height = view.getInt32(o);
+    o += 4;
+    if (height <= 0) throw new ZdlFormatError("bad slice height");
+    const id = readId(view, o);
+    o = id.next;
+    slices.push({ id: id.id, height });
+  }
   while (o + 5 <= view.byteLength) {
     const op = view.getUint8(o);
     o += 1;
     const len = view.getInt32(o);
     o += 4;
-    if (len < 0 || o + len > view.byteLength) {
-      // Crash mid-append: keep good prefix (same as NotebookPaper.replay).
-      break;
-    }
+    if (len < 0 || o + len > view.byteLength) break;
     const payload = new DataView(view.buffer, view.byteOffset + o, len);
     o += len;
-    if (op === OP.APPEND || op === OP.DELETE || op === OP.TRANSLATE) {
-      continue;
-    }
-    if (op === OP.EXTEND) {
+    if (op === OP_APPEND || op === OP_DELETE || op === OP_TRANSLATE) continue;
+    if (op === OP_EXTEND) {
       const id = readId(payload, 0);
       let p = id.next;
-      if (p + 4 > len) {
-        throw new ZdlFormatError("truncated extend");
-      }
+      if (p + 4 > len) throw new ZdlFormatError("truncated extend");
       const height = payload.getInt32(p);
-      if (height <= 0) {
-        throw new ZdlFormatError("bad extend height");
-      }
+      if (height <= 0) throw new ZdlFormatError("bad extend height");
       slices.push({ id: id.id, height });
       continue;
     }
-    if (op === OP.TEAR) {
-      if (len < 5) {
-        throw new ZdlFormatError("truncated tear");
-      }
+    if (op === OP_TEAR) {
+      if (len < 5) throw new ZdlFormatError("truncated tear");
       const kind = payload.getUint8(0);
       const slice = payload.getInt32(1);
-      if (slice < 0 || slice >= slices.length) {
-        continue;
-      }
-      if (kind !== TEAR.WIPE) {
-        slices.splice(slice, 1);
-      }
+      if (slice < 0 || slice >= slices.length) continue;
+      if (kind !== TEAR_WIPE) slices.splice(slice, 1);
       continue;
     }
     throw new ZdlFormatError(`bad log op ${op}`);
