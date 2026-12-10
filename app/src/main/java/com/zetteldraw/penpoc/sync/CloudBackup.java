@@ -24,7 +24,10 @@ import java.nio.file.Files;
  * overwrite or delete a backup.
  */
 public final class CloudBackup implements InkCompaction.Uploader {
-    /** Intended production host after NS cutover: {@code https://backup.zetteldraw.com}. */
+    /**
+     * Drop-box Worker base — keep in lockstep with {@code server/src/storage-config.ts}
+     * {@code DEFAULT_BACKUP_BASE}. Intended after NS cutover: {@code https://backup.zetteldraw.com}.
+     */
     static final String BASE = "https://zetteldraw-backup.eltonlin1998.workers.dev";
 
     private final String uploadUrl;

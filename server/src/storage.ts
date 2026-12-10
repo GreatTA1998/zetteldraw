@@ -50,14 +50,8 @@ export class BlobStoreInkAdapter implements InkStorage {
   }
 
   async get(hash: string): Promise<Buffer> {
-    try {
-      return Buffer.from(await this.store.get(hash));
-    } catch (err) {
-      if (err instanceof MissingBlobError) {
-        throw new Error(err.message);
-      }
-      throw err;
-    }
+    // Preserve MissingBlobError so web routes can distinguish miss vs transport.
+    return Buffer.from(await this.store.get(hash));
   }
 
   async ensureBucket(): Promise<void> {
