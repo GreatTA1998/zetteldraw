@@ -1,0 +1,16 @@
+name = "zetteldraw-sync"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[[r2_buckets]]
+binding = "INK"
+bucket_name = "zetteldraw-ink"
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "c2b0613503a342ebad7245c0832cabe2"
+
+# Secrets (wrangler secret put / CF API): SESSION_SECRET, GOOGLE_CLIENT_IDS, DEVICE_TOKENS
+# Optional: same SESSION_SECRET as Render so zd1 tokens work during dual-run.
