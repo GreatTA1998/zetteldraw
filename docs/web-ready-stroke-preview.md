@@ -12,8 +12,8 @@ After Ready-only page lists, `/web/thumbs|renders` and `Thumbnailer` still decod
 | --- | --- |
 | Server | Structure index (`readSliceIndex`) + `GET /web/notebooks/:id/ink` → raw Ready `.zdl` |
 | Browser | `web/src/lib/zdl-paper.ts` full replay (APPEND/DELETE/TRANSLATE/TEAR/EXTEND) + canvas draw |
-| Lists | Text-only page cells (no thumb images) |
-| Viewer | Canvas stroke preview for the open page (and neighbor peeks) |
+| Lists | Ready `.zdl` canvas on page cards (shared `paperCache`; no ZDI thumbs) |
+| Viewer | Same canvas SoT for the open page (and neighbor peeks) |
 
 **Tradeoff vs prior ZDL→PNG measure (+532 server TEAR port):** TEAR geometry lives in the **client** (not counted in tip prod LOC `app/src/main` + `server/src`). Server deletes Thumbnailer / `@napi-rs/canvas` render / `/web/thumbs|renders`. One ink SoT: the Ready log. Optional baked PNG/WebP remains a secondary codec later if needed — do not resurrect ZDI thumbs.
 

@@ -2,6 +2,7 @@
 
 import { memo } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PageInkCanvas } from "@/components/page-ink-canvas";
 import { pageLinkLabel, type Page } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -30,36 +31,56 @@ interface CardProps {
   index: number;
   total: number;
   compact: boolean;
+  /** Proxied Ready `.zdl` URL; one fetch shared across cards via paperCache. */
+  inkUrl: string | null;
   onOpen: (index: number) => void;
 }
 
 /**
- * Text-only list cell — ink preview lives in the page viewer (Ready .zdl canvas),
- * not a parallel thumb image SoT.
+ * Page list cell with Ready `.zdl` stroke preview (same SoT as the page viewer).
+ * Compact (many-column) mode stays text-only for density.
  */
-export const PageCard = memo(function PageCard({ page, index, total, compact, onOpen }: CardProps) {
+export const PageCard = memo(function PageCard({
+  page,
+  index,
+  total,
+  compact,
+  inkUrl,
+  onOpen,
+}: CardProps) {
   const links = page.links ?? [];
   return (
     <button
       type="button"
       onClick={() => onOpen(index)}
       className={cn(
-        "group relative flex w-full flex-col items-start justify-end overflow-hidden rounded-sm border border-neutral-200/80 bg-background text-left transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground",
-        compact ? "min-h-10 px-1.5 py-1" : "min-h-14 px-2 py-1.5",
+        "group relative flex w-full flex-col items-start justify-end overflow-hidden rounded-sm border border-neutral-200/80 bg-white text-left transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground",
+        compact ? "min-h-10 px-1.5 py-1" : "min-h-14",
       )}
       style={compact ? undefined : { aspectRatio: PAGE_ASPECT }}
       aria-label={`Open page ${index + 1} of ${total}`}
     >
+      {!compact && inkUrl ? (
+        <PageInkCanvas
+          inkUrl={inkUrl}
+          pageId={page.id}
+          compact
+          quiet
+          className="absolute inset-0 size-full"
+        />
+      ) : null}
       <span
         className={cn(
-          "tabular-nums text-neutral-600",
-          compact ? "text-[0.65rem]" : "text-sm font-medium text-neutral-800",
+          "z-10 tabular-nums",
+          compact
+            ? "text-[0.65rem] text-neutral-600"
+            : "absolute left-2 top-1.5 rounded-sm bg-white/85 px-1 text-sm font-medium text-neutral-800",
         )}
       >
         {index + 1}
       </span>
       {!compact && links.length > 0 && (
-        <span className="mt-auto max-w-full truncate text-left text-[0.65rem] text-neutral-500">
+        <span className="absolute bottom-1.5 left-2 z-10 max-w-[85%] truncate rounded-sm bg-white/85 px-1 text-left text-[0.65rem] text-neutral-500">
           {pageLinkLabel(links[0])}
           {links.length > 1 ? ` · +${links.length - 1}` : ""}
         </span>
