@@ -2998,6 +2998,7 @@ public final class CanvasActivity extends Activity {
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
         statusLine.setVisibility(View.VISIBLE);
         statusLine.setText(R.string.settings_prepare_transfer_working);
+        showFeedback(getString(R.string.settings_prepare_transfer_working), 120_000);
         if (!prepareTransferInFlight.compareAndSet(false, true)) return;
         final int generation = settingsGeneration;
         prepare.setEnabled(false);
@@ -3011,7 +3012,20 @@ public final class CanvasActivity extends Activity {
                 store.ensureUnsyncedQueued();
                 SyncEngine.Result r = new SyncEngine(
                         store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis).prepareTransfer();
+                        cfg, System::currentTimeMillis).prepareTransfer(line -> {
+                    if (line == null || line.isEmpty()) {
+                        return;
+                    }
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || generation != settingsGeneration) {
+                            showFeedback(line, 120_000);
+                            return;
+                        }
+                        statusLine.setVisibility(View.VISIBLE);
+                        statusLine.setText(line);
+                        showFeedback(line, 120_000);
+                    });
+                });
                 if (r.blockedAsNonWriter) {
                     blocked = true;
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
@@ -3052,6 +3066,7 @@ public final class CanvasActivity extends Activity {
                     return;
                 }
                 statusLine.setText(shown);
+                showFeedback(shown, errUi ? 8000 : 5000);
                 prepare.setEnabled(errUi && !wasBlocked);
                 prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
                 if (errUi && wasBlocked) { dismissOverlay(); showSettings(); }

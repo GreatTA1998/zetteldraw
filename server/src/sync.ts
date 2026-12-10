@@ -364,9 +364,18 @@ export async function pull(
     blobs[hash] = bytes.toString("base64");
   };
   for (const row of logs) {
-    if (row.ink_hash && row.deleted_at === null) {
-      await loadBlob(row.ink_hash, "notebook_log", row.id);
+    if (!row.ink_hash || row.deleted_at !== null) {
+      continue;
     }
+    // Conflict shelves are history. After storage cutover their bytes may be gone;
+    // never block live pull / Prepare on them. Restore-critical paths only use
+    // conflict_of IS NULL (backup-status / Ready cover).
+    if (row.conflict_of != null) {
+      if (!(await storage.has(row.ink_hash))) {
+        continue;
+      }
+    }
+    await loadBlob(row.ink_hash, "notebook_log", row.id);
   }
   return {
     schema_version: schemaVersion,

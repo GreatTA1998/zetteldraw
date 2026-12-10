@@ -22,8 +22,9 @@ public final class SyncClient {
     /** Long enough for a Render free instance to wake from sleep (~30-60 s) on the first request. */
     private static final int READ_TIMEOUT_MS = 90_000;
     /** Scratchpad primary is ~17 MiB; slow Wi‑Fi + cold Render needs headroom. */
-    private static final int BLOB_READ_TIMEOUT_MS = 300_000;
+    private static final int BLOB_READ_TIMEOUT_MS = 180_000;
     private static final int BLOB_GET_ATTEMPTS = 3;
+    private static final int BLOB_PUT_ATTEMPTS = 3;
 
     private final SyncConfig config;
     /** Local Room / shared contract version. */
@@ -148,6 +149,32 @@ public final class SyncClient {
         if (file == null || !file.isFile()) {
             throw new IOException("missing blob file for " + hash);
         }
+        IOException last = null;
+        for (int attempt = 1; attempt <= BLOB_PUT_ATTEMPTS; attempt++) {
+            try {
+                putBlobOnce(hash, file, deviceId);
+                return;
+            } catch (SessionExpired | SchemaMismatch | NotLiveWriter e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                if (attempt == BLOB_PUT_ATTEMPTS || !retryableBlobPut(e)) {
+                    break;
+                }
+                LaunchLog.mark("blob PUT retry " + attempt + "/" + BLOB_PUT_ATTEMPTS
+                        + " " + hash.substring(0, 12) + ": " + e.getMessage());
+                try {
+                    Thread.sleep(1_000L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw last != null ? last : new IOException("PUT /sync/blob/" + hash + " failed");
+    }
+
+    private void putBlobOnce(String hash, File file, String deviceId) throws IOException {
         String q = deviceId == null || deviceId.isEmpty()
                 ? ""
                 : "?device_id=" + URLEncoder.encode(deviceId, StandardCharsets.UTF_8.name());
@@ -180,6 +207,18 @@ public final class SyncClient {
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** Timeouts / 5xx / reset — not hash mismatch or 4xx client errors. */
+    private static boolean retryableBlobPut(IOException e) {
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (msg.contains("hash changed") || msg.contains("blob too large")) {
+            return false;
+        }
+        if (msg.contains(" -> 4") && !msg.contains(" -> 408") && !msg.contains(" -> 429")) {
+            return false;
+        }
+        return true;
     }
 
     /** Download a raw ink blob omitted from pull JSON (large notebook logs). */
