@@ -2,11 +2,13 @@ const REPO = process.env.ZD_APK_REPO ?? "GreatTA1998/zetteldraw";
 const ASSET = "zetteldraw.apk";
 /** Gradle debug builds are often uploaded under this basename by mistake. */
 const ASSET_ALIASES = ["app-debug.apk"];
-const META_TTL_MS = 5 * 60 * 1000;
-
 /**
  * Public tip mirror — durable tip blob on Cloudflare R2 (Worker front door).
  * workers.dev until tip.zetteldraw.com NS cutover; override via env anytime.
+ *
+ * Do not cache tag/size across requests: publish uploads the APK before
+ * release.json, and a 5‑minute process cache stamped v245 while already
+ * streaming the new body (split-brain on /apk).
  */
 const DEFAULT_MIRROR_APK =
   "https://zetteldraw-tip.eltonlin1998.workers.dev/zetteldraw.apk";
@@ -20,8 +22,6 @@ type Release = { tag: string; url: string; size: number | null };
 type GhAsset = { name: string; size: number; browser_download_url: string };
 type GhRelease = { tag_name: string; assets: GhAsset[] };
 type MirrorMeta = { tag?: string; sha256?: string; filename?: string; size?: number };
-
-let cached: { release: Release; at: number } | null = null;
 
 function githubHeaders(): HeadersInit {
   const headers: Record<string, string> = {
@@ -137,15 +137,11 @@ async function fromGithub(): Promise<Release> {
 }
 
 async function latestRelease(): Promise<Release> {
-  if (cached && Date.now() - cached.at < META_TTL_MS) return cached.release;
-  let release: Release;
   try {
-    release = await fromMirror();
+    return await fromMirror();
   } catch {
-    release = await fromGithub();
+    return await fromGithub();
   }
-  cached = { release, at: Date.now() };
-  return release;
 }
 
 function apkHeaders(release: Release, length: string | null): Headers {
@@ -161,7 +157,6 @@ function apkHeaders(release: Release, length: string | null): Headers {
 }
 
 function unavailable(error: unknown): Response {
-  cached = null;
   const message = error instanceof Error ? error.message : String(error);
   return new Response(`The Zetteldraw APK is unavailable right now (${message}). Try again in a minute.\n`, {
     status: 502,
@@ -169,13 +164,20 @@ function unavailable(error: unknown): Response {
   });
 }
 
+/** Prefer the tip Worker's release header when proxying so tag cannot lag the body. */
+function releaseForUpstream(release: Release, upstream: Headers): Release {
+  const tag = upstream.get("x-zetteldraw-release")?.trim();
+  return tag && tag !== release.tag ? { ...release, tag } : release;
+}
+
 export async function apkGet(): Promise<Response> {
   try {
     const release = await latestRelease();
     const upstream = await fetch(release.url, { headers: { "user-agent": "zetteldraw-web" }, cache: "no-store" });
     if (!upstream.ok || !upstream.body) throw new Error(`asset download ${upstream.status}`);
-    const length = upstream.headers.get("content-length") ?? (release.size ? String(release.size) : null);
-    return new Response(upstream.body, { status: 200, headers: apkHeaders(release, length) });
+    const tagged = releaseForUpstream(release, upstream.headers);
+    const length = upstream.headers.get("content-length") ?? (tagged.size ? String(tagged.size) : null);
+    return new Response(upstream.body, { status: 200, headers: apkHeaders(tagged, length) });
   } catch (error) {
     return unavailable(error);
   }
@@ -184,12 +186,15 @@ export async function apkGet(): Promise<Response> {
 export async function apkHead(): Promise<Response> {
   try {
     const release = await latestRelease();
-    let length = release.size ? String(release.size) : null;
-    if (!length) {
-      const probe = await fetch(release.url, { method: "HEAD", cache: "no-store" });
-      length = probe.headers.get("content-length");
-    }
-    return new Response(null, { status: 200, headers: apkHeaders(release, length) });
+    const probe = await fetch(release.url, {
+      method: "HEAD",
+      headers: { "user-agent": "zetteldraw-web" },
+      cache: "no-store",
+    });
+    if (!probe.ok) throw new Error(`asset head ${probe.status}`);
+    const tagged = releaseForUpstream(release, probe.headers);
+    const length = probe.headers.get("content-length") ?? (tagged.size ? String(tagged.size) : null);
+    return new Response(null, { status: 200, headers: apkHeaders(tagged, length) });
   } catch (error) {
     return unavailable(error);
   }
