@@ -207,7 +207,7 @@ export class WorkerInkStorage implements InkStorage {
         "content-type": "application/octet-stream",
         "content-length": String(bytes.length),
       }),
-      body: bytes,
+      body: new Uint8Array(bytes),
     });
     if (res.status === 201 || res.status === 204) {
       return;
