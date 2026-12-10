@@ -1091,6 +1091,65 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    @Override
+    public List<HeldLiveLog> heldLiveLogs() {
+        ArrayList<HeldLiveLog> out = new ArrayList<>();
+        synchronized (lock) {
+            db.runInTransaction(() -> {
+                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                    if (row.deletedAt != null || row.conflictOf != null) {
+                        continue;
+                    }
+                    File file = ink.logFile(row.id);
+                    if (!file.isFile() || file.length() == 0) {
+                        continue;
+                    }
+                    try {
+                        String hash = InkFileStore.sha256File(file);
+                        if (!hash.equals(row.inkHash)) {
+                            row.inkHash = hash;
+                            row.inkBytes = file.length();
+                            row.updatedAt = System.currentTimeMillis();
+                            dao.upsertNotebookLog(row);
+                        }
+                        out.add(new HeldLiveLog(row.id, hash));
+                    } catch (IOException e) {
+                        LaunchLog.mark("heldLiveLogs hash failed " + row.id + ": " + e.getMessage());
+                    }
+                }
+            });
+        }
+        return out;
+    }
+
+    @Override
+    public int tombstoneLiveLogsMissingFiles() {
+        synchronized (lock) {
+            int[] n = {0};
+            long now = System.currentTimeMillis();
+            db.runInTransaction(() -> {
+                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                    if (row.deletedAt != null || row.conflictOf != null) {
+                        continue;
+                    }
+                    File file = ink.logFile(row.id);
+                    if (file.isFile() && file.length() > 0) {
+                        continue;
+                    }
+                    row.deletedAt = now;
+                    row.updatedAt = now;
+                    dao.upsertNotebookLog(row);
+                    queueIfAbsent(OutboxEntry.LOG, row.id);
+                    n[0]++;
+                }
+            });
+            if (n[0] > 0) {
+                LaunchLog.mark("tombstoneLiveLogsMissingFiles " + n[0]);
+            }
+            return n[0];
+        }
+    }
+
     /**
      * Log blobs are verified and staged (fsync'd) before the lock is taken.
      * Remote BOARD ink is ignored — Hand-off requires Ready-cover; catch-up

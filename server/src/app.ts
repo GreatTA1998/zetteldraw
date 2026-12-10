@@ -9,7 +9,16 @@ import {
 } from "./accounts.js";
 import { AuthService, issueAccessToken, type AuthPrincipal } from "./auth.js";
 import type { InkStorage } from "./storage.js";
-import { logHeads, pull, push, sha256Hex, type SyncScope } from "./sync.js";
+import {
+  logHeads,
+  pull,
+  push,
+  reconcilePrepareLiveLogs,
+  sha256Hex,
+  tombstoneUnreadableLiveLogs,
+  type HeldLiveLog,
+  type SyncScope,
+} from "./sync.js";
 import { BadRequest, parsePushBody } from "./validate.js";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { backupStatus } from "./web.js";
@@ -53,6 +62,28 @@ function parseDeviceBody(body: { device_id?: unknown; device_label?: unknown } |
   const deviceLabel = typeof body?.device_label === "string" ? body.device_label.trim() : "";
   if (!deviceId) throw new BadRequest("device_id is required");
   return { deviceId, deviceLabel };
+}
+
+/** Optional Prepare SoT list from tip v255+. Null = older tip (server tombstones unreadable only). */
+function parseHeldLogs(raw: unknown): HeldLiveLog[] | null {
+  if (raw == null) {
+    return null;
+  }
+  if (!Array.isArray(raw)) {
+    throw new BadRequest("held_logs must be an array");
+  }
+  return raw.map((row, i) => {
+    if (!row || typeof row !== "object") {
+      throw new BadRequest(`held_logs[${i}] must be an object`);
+    }
+    const id = typeof (row as { id?: unknown }).id === "string"
+      ? (row as { id: string }).id.trim()
+      : "";
+    const ink_hash = typeof (row as { ink_hash?: unknown }).ink_hash === "string"
+      ? (row as { ink_hash: string }).ink_hash.trim()
+      : "";
+    return { id, ink_hash };
+  });
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -176,24 +207,40 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   /** Live Boox: drain outbox on device, then call this to unlock web Hand off. */
-  app.post<{ Body: { device_id?: unknown; device_label?: unknown } }>("/sync/prepare-transfer", async (req) => {
+  app.post<{
+    Body: {
+      device_id?: unknown;
+      device_label?: unknown;
+      held_logs?: unknown;
+    };
+  }>("/sync/prepare-transfer", async (req) => {
     if (req.principal?.kind !== "google") {
       throw new Forbidden("Google sign-in required to Prepare transfer");
     }
     const { deviceId, deviceLabel } = parseDeviceBody(req.body);
     const scope = scopeOf(req.principal);
-    const backup = await backupStatus(deps.pool, deps.storage, scope);
-    if (!backup.ready_for_device_restore) {
-      const missing = backup.missing.length;
-      throw new BadRequest(
-        missing > 0
-          ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
-          : backup.boards_with_ink > 0
-            ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
-            : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
-      );
-    }
+    const held = parseHeldLogs(req.body?.held_logs);
     try {
+      // Boox SoT: drop cloud live Ready rows whose bytes are gone (post–Storage
+      // cutover zombies), or fully align to held_logs when the tip sends them.
+      const reconcile = held
+        ? await reconcilePrepareLiveLogs(deps.pool, deps.storage, scope, held)
+        : {
+            held: 0,
+            aligned: 0,
+            tombstoned: await tombstoneUnreadableLiveLogs(deps.pool, deps.storage, scope),
+          };
+      const backup = await backupStatus(deps.pool, deps.storage, scope);
+      if (!backup.ready_for_device_restore) {
+        const missing = backup.missing.length;
+        throw new BadRequest(
+          missing > 0
+            ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
+            : backup.boards_with_ink > 0
+              ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
+              : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
+        );
+      }
       const status = await prepareTransfer(
         deps.pool,
         req.principal.user.id,
@@ -201,9 +248,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         deviceLabel,
         true,
       );
-      return { ok: true, ...status, backup };
+      return { ok: true, ...status, backup, reconcile };
     } catch (err) {
       if (err instanceof NotLiveWriter) {
+        throw err;
+      }
+      if (err instanceof BadRequest) {
         throw err;
       }
       throw new BadRequest(err instanceof Error ? err.message : "Prepare transfer failed");

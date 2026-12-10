@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc.sync;
 
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.InkFileStore;
+import com.zetteldraw.penpoc.data.SyncStore;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -273,12 +274,35 @@ public final class SyncClient {
     /**
      * Live Boox: after outbox is empty, mark transfer prepared so web Hand off unlocks.
      * Server also requires cloud backup-status ready.
+     *
+     * @param heldLogs on-disk Ready logs (id + content hash) — Boox SoT for restore-critical
      */
-    JSONObject prepareTransfer(String deviceId, String deviceLabel) throws IOException {
-        return postDevice("/sync/prepare-transfer", deviceId, deviceLabel);
+    JSONObject prepareTransfer(String deviceId, String deviceLabel,
+                               java.util.List<SyncStore.HeldLiveLog> heldLogs) throws IOException {
+        try {
+            org.json.JSONArray held = new org.json.JSONArray();
+            if (heldLogs != null) {
+                for (SyncStore.HeldLiveLog row : heldLogs) {
+                    if (row == null || row.id() == null || row.inkHash() == null) {
+                        continue;
+                    }
+                    held.put(new JSONObject()
+                            .put("id", row.id())
+                            .put("ink_hash", row.inkHash()));
+                }
+            }
+            JSONObject body = new JSONObject()
+                    .put("device_id", deviceId)
+                    .put("device_label", deviceLabel == null ? "" : deviceLabel)
+                    .put("held_logs", held);
+            return request("POST", "/sync/prepare-transfer",
+                    body.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException("/sync/prepare-transfer body", e);
+        }
     }
 
-    /** POST JSON with device_id + device_label (claim-writer / prepare-transfer). */
+    /** POST JSON with device_id + device_label (claim-writer). */
     private JSONObject postDevice(String path, String deviceId, String deviceLabel) throws IOException {
         try {
             JSONObject body = new JSONObject()

@@ -142,9 +142,14 @@ public final class SyncEngine {
         GATE.lock();
         tolerateMissingInkPull = true;
         try {
-            // Queue live Ready logs (outbox may be empty) then PUT blobs + push meta
-            // so Postgres ink_hash and R2 objects both match the Boox before handoff.
+            // Boox SoT: drop local Ready rows with no file, repair hashes, PUT blobs,
+            // push meta, then tell the server which logs this device still holds.
             emit(onProgress, "Queuing notebooks…");
+            int gone = store.tombstoneLiveLogsMissingFiles();
+            if (gone > 0) {
+                LaunchLog.mark("prepare tombstoned " + gone + " live log(s) with no file");
+            }
+            java.util.List<SyncStore.HeldLiveLog> held = store.heldLiveLogs();
             store.queueAllLiveLogsForUpload();
             uploadLocalInkBlobs(onProgress);
             emit(onProgress, "Syncing changes…");
@@ -152,13 +157,14 @@ public final class SyncEngine {
             if (result.blockedAsNonWriter) {
                 return result;
             }
+            held = store.heldLiveLogs();
             uploadLocalInkBlobs(onProgress);
             if (store.outboxSize() != 0) {
                 throw new IOException("Sync still has " + store.outboxSize()
                         + " change(s) waiting. Wait until caught up, then Prepare transfer again.");
             }
             emit(onProgress, "Confirming backup…");
-            client.prepareTransfer(config.deviceId(), deviceLabel());
+            client.prepareTransfer(config.deviceId(), deviceLabel(), held);
             return result;
         } finally {
             tolerateMissingInkPull = false;
