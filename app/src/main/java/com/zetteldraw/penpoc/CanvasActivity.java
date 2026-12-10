@@ -2812,16 +2812,17 @@ public final class CanvasActivity extends Activity {
         int padSide = maxW - footW >= dp(20) ? dp(10) : Math.max(dp(4), (maxW - footW) / 2);
         box.setPadding(padSide, dp(12), padSide, dp(12));
         int width = Math.min(Math.max(footW + padSide * 2, dp(280)), maxW);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
+        final int maxH = Math.max(dp(240), Math.round(root.getHeight() * 0.78f));
+        ScrollView scroll = new ScrollView(this) {
+            @Override protected void onMeasure(int w, int h) {
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+            }
+        };
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         scroll.addView(box, new FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT));
-        int maxH = Math.max(dp(240), Math.round(root.getHeight() * 0.78f));
-        scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
         FrameLayout.LayoutParams scrollLp = anchoredLp(settingsButton, scroll);
         scrollLp.width = width;
-        scrollLp.height = Math.min(maxH, Math.max(dp(160), scroll.getMeasuredHeight()));
+        scrollLp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
         showOverlay(scroll, scrollLp, root);
     }
 
