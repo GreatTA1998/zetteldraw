@@ -7,7 +7,9 @@ import android.content.Context;
 import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewParent;
+import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
+import android.widget.SeekBar;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -51,14 +53,18 @@ public class UiScaleChromeFitTest {
     @Test
     public void chromeFitsAndToolsReachableAtEverySize() throws Exception {
         for (UiScale.Size size : UiScale.Size.values()) {
-            assertFit(size);
+            assertFit(size, false);
         }
+        // Largest + bold: densest chrome still fits Go 7.
+        assertFit(UiScale.Size.LARGEST, true);
     }
 
-    private static void assertFit(UiScale.Size size) throws Exception {
+    private static void assertFit(UiScale.Size size, boolean bold) throws Exception {
         Context app = ApplicationProvider.getApplicationContext();
         app.getSharedPreferences(UiScale.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
         UiScale.save(app, size);
+        UiScale.saveBold(app, bold);
+        String label = size.key + (bold ? "+bold" : "");
 
         ActivityController<CanvasActivity> c = Robolectric.buildActivity(CanvasActivity.class).setup();
         ShadowLooper.idleMainLooper();
@@ -79,7 +85,7 @@ public class UiScaleChromeFitTest {
                 (View) field(activity, "settingsButton"),
         };
         for (View tool : strip) {
-            assertTrue(size.key + " " + tool.getContentDescription() + " reachable",
+            assertTrue(label + " " + tool.getContentDescription() + " reachable",
                     bringFullyOnScreen(tool));
         }
 
@@ -88,7 +94,13 @@ public class UiScaleChromeFitTest {
         showSettings.invoke(activity);
         ShadowLooper.idleMainLooper();
         View overlay = (View) field(activity, "overlay");
-        assertFits(size.key + " settings", overlay, rootW, rootH);
+        assertFits(label + " settings", overlay, rootW, rootH);
+        SeekBar sizeBar = findSeekBar(overlay);
+        assertTrue(label + " settings SeekBar present", sizeBar != null);
+        assertTrue(label + " SeekBar ticks == sizes",
+                sizeBar.getMax() == UiScale.Size.values().length - 1);
+        assertTrue(label + " SeekBar at " + size.key,
+                sizeBar.getProgress() == size.ordinal());
 
         Method dismiss = CanvasActivity.class.getDeclaredMethod("dismissOverlay");
         dismiss.setAccessible(true);
@@ -100,17 +112,33 @@ public class UiScaleChromeFitTest {
         showFeedback.invoke(activity, "couldn’t share that page");
         ShadowLooper.idleMainLooper();
         View chip = (View) field(activity, "deleteUndoBar");
-        assertTrue(size.key + " feedback chip visible", chip.getVisibility() == View.VISIBLE);
-        assertFits(size.key + " feedback chip", chip, rootW, rootH);
+        assertTrue(label + " feedback chip visible", chip.getVisibility() == View.VISIBLE);
+        assertFits(label + " feedback chip", chip, rootW, rootH);
 
         Method showSwitcher = CanvasActivity.class.getDeclaredMethod("showNotebookSwitcher");
         showSwitcher.setAccessible(true);
         showSwitcher.invoke(activity);
         ShadowLooper.idleMainLooper();
         overlay = (View) field(activity, "overlay");
-        assertFits(size.key + " notebook menu", overlay, rootW, rootH);
+        assertFits(label + " notebook menu", overlay, rootW, rootH);
 
         c.pause().stop().destroy();
+    }
+
+    private static SeekBar findSeekBar(View view) {
+        if (view instanceof SeekBar) {
+            return (SeekBar) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                SeekBar found = findSeekBar(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static void assertFits(String label, View view, int rootW, int rootH) {

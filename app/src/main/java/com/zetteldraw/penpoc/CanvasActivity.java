@@ -51,6 +51,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -2846,42 +2847,82 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Apple Display &amp; Text Size style: small A · ticks · large A, one preview
-     * line, Bold text checkbox. No per-size cards.
+     * Display &amp; Text Size: small A · snap SeekBar · large A; one preview;
+     * Bold. Apply size only on thumb release (no recreate while dragging).
      */
     private LinearLayout buildUiSizeSection() {
         LinearLayout section = new LinearLayout(this);
         section.setOrientation(LinearLayout.VERTICAL);
-
         section.addView(panelText(getString(R.string.settings_ui_size_title), 13), matchWrap());
 
-        LinearLayout slider = new LinearLayout(this);
-        slider.setOrientation(LinearLayout.HORIZONTAL);
-        slider.setGravity(Gravity.CENTER_VERTICAL);
-        slider.setPadding(0, dp(4), 0, dp(2));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(4), 0, dp(2));
 
         TextView smallA = new TextView(this);
         smallA.setText(R.string.settings_ui_size_sample);
         smallA.setTextColor(Color.BLACK);
         smallA.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         smallA.setPadding(0, 0, dp(6), 0);
-        slider.addView(smallA, wrap());
+        row.addView(smallA, wrap());
 
+        UiScale.Size[] sizes = UiScale.Size.values();
         UiScale.Size selected = UiScale.load(this);
-        for (UiScale.Size size : UiScale.Size.values()) {
-            TextView tick = new TextView(this);
-            tick.setText(size == selected ? "●" : "○");
-            tick.setTextColor(Color.BLACK);
-            tick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-            tick.setGravity(Gravity.CENTER);
-            tick.setMinHeight(dp(40));
-            tick.setMinWidth(dp(40));
-            tick.setContentDescription(getString(R.string.settings_ui_size_option, getString(size.label)));
-            onTap(tick, v -> applyUiChrome(size, UiScale.bold(this)));
-            LinearLayout.LayoutParams tickLp = new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            slider.addView(tick, tickLp);
-        }
+        float sysScaled = Resources.getSystem().getDisplayMetrics().scaledDensity;
+        TextView preview = new TextView(this);
+        preview.setText(R.string.settings_ui_size_preview);
+        preview.setTextColor(Color.BLACK);
+        preview.setTextSize(TypedValue.COMPLEX_UNIT_PX, 16f * sysScaled * selected.font);
+        preview.setTypeface(Typeface.DEFAULT, UiScale.bold(this) ? Typeface.BOLD : Typeface.NORMAL);
+        preview.setSingleLine(true);
+        preview.setEllipsize(TextUtils.TruncateAt.END);
+        preview.setPadding(0, dp(4), 0, dp(2));
+
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(sizes.length - 1);
+        bar.setProgress(selected.ordinal());
+        bar.setKeyProgressIncrement(1);
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        bar.setMinHeight(dp(40));
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(Color.BLACK);
+        track.setSize(-1, dp(2));
+        track.setCornerRadius(dp(1));
+        bar.setProgressDrawable(new InsetDrawable(track, 0, dp(18), 0, dp(18)));
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.WHITE);
+        thumb.setStroke(dp(2), Color.BLACK);
+        thumb.setSize(dp(22), dp(22));
+        bar.setThumb(thumb);
+        bar.setSplitTrack(false);
+        GradientDrawable tick = new GradientDrawable();
+        tick.setColor(Color.BLACK);
+        tick.setSize(dp(2), dp(8));
+        bar.setTickMark(tick);
+        bar.setContentDescription(getString(R.string.settings_ui_size_title));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int i = Math.max(0, Math.min(progress, sizes.length - 1));
+                preview.setTextSize(TypedValue.COMPLEX_UNIT_PX, 16f * sysScaled * sizes[i].font);
+                seekBar.setContentDescription(getString(R.string.settings_ui_size_option,
+                        getString(sizes[i].label)));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                int i = Math.max(0, Math.min(seekBar.getProgress(), sizes.length - 1));
+                seekBar.setProgress(i);
+                applyUiChrome(sizes[i], UiScale.bold(CanvasActivity.this));
+            }
+        });
+        row.addView(bar, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView largeA = new TextView(this);
         largeA.setText(R.string.settings_ui_size_sample);
@@ -2889,23 +2930,12 @@ public final class CanvasActivity extends Activity {
         largeA.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         largeA.setTypeface(Typeface.DEFAULT_BOLD);
         largeA.setPadding(dp(6), 0, 0, 0);
-        slider.addView(largeA, wrap());
+        row.addView(largeA, wrap());
 
-        LinearLayout.LayoutParams sliderLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sliderLp.topMargin = dp(2);
-        section.addView(slider, sliderLp);
-
-        float sysScaled = Resources.getSystem().getDisplayMetrics().scaledDensity;
-        TextView preview = new TextView(this);
-        preview.setText(R.string.settings_ui_size_preview);
-        preview.setTextColor(Color.BLACK);
-        preview.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-                16f * sysScaled * selected.font);
-        preview.setTypeface(Typeface.DEFAULT, UiScale.bold(this) ? Typeface.BOLD : Typeface.NORMAL);
-        preview.setSingleLine(true);
-        preview.setEllipsize(TextUtils.TruncateAt.END);
-        preview.setPadding(0, dp(4), 0, dp(2));
+        rowLp.topMargin = dp(2);
+        section.addView(row, rowLp);
         section.addView(preview, matchWrap());
 
         CheckBox bold = new CheckBox(this);
@@ -2915,7 +2945,7 @@ public final class CanvasActivity extends Activity {
         bold.setChecked(UiScale.bold(this));
         bold.setMinHeight(dp(44));
         bold.setPadding(0, dp(2), 0, 0);
-        bold.setOnCheckedChangeListener((buttonView, isChecked) -> applyUiChrome(UiScale.load(this), isChecked));
+        bold.setOnCheckedChangeListener((b, on) -> applyUiChrome(UiScale.load(this), on));
         section.addView(bold, matchWrap());
         return section;
     }

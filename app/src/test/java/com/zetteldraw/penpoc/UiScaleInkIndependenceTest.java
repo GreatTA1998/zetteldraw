@@ -6,6 +6,8 @@ import static org.junit.Assert.assertTrue;
 import android.app.Application;
 import android.content.Context;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.SeekBar;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -98,24 +100,52 @@ public class UiScaleInkIndependenceTest {
 
     @Test
     @Config(qualifiers = "w632dp-h840dp-xhdpi")
-    public void settingsTicksAndBoldTextSaveTheChoice() throws Exception {
+    public void settingsSeekBarAndBoldTextSaveTheChoice() throws Exception {
         Context app = ApplicationProvider.getApplicationContext();
-        for (String tap : new String[]{"UI size Normal", "UI size Largest", "Bold text"}) {
-            ActivityController<CanvasActivity> c = Robolectric.buildActivity(CanvasActivity.class).setup();
-            ShadowLooper.idleMainLooper();
-            Method show = CanvasActivity.class.getDeclaredMethod("showSettings");
-            show.setAccessible(true);
-            show.invoke(c.get());
-            ShadowLooper.idleMainLooper();
-            View root = c.get().getWindow().getDecorView();
-            View target = tap.startsWith("UI size") ? NavClicks.byDescription(root, tap) : text(root, tap);
-            assertTrue(tap, target != null);
-            target.performClick();
-            ShadowLooper.idleMainLooper();
-            c.get().finish();
-        }
+        ActivityController<CanvasActivity> c = Robolectric.buildActivity(CanvasActivity.class).setup();
+        ShadowLooper.idleMainLooper();
+        Method show = CanvasActivity.class.getDeclaredMethod("showSettings");
+        show.setAccessible(true);
+        show.invoke(c.get());
+        ShadowLooper.idleMainLooper();
+        View root = c.get().getWindow().getDecorView();
+        SeekBar bar = seekBar(root);
+        assertTrue("UI size SeekBar", bar != null);
+        bar.setProgress(UiScale.Size.LARGEST.ordinal());
+        // Release applies (drag does not recreate continuously).
+        Field listener = SeekBar.class.getDeclaredField("mOnSeekBarChangeListener");
+        listener.setAccessible(true);
+        ((SeekBar.OnSeekBarChangeListener) listener.get(bar)).onStopTrackingTouch(bar);
+        ShadowLooper.idleMainLooper();
+        // Recreate reopens settings; toggle Bold on the new activity.
+        ActivityController<CanvasActivity> c2 = Robolectric.buildActivity(CanvasActivity.class).setup();
+        ShadowLooper.idleMainLooper();
+        show.invoke(c2.get());
+        ShadowLooper.idleMainLooper();
+        View bold = text(c2.get().getWindow().getDecorView(), "Bold text");
+        assertTrue(bold != null);
+        bold.performClick();
+        ShadowLooper.idleMainLooper();
+        c2.get().finish();
+        c.get().finish();
         assertEquals(UiScale.Size.LARGEST, UiScale.load(app));
         assertTrue(UiScale.bold(app));
+    }
+
+    private static SeekBar seekBar(View view) {
+        if (view instanceof SeekBar) {
+            return (SeekBar) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                SeekBar found = seekBar(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static View text(View view, String text) {
