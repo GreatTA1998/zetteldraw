@@ -65,7 +65,7 @@ public class MoveOpenCrashHealTest {
         // Top hypothesis: post-move dest .zdl replays but a slice height is absurd
         // enough that layout/Bitmap alloc dies — every open of that notebook crashes.
         String pageId = UUID.randomUUID().toString();
-        writeLog(drawer, zdlWithSlice(PAGE, pageId, ABSURD_HEIGHT));
+        writeLog(drawer, zdl(PAGE, new String[]{pageId}, new int[]{ABSURD_HEIGHT}));
 
         repo.invalidateOpenSheet(drawer);
         assertTrue("open must Ready after heal", repo.ensureSheet(drawer, PAGE));
@@ -83,7 +83,7 @@ public class MoveOpenCrashHealTest {
         // v238 quarantined on OOM: once the heap ran out, every healthy notebook
         // opened next was swapped for an empty log. OOM says nothing about bytes.
         String pageId = UUID.randomUUID().toString();
-        writeLog(drawer, zdlWithSlice(PAGE, pageId, PAGE));
+        writeLog(drawer, zdl(PAGE, new String[]{pageId}, new int[]{PAGE}));
         byte[] before = readLog(drawer);
         repo.invalidateOpenSheet(drawer);
 
@@ -143,10 +143,8 @@ public class MoveOpenCrashHealTest {
     @Test
     public void duplicateSliceIdsOnDestHealsAndOpens() throws Exception {
         String id = UUID.randomUUID().toString();
-        byte[] once = zdlWithSlice(PAGE, id, PAGE);
-        // Two identical headers concatenated is not valid; craft one header with
-        // two slices sharing an id (corrupt Move / double-append shape).
-        writeLog(drawer, zdlWithDuplicateIds(PAGE, id));
+        // One header with two slices sharing an id (corrupt Move / double-append shape).
+        writeLog(drawer, zdl(PAGE, new String[]{id, id}, new int[]{PAGE, PAGE}));
 
         repo.invalidateOpenSheet(drawer);
         assertTrue(repo.ensureSheet(drawer, PAGE));
@@ -155,6 +153,44 @@ public class MoveOpenCrashHealTest {
         assertEquals(id, pages.get(0).id);
         assertTrue("open says it repaired", pages.get(0).paper.healedOnOpen);
         assertEquals("preimage kept", 1, parkedCount());
+    }
+
+    @Test
+    public void sliceHealKeepsEveryPagesInkOnItsPage() throws Exception {
+        // Absurd first page, a duplicate of it, then a healthy page: each stroke must
+        // still sit on its own page after the heal, the duplicate's on the kept copy.
+        int absurd = 40_000;
+        NotebookPaper paper = NotebookPaper.replay(zdl(PAGE, new String[]{"a", "a", "b", "c"},
+                new int[]{absurd, PAGE, PAGE, PAGE}));
+        paper.appendStroke(TestInk.stroke(10f, 40f, 4));
+        paper.appendStroke(TestInk.stroke(10f, absurd + 60f, 4));
+        paper.appendStroke(TestInk.stroke(10f, absurd + PAGE + 80f, 4));
+        paper.appendStroke(TestInk.stroke(10f, absurd + 2 * PAGE + 100f, 4));
+
+        assertEquals(2, paper.healDamagedSlices().size());
+
+        assertEquals(3, paper.sliceCount());
+        assertEquals(PAGE, paper.heightAt(0));
+        float[] firstY = new float[4];
+        for (int i = 0; i < 4; i++) {
+            firstY[i] = paper.strokes().get(i).points.get(0).y;
+        }
+        assertEquals(40f, firstY[0], 0f);
+        assertEquals("duplicate's ink lands on the kept page", 60f, firstY[1], 0f);
+        assertEquals(PAGE + 80f, firstY[2], 0f);
+        assertEquals(2 * PAGE + 100f, firstY[3], 0f);
+        assertEquals("heal is in the log", 3, NotebookPaper.replay(paper.bytes()).sliceCount());
+    }
+
+    @Test
+    public void clampAloneKeepsLaterPagesInkOnTheirPages() throws Exception {
+        NotebookPaper paper = NotebookPaper.replay(zdl(PAGE, new String[]{"a", "b"}, new int[]{40_000, PAGE}));
+        paper.appendStroke(TestInk.stroke(10f, 40_080f, 4));
+
+        assertEquals(1, paper.healDamagedSlices().size());
+
+        assertEquals(1, paper.sliceIndexAt(paper.strokes().get(0).points.get(0).y));
+        assertEquals(PAGE + 80f, paper.strokes().get(0).points.get(0).y, 0f);
     }
 
     @Test
@@ -263,33 +299,19 @@ public class MoveOpenCrashHealTest {
         }
     }
 
-    /** One-slice ZDL v2 with a chosen height (may be absurd). */
-    private static byte[] zdlWithSlice(int sliceHeight, String id, int height) {
-        byte[] idBytes = id.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buf = ByteBuffer.allocate(64 + idBytes.length).order(ByteOrder.BIG_ENDIAN);
+    /** ZDL v2 header with the given slices (heights may be absurd, ids may repeat). */
+    private static byte[] zdl(int sliceHeight, String[] ids, int[] heights) {
+        ByteBuffer buf = ByteBuffer.allocate(64 + 128 * ids.length).order(ByteOrder.BIG_ENDIAN);
         buf.put((byte) 'Z').put((byte) 'D').put((byte) 'L').put((byte) 2);
         buf.putInt(NotebookPaper.PAGE_WIDTH);
         buf.putInt(sliceHeight);
-        buf.putInt(1);
-        buf.putInt(height);
-        buf.putShort((short) idBytes.length);
-        buf.put(idBytes);
-        return java.util.Arrays.copyOf(buf.array(), buf.position());
-    }
-
-    private static byte[] zdlWithDuplicateIds(int sliceHeight, String id) {
-        byte[] idBytes = id.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buf = ByteBuffer.allocate(128 + 2 * idBytes.length).order(ByteOrder.BIG_ENDIAN);
-        buf.put((byte) 'Z').put((byte) 'D').put((byte) 'L').put((byte) 2);
-        buf.putInt(NotebookPaper.PAGE_WIDTH);
-        buf.putInt(sliceHeight);
-        buf.putInt(2);
-        buf.putInt(sliceHeight);
-        buf.putShort((short) idBytes.length);
-        buf.put(idBytes);
-        buf.putInt(sliceHeight);
-        buf.putShort((short) idBytes.length);
-        buf.put(idBytes);
+        buf.putInt(ids.length);
+        for (int i = 0; i < ids.length; i++) {
+            byte[] idBytes = ids[i].getBytes(StandardCharsets.UTF_8);
+            buf.putInt(heights[i]);
+            buf.putShort((short) idBytes.length);
+            buf.put(idBytes);
+        }
         return java.util.Arrays.copyOf(buf.array(), buf.position());
     }
 

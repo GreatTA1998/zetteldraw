@@ -167,74 +167,46 @@ public final class NotebookPaper {
      */
     public ArrayList<String> healDamagedSlices() {
         ArrayList<String> notes = new ArrayList<>();
-        HashSet<String> seen = new HashSet<>();
         ArrayList<Integer> keepH = new ArrayList<>(heights.size());
         ArrayList<String> keepIds = new ArrayList<>(heights.size());
-        boolean dropAny = false;
-        boolean clamped = false;
         for (int i = 0; i < heights.size(); i++) {
             String id = sliceIds.get(i);
             int height = heights.get(i);
-            if (id == null || id.isEmpty() || !seen.add(id)) {
+            if (id == null || id.isEmpty() || keepIds.contains(id)) {
                 notes.add("quarantined-page:" + (id == null || id.isEmpty() ? ("index-" + i) : id)
                         + " (duplicate-or-empty-id)");
-                dropAny = true;
                 continue;
             }
             if (height <= 0 || height > MAX_SLICE_HEIGHT) {
                 // Corrupt Move tails used multi‑tens‑of‑millions; clamp to the
                 // notebook's normal page height (capped), never to MAX alone —
                 // MAX (32k) still OOMs one ARGB slice bitmap on Boox open.
-                int safe = Math.max(1, Math.min(sliceHeight, MAX_SLICE_HEIGHT));
-                notes.add("clamped-page:" + id + " height " + height + "→" + safe);
-                height = safe;
-                clamped = true;
+                height = Math.max(1, Math.min(sliceHeight, MAX_SLICE_HEIGHT));
+                notes.add("clamped-page:" + id + " height " + heights.get(i) + "→" + height);
             }
             keepH.add(height);
             keepIds.add(id);
         }
-        if (!dropAny && !clamped) {
+        if (notes.isEmpty()) {
             return notes;
         }
-        if (dropAny) {
-            float[] tops = new float[keepH.size()];
-            float y = 0f;
-            for (int i = 0; i < keepH.size(); i++) {
-                tops[i] = y;
-                y += keepH.get(i);
-            }
-            float oldY = 0f;
-            float[] oldTops = new float[heights.size()];
-            for (int i = 0; i < heights.size(); i++) {
-                oldTops[i] = oldY;
-                oldY += heights.get(i);
-            }
-            ArrayList<InkRenderer.InkStroke> keptStrokes = new ArrayList<>();
-            for (InkRenderer.InkStroke stroke : strokes) {
-                if (stroke == null || stroke.points == null || stroke.points.isEmpty()) {
-                    continue;
+        // A stroke rides with the page of its first point, so later pages keep their
+        // ink and a dropped duplicate's ink lands on the kept page with that id.
+        ArrayList<InkRenderer.InkStroke> kept = new ArrayList<>(strokes.size());
+        for (InkRenderer.InkStroke stroke : strokes) {
+            int was = stroke.points.isEmpty() ? -1 : sliceIndexAt(stroke.points.get(0).y);
+            int now = was < 0 ? -1 : keepIds.indexOf(sliceIds.get(was));
+            if (now >= 0) {
+                float top = 0f;
+                for (int i = 0; i < now; i++) {
+                    top += keepH.get(i);
                 }
-                float sy = stroke.points.get(0).y;
-                int oldSlice = -1;
-                for (int i = 0; i < heights.size(); i++) {
-                    float top = oldTops[i];
-                    float bottom = top + heights.get(i);
-                    if (sy >= top && sy < bottom) {
-                        oldSlice = i;
-                        break;
-                    }
-                }
-                String oldId = oldSlice >= 0 ? sliceIds.get(oldSlice) : null;
-                int newIndex = oldId == null ? -1 : keepIds.indexOf(oldId);
-                if (newIndex < 0) {
-                    continue;
-                }
-                float shift = tops[newIndex] - oldTops[oldSlice];
-                keptStrokes.add(shift == 0f ? stroke : shiftY(stroke, shift));
+                float shift = top - origin(was);
+                kept.add(shift == 0f ? stroke : shiftY(stroke, shift));
             }
-            strokes.clear();
-            strokes.addAll(keptStrokes);
         }
+        strokes.clear();
+        strokes.addAll(kept);
         heights.clear();
         heights.addAll(keepH);
         sliceIds.clear();
