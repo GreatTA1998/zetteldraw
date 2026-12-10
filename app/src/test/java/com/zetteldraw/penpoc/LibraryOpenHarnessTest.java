@@ -84,7 +84,7 @@ public class LibraryOpenHarnessTest {
             }
             NotebookEntity row = new NotebookEntity();
             row.id = id;
-            row.title = manifest.getJSONObject(id).optString("label", id);
+            row.title = title(manifest, id);
             row.position = String.format("a%03d", before.size());
             db.dao().upsertNotebook(row);
         }
@@ -106,8 +106,9 @@ public class LibraryOpenHarnessTest {
         ShadowLooper.idleMainLooper();
         View root = controller.get().getWindow().getDecorView();
         for (String id : before.keySet()) {
-            String title = manifest.getJSONObject(id).optString("label", id);
-            if (id.equals(NotebookPaper.SCRATCHPAD_ID) || only != null && !only.isEmpty() && !only.equals(title)) {
+            String title = title(manifest, id);
+            if (id.equals(NotebookPaper.SCRATCHPAD_ID)
+                    || only != null && !only.isEmpty() && !only.equals(manifest.getJSONObject(id).optString("label"))) {
                 continue;
             }
             String outcome;
@@ -144,6 +145,18 @@ public class LibraryOpenHarnessTest {
         System.out.println("zd-harness summary: " + restored + " restored from parked ink, "
                 + failures.size() + " failures");
         assertTrue(String.join("\n", failures), failures.isEmpty());
+    }
+
+    /** The label, made unique where the library reuses it: the chip menu picks by title. */
+    private static String title(JSONObject manifest, String id) throws Exception {
+        String label = manifest.getJSONObject(id).optString("label", id);
+        for (Iterator<String> keys = manifest.keys(); keys.hasNext(); ) {
+            String other = keys.next();
+            if (!other.equals(id) && label.equals(manifest.getJSONObject(other).optString("label", other))) {
+                return label + " · " + id.substring(0, 8);
+            }
+        }
+        return label;
     }
 
     private static String sha(File file) throws Exception {
