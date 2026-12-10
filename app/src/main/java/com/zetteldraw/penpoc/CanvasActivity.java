@@ -44,6 +44,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -217,7 +218,7 @@ public final class CanvasActivity extends Activity {
 
     @Override
     protected void attachBaseContext(Context newBase) {
-        // Normal = identity. Large/Larger bump font more than density (see UiScale).
+        // Normal+bold-off = identity. Else font>density and optional bold (see UiScale).
         // Ink page gap uses system density (see onCreate) so page-space geometry stays put.
         super.attachBaseContext(UiScale.wrap(newBase));
     }
@@ -2773,8 +2774,7 @@ public final class CanvasActivity extends Activity {
                 : getString(R.string.settings_not_signed_in);
         box.addView(panelText(identity, 13));
 
-        addSettingsAction(box, panelText(getString(R.string.settings_ui_size_title), 13), dp(8));
-        addSettingsAction(box, buildUiSizeChooser(), dp(6));
+        addSettingsAction(box, buildUiSizeSection(), dp(8));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
@@ -2900,91 +2900,99 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Three equal cards (Normal / Large / Larger), each with a live Aa + mini
-     * button sample sized from system density × that option's factors — so the
-     * preview is absolute, not relative to the current wrap. Selected = 2 dp
-     * black stroke + bold label; no animation.
+     * Apple Display &amp; Text Size style: small A · ticks · large A, one preview
+     * line, Bold text checkbox. No per-size cards.
      */
-    private LinearLayout buildUiSizeChooser() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+    private LinearLayout buildUiSizeSection() {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+
+        section.addView(panelText(getString(R.string.settings_ui_size_title), 13), matchWrap());
+
+        LinearLayout slider = new LinearLayout(this);
+        slider.setOrientation(LinearLayout.HORIZONTAL);
+        slider.setGravity(Gravity.CENTER_VERTICAL);
+        slider.setPadding(0, dp(4), 0, dp(2));
+
+        TextView smallA = new TextView(this);
+        smallA.setText(R.string.settings_ui_size_sample);
+        smallA.setTextColor(Color.BLACK);
+        smallA.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        smallA.setPadding(0, 0, dp(6), 0);
+        slider.addView(smallA, wrap());
+
         UiScale.Size selected = UiScale.load(this);
-        UiScale.Size[] sizes = {
-                UiScale.Size.NORMAL, UiScale.Size.LARGE, UiScale.Size.LARGER
-        };
+        UiScale.Size[] sizes = UiScale.Size.values();
         int[] labels = {
                 R.string.settings_ui_size_normal,
                 R.string.settings_ui_size_large,
-                R.string.settings_ui_size_larger
+                R.string.settings_ui_size_larger,
+                R.string.settings_ui_size_largest
         };
         for (int i = 0; i < sizes.length; i++) {
             UiScale.Size size = sizes[i];
-            View card = uiSizeCard(getString(labels[i]), size, size == selected);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+            boolean on = size == selected;
+            TextView tick = new TextView(this);
+            tick.setText(on ? "●" : "○");
+            tick.setTextColor(Color.BLACK);
+            tick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            tick.setGravity(Gravity.CENTER);
+            tick.setMinHeight(dp(40));
+            tick.setMinWidth(dp(40));
+            tick.setContentDescription(getString(R.string.settings_ui_size_option,
+                    getString(labels[i])));
+            onTap(tick, v -> applyUiChrome(size, UiScale.bold(this)));
+            LinearLayout.LayoutParams tickLp = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) {
-                lp.leftMargin = dp(6);
-            }
-            row.addView(card, lp);
+            slider.addView(tick, tickLp);
         }
-        return row;
-    }
 
-    private View uiSizeCard(String label, UiScale.Size size, boolean selected) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setMinimumHeight(dp(88));
-        card.setPadding(dp(6), dp(8), dp(6), dp(8));
-        card.setBackground(inkBox(6, selected ? 2 : 1));
-        card.setContentDescription(getString(R.string.settings_ui_size_option, label));
+        TextView largeA = new TextView(this);
+        largeA.setText(R.string.settings_ui_size_sample);
+        largeA.setTextColor(Color.BLACK);
+        largeA.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        largeA.setTypeface(Typeface.DEFAULT_BOLD);
+        largeA.setPadding(dp(6), 0, 0, 0);
+        slider.addView(largeA, wrap());
 
-        TextView title = new TextView(this);
-        title.setText(label);
-        title.setTextColor(Color.BLACK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        title.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
-        title.setGravity(Gravity.CENTER_HORIZONTAL);
-        title.setSingleLine(true);
-        card.addView(title, matchWrap());
+        LinearLayout.LayoutParams sliderLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sliderLp.topMargin = dp(2);
+        section.addView(slider, sliderLp);
 
-        // Absolute preview from system metrics so each option shows its own size.
         float sysScaled = Resources.getSystem().getDisplayMetrics().scaledDensity;
-        float sysDensity = Resources.getSystem().getDisplayMetrics().density;
-        TextView sample = new TextView(this);
-        sample.setText(R.string.settings_ui_size_sample);
-        sample.setTextColor(Color.BLACK);
-        sample.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-                18f * sysScaled * UiScale.fontFactor(size));
-        sample.setGravity(Gravity.CENTER_HORIZONTAL);
-        sample.setPadding(0, dp(4), 0, dp(4));
-        card.addView(sample, matchWrap());
+        TextView preview = new TextView(this);
+        preview.setText(R.string.settings_ui_size_preview);
+        preview.setTextColor(Color.BLACK);
+        preview.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                16f * sysScaled * UiScale.fontFactor(selected));
+        preview.setTypeface(Typeface.DEFAULT, UiScale.bold(this) ? Typeface.BOLD : Typeface.NORMAL);
+        preview.setSingleLine(true);
+        preview.setEllipsize(TextUtils.TruncateAt.END);
+        preview.setPadding(0, dp(4), 0, dp(2));
+        section.addView(preview, matchWrap());
 
-        Button mini = new Button(this, null, android.R.attr.borderlessButtonStyle);
-        mini.setText(R.string.settings_ui_size_sample_btn);
-        mini.setAllCaps(false);
-        mini.setTextColor(Color.BLACK);
-        mini.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-                12f * sysScaled * UiScale.fontFactor(size));
-        mini.setMinHeight(0);
-        mini.setMinWidth(0);
-        int h = Math.max(dp(28), Math.round(32 * sysDensity * UiScale.densityFactor(size)));
-        mini.setMinimumHeight(h);
-        mini.setPadding(dp(8), 0, dp(8), 0);
-        mini.setBackground(inkBox(4, 1));
-        mini.setStateListAnimator(null);
-        mini.setClickable(false);
-        mini.setFocusable(false);
-        card.addView(mini, wrap());
-
-        onTap(card, v -> applyUiSize(size));
-        return card;
+        CheckBox bold = new CheckBox(this);
+        bold.setText(R.string.settings_ui_bold);
+        bold.setTextColor(Color.BLACK);
+        bold.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bold.setChecked(UiScale.bold(this));
+        bold.setMinHeight(dp(44));
+        bold.setPadding(0, dp(2), 0, 0);
+        bold.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (isChecked == UiScale.bold(this)) {
+                return;
+            }
+            applyUiChrome(UiScale.load(this), isChecked);
+        });
+        section.addView(bold, matchWrap());
+        return section;
     }
 
-    /** Persist size and recreate so {@link UiScale#wrap} reapplies; Settings reopens. */
-    private void applyUiSize(UiScale.Size size) {
-        if (!UiScale.save(this, size)) {
+    /** Persist size and/or bold, recreate so {@link UiScale#wrap} reapplies. */
+    private void applyUiChrome(UiScale.Size size, boolean bold) {
+        boolean changed = UiScale.save(this, size) | UiScale.saveBold(this, bold);
+        if (!changed) {
             return;
         }
         rememberOpenScroll();

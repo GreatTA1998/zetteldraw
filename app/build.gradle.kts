@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v243: notebook menu root vs nested type hierarchy (17 bold / 14 regular).
-        versionCode = 243
-        versionName = "5.22"
+        // Tip v244: UI size Largest + Bold text; compact Display&Text Size control.
+        versionCode = 244
+        versionName = "5.23"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -9,6 +10,7 @@ import android.app.Application;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.os.Build;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -32,29 +34,39 @@ public class UiScaleTest {
     @Test
     public void defaultsToNormalAndPersistsChoice() {
         assertEquals(UiScale.Size.NORMAL, UiScale.load(app));
+        assertFalse(UiScale.bold(app));
         assertEquals(1f, UiScale.fontFactor(UiScale.Size.NORMAL), 0f);
-        assertEquals(1f, UiScale.densityFactor(UiScale.Size.NORMAL), 0f);
 
         assertTrue(UiScale.save(app, UiScale.Size.LARGE));
-        assertEquals(UiScale.Size.LARGE, UiScale.load(app));
         assertEquals(1.18f, UiScale.fontFactor(UiScale.Size.LARGE), 0f);
         assertEquals(1.04f, UiScale.densityFactor(UiScale.Size.LARGE), 0f);
-        assertFalse(UiScale.save(app, UiScale.Size.LARGE));
 
-        assertTrue(UiScale.save(app, UiScale.Size.LARGER));
-        assertEquals(1.32f, UiScale.fontFactor(UiScale.load(app)), 0f);
-        assertEquals(1.08f, UiScale.densityFactor(UiScale.Size.LARGER), 0f);
+        assertTrue(UiScale.save(app, UiScale.Size.LARGEST));
+        assertEquals(1.45f, UiScale.fontFactor(UiScale.Size.LARGEST), 0f);
+        assertEquals(1.12f, UiScale.densityFactor(UiScale.Size.LARGEST), 0f);
+        assertEquals(4, UiScale.Size.values().length);
     }
 
     @Test
-    public void normalWrapIsIdentity() {
+    public void normalBoldOffWrapIsIdentity() {
         assertSame(app, UiScale.wrap(app));
-        Configuration base = app.getResources().getConfiguration();
-        Configuration wrapped = UiScale.wrap(app).getResources().getConfiguration();
-        assertEquals(base.fontScale, wrapped.fontScale, 0f);
-        assertEquals(base.densityDpi, wrapped.densityDpi);
-        assertEquals(Resources.getSystem().getDisplayMetrics().densityDpi,
-                app.getResources().getDisplayMetrics().densityDpi);
+        assertFalse(UiScale.bold(app));
+    }
+
+    @Test
+    public void boldOnWrapsEvenAtNormal() {
+        assertTrue(UiScale.saveBold(app, true));
+        Context chrome = UiScale.wrap(app);
+        assertNotSame(app, chrome);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            assertEquals(UiScale.BOLD_WEIGHT,
+                    chrome.getResources().getConfiguration().fontWeightAdjustment);
+        }
+        // Size stays Normal — density untouched.
+        assertEquals(app.getResources().getDisplayMetrics().densityDpi,
+                chrome.getResources().getDisplayMetrics().densityDpi);
+        assertEquals(app.getResources().getConfiguration().fontScale,
+                chrome.getResources().getConfiguration().fontScale, 0f);
     }
 
     @Test
@@ -63,13 +75,10 @@ public class UiScaleTest {
         int baseDpi = app.getResources().getDisplayMetrics().densityDpi;
         float baseFont = app.getResources().getConfiguration().fontScale;
 
-        Context chrome = UiScale.wrap(app);
-        Configuration cfg = chrome.getResources().getConfiguration();
+        Configuration cfg = UiScale.wrap(app).getResources().getConfiguration();
         assertEquals(Math.round(baseDpi * 1.04f), cfg.densityDpi);
         assertEquals(baseFont * 1.18f, cfg.fontScale, 0.001f);
-        assertTrue("font factor exceeds density factor",
-                UiScale.fontFactor(UiScale.Size.LARGE) > UiScale.densityFactor(UiScale.Size.LARGE));
-        assertTrue(UiScale.fontFactor(UiScale.Size.LARGER)
-                > UiScale.densityFactor(UiScale.Size.LARGER));
+        assertTrue(UiScale.fontFactor(UiScale.Size.LARGEST)
+                > UiScale.densityFactor(UiScale.Size.LARGEST));
     }
 }

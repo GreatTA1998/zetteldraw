@@ -3,22 +3,21 @@ package com.zetteldraw.penpoc;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.os.Build;
 
 /**
- * Device-local chrome size. Text grows more than spacing: {@code fontScale}
- * and a slight {@code densityDpi} nudge for Large/Larger. {@link Size#NORMAL}
- * is an identity wrap — same Configuration as the base context, matching the
- * pre-UiScale UI. Not synced / not in {@code .zdl}. Ink page space stays on
- * unscaled pixels — see {@link CanvasActivity} page gap + drawing-area width.
+ * Device-local chrome size + optional bold text. Text grows more than spacing.
+ * {@link Size#NORMAL} with bold off is an identity wrap (pre-UiScale UI).
+ * Bold uses {@link Configuration#fontWeightAdjustment} (API 31+). Not synced /
+ * not in {@code .zdl}. Ink page space stays on unscaled pixels.
  */
 public final class UiScale {
     public enum Size {
-        /** Pre-scaling chrome: no Configuration override. */
         NORMAL("normal", 1f, 1f),
-        /** Readable text bump; density barely moves so bars still fit. */
         LARGE("large", 1.18f, 1.04f),
-        /** Stronger text; light density so Go 7 chrome still fits. */
-        LARGER("larger", 1.32f, 1.08f);
+        LARGER("larger", 1.32f, 1.08f),
+        /** One step above Larger; density stays light so Go 7 chrome still fits. */
+        LARGEST("largest", 1.45f, 1.12f);
 
         final String key;
         final float font;
@@ -40,24 +39,39 @@ public final class UiScale {
         }
     }
 
+    /** Same delta Android's Bold text accessibility setting applies. */
+    static final int BOLD_WEIGHT = 300;
+
     static final String PREFS = "canvas";
     static final String KEY = "ui_scale";
+    static final String KEY_BOLD = "ui_bold";
 
     private UiScale() {
     }
 
     public static Size load(Context context) {
-        String key = prefs(context).getString(KEY, Size.NORMAL.key);
-        return Size.fromKey(key);
+        return Size.fromKey(prefs(context).getString(KEY, Size.NORMAL.key));
     }
 
     /** @return true when the stored size changed */
     public static boolean save(Context context, Size size) {
-        Size cur = load(context);
-        if (cur == size) {
+        if (load(context) == size) {
             return false;
         }
         prefs(context).edit().putString(KEY, size.key).apply();
+        return true;
+    }
+
+    public static boolean bold(Context context) {
+        return prefs(context).getBoolean(KEY_BOLD, false);
+    }
+
+    /** @return true when the stored bold flag changed */
+    public static boolean saveBold(Context context, boolean bold) {
+        if (bold(context) == bold) {
+            return false;
+        }
+        prefs(context).edit().putBoolean(KEY_BOLD, bold).apply();
         return true;
     }
 
@@ -69,16 +83,27 @@ public final class UiScale {
         return size.density;
     }
 
-    /** Activity base context: Normal is a no-op; else font + light density. */
+    /**
+     * Normal + bold off → same Context. Else fontScale / light densityDpi and
+     * optional {@code fontWeightAdjustment}.
+     */
     public static Context wrap(Context base) {
         Size size = load(base);
-        if (size == Size.NORMAL) {
+        boolean bold = bold(base);
+        if (size == Size.NORMAL && !bold) {
             return base;
         }
         Configuration cfg = new Configuration(base.getResources().getConfiguration());
-        cfg.fontScale = cfg.fontScale * size.font;
-        int dpi = base.getResources().getDisplayMetrics().densityDpi;
-        cfg.densityDpi = Math.max(1, Math.round(dpi * size.density));
+        if (size != Size.NORMAL) {
+            cfg.fontScale = cfg.fontScale * size.font;
+            int dpi = base.getResources().getDisplayMetrics().densityDpi;
+            cfg.densityDpi = Math.max(1, Math.round(dpi * size.density));
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            cfg.fontWeightAdjustment = bold
+                    ? BOLD_WEIGHT
+                    : Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED;
+        }
         return base.createConfigurationContext(cfg);
     }
 

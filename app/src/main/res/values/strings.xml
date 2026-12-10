@@ -100,7 +100,9 @@
     <string name="settings_ui_size_normal">Normal</string>
     <string name="settings_ui_size_large">Large</string>
     <string name="settings_ui_size_larger">Larger</string>
+    <string name="settings_ui_size_largest">Largest</string>
     <string name="settings_ui_size_option">UI size %1$s</string>
-    <string name="settings_ui_size_sample">Aa</string>
-    <string name="settings_ui_size_sample_btn">Btn</string>
+    <string name="settings_ui_size_sample">A</string>
+    <string name="settings_ui_size_preview">Aa Bb Cc</string>
+    <string name="settings_ui_bold">Bold text</string>
 </resources>

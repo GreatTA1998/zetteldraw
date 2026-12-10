@@ -1,6 +1,7 @@
 package com.zetteldraw.penpoc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -45,6 +46,7 @@ public class UiScaleNormalBaselineTest {
         UiExecutors.useSynchronousForTest();
         Context app = ApplicationProvider.getApplicationContext();
         app.getSharedPreferences(UiScale.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
+        assertFalse(UiScale.bold(app));
         BoardRepository repo = ZettelData.repository(app);
         assertTrue(repo.ensureSheet(null, 800));
         if (repo.scratchpadPages().isEmpty()) {
@@ -72,6 +74,7 @@ public class UiScaleNormalBaselineTest {
     private static void assertNormalBaseline(int expectedRootW) throws Exception {
         Context app = ApplicationProvider.getApplicationContext();
         assertEquals(UiScale.Size.NORMAL, UiScale.load(app));
+        assertFalse(UiScale.bold(app));
         assertSame(app, UiScale.wrap(app));
 
         DisplayMetrics sys = Resources.getSystem().getDisplayMetrics();
