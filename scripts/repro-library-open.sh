@@ -13,7 +13,10 @@
 # repository and heal code on those files: cold start opens the Scratchpad,
 # then every notebook (or only the titled one) is picked from the chip menu.
 # It fails when anything throws — an OutOfMemoryError kills the test JVM the
-# way it kills the app — or when any notebook's ink changes on disk.
+# way it kills the app — when a log is newly quarantined, or when any
+# notebook's ink changes on disk other than by taking back a parked log.
+# Parked logs (<sheetId>.zdl.corrupt.<ms>, as v234–v239 left them on the
+# device) go in <library-dir> beside the live ones.
 #
 # Backups carry no page links; put "sourcePageId>targetPageId" lines in
 # <library-dir>/links.txt (from the device's page_links or the sync server's).
@@ -21,6 +24,8 @@
 # and the opened notebook, not the library. ZD_TEST_HEAP (default 384m; the
 # JVM needs about twice ART's 192m) bounds the heap: v239 replayed all 54 logs
 # opening a notebook that links a deleted page and died at 384m; v240 replays 2.
+# Every notebook opened in one JVM stays Ready, so a whole-library run needs
+# ZD_TEST_HEAP=2g.
 # Robolectric draws nothing, so a crash inside Skia / Onyx still needs a device.
 set -euo pipefail
 

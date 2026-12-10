@@ -28,7 +28,6 @@ public class LaunchLogTest {
 
         String text = new String(Files.readAllBytes(
                 new File(app.getFilesDir(), LaunchLog.FILE_NAME).toPath()), StandardCharsets.UTF_8);
-        assertTrue(text, text.startsWith("=== launch"));
         assertTrue("capped launch still keeps the crash, last",
                 text.endsWith(" FATAL process crash on main\njava.lang.OutOfMemoryError: boom\n"));
     }

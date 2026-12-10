@@ -1737,7 +1737,7 @@ final class PageInkView extends FrameLayout {
      */
     static File writeSharePng(File cacheDir, String pageId, List<InkRenderer.InkStroke> strokes,
             int pageWidth, int pageHeight, float paperOrigin) throws IOException {
-        float scale = InkViewport.shareScale(pageWidth, pageHeight, InkViewport.MAX_SHARE_PIXELS);
+        float scale = InkViewport.shareScale(pageWidth, pageHeight);
         // Floor so width×height stays ≤ MAX_SHARE_PIXELS (round can push over).
         int width = Math.max(1, (int) (pageWidth * scale));
         int height = Math.max(1, (int) (pageHeight * scale));

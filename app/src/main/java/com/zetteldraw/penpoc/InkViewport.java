@@ -69,18 +69,15 @@ final class InkViewport {
 
     /**
      * Scale for sharing one page at its own width × height. {@code 1} when the
-     * full page fits under {@code maxPixels}; otherwise downscales uniformly so
-     * the bitmap cannot OOM on a tall slice.
+     * full page fits under {@link #MAX_SHARE_PIXELS}; otherwise downscales
+     * uniformly so the bitmap cannot OOM on a tall slice.
      */
-    static float shareScale(int pageWidth, int pageHeight, int maxPixels) {
-        if (maxPixels <= 0) {
-            return 1f;
-        }
+    static float shareScale(int pageWidth, int pageHeight) {
         long pixels = (long) Math.max(1, pageWidth) * Math.max(1, pageHeight);
-        if (pixels <= maxPixels) {
+        if (pixels <= MAX_SHARE_PIXELS) {
             return 1f;
         }
-        return (float) Math.sqrt(maxPixels / (double) pixels);
+        return (float) Math.sqrt(MAX_SHARE_PIXELS / (double) pixels);
     }
 
     final Layout layout;
