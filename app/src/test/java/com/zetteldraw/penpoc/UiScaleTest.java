@@ -35,15 +35,15 @@ public class UiScaleTest {
     public void defaultsToNormalAndPersistsChoice() {
         assertEquals(UiScale.Size.NORMAL, UiScale.load(app));
         assertFalse(UiScale.bold(app));
-        assertEquals(1f, UiScale.fontFactor(UiScale.Size.NORMAL), 0f);
+        assertEquals(1f, UiScale.Size.NORMAL.font, 0f);
 
         assertTrue(UiScale.save(app, UiScale.Size.LARGE));
-        assertEquals(1.18f, UiScale.fontFactor(UiScale.Size.LARGE), 0f);
-        assertEquals(1.04f, UiScale.densityFactor(UiScale.Size.LARGE), 0f);
+        assertEquals(1.18f, UiScale.Size.LARGE.font, 0f);
+        assertEquals(1.04f, UiScale.Size.LARGE.density, 0f);
 
         assertTrue(UiScale.save(app, UiScale.Size.LARGEST));
-        assertEquals(1.45f, UiScale.fontFactor(UiScale.Size.LARGEST), 0f);
-        assertEquals(1.12f, UiScale.densityFactor(UiScale.Size.LARGEST), 0f);
+        assertEquals(1.45f, UiScale.Size.LARGEST.font, 0f);
+        assertEquals(1.12f, UiScale.Size.LARGEST.density, 0f);
         assertEquals(4, UiScale.Size.values().length);
     }
 
@@ -78,7 +78,7 @@ public class UiScaleTest {
         Configuration cfg = UiScale.wrap(app).getResources().getConfiguration();
         assertEquals(Math.round(baseDpi * 1.04f), cfg.densityDpi);
         assertEquals(baseFont * 1.18f, cfg.fontScale, 0.001f);
-        assertTrue(UiScale.fontFactor(UiScale.Size.LARGEST)
-                > UiScale.densityFactor(UiScale.Size.LARGEST));
+        assertTrue(UiScale.Size.LARGEST.font
+                > UiScale.Size.LARGEST.density);
     }
 }

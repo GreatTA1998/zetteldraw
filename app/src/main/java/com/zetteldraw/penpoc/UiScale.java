@@ -75,14 +75,6 @@ public final class UiScale {
         return true;
     }
 
-    public static float fontFactor(Size size) {
-        return size.font;
-    }
-
-    public static float densityFactor(Size size) {
-        return size.density;
-    }
-
     /**
      * Normal + bold off → same Context. Else fontScale / light densityDpi and
      * optional {@code fontWeightAdjustment}.

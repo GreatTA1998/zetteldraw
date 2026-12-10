@@ -116,9 +116,8 @@ public final class CanvasActivity extends Activity {
     /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
-    /** Blocks overlapping page-share renders; bumped to drop a stale chooser open. */
+    /** Blocks overlapping page-share renders. */
     private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
-    private int shareGeneration;
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
@@ -569,42 +568,23 @@ public final class CanvasActivity extends Activity {
         onTap(settingsButton, v -> toggleSettings());
 
         boolean classic = UiScale.load(this) == UiScale.Size.NORMAL;
-        if (classic) {
-            // Pre-#65 structure: chip wrap, hint flex, tools as direct siblings.
-            bar.addView(activeNotebookButton, wrap());
-            LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            hintLp.leftMargin = dp(8);
-            bar.addView(toolHint, hintLp);
-            bar.addView(undoButton, iconLp(0));
-            bar.addView(redoButton, iconLp(4));
-            bar.addView(rule(), barDividerLp());
-            bar.addView(penButton, iconLp(0));
-            bar.addView(eraserButton, iconLp(6));
-            bar.addView(lassoButton, iconLp(6));
-            bar.addView(rule(), barDividerLp());
-            bar.addView(settingsButton, iconLp(0));
-        } else {
-            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            chipLp.gravity = Gravity.CENTER_VERTICAL;
-            bar.addView(activeNotebookButton, chipLp);
-
-            LinearLayout strip = row(Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT);
-            hintLp.leftMargin = dp(8);
-            strip.addView(toolHint, hintLp);
-            strip.addView(undoButton, iconLp(0));
-            strip.addView(redoButton, iconLp(4));
-            strip.addView(rule(), barDividerLp());
-            strip.addView(penButton, iconLp(0));
-            strip.addView(eraserButton, iconLp(6));
-            strip.addView(lassoButton, iconLp(6));
-            strip.addView(rule(), barDividerLp());
-            strip.addView(settingsButton, iconLp(0));
-
+        LinearLayout strip = classic ? bar : row(Gravity.CENTER_VERTICAL);
+        bar.addView(activeNotebookButton, classic ? wrap() : new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                classic ? 0 : LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, classic ? 1f : 0f);
+        hintLp.leftMargin = dp(8);
+        strip.addView(toolHint, hintLp);
+        strip.addView(undoButton, iconLp(0));
+        strip.addView(redoButton, iconLp(4));
+        strip.addView(rule(), barDividerLp());
+        strip.addView(penButton, iconLp(0));
+        strip.addView(eraserButton, iconLp(6));
+        strip.addView(lassoButton, iconLp(6));
+        strip.addView(rule(), barDividerLp());
+        strip.addView(settingsButton, iconLp(0));
+        if (!classic) {
             HorizontalScrollView toolsScroll = new HorizontalScrollView(this);
             toolsScroll.setHorizontalScrollBarEnabled(false);
             toolsScroll.setFillViewport(true);
@@ -2087,31 +2067,24 @@ public final class CanvasActivity extends Activity {
         if (!shareInFlight.compareAndSet(false, true)) {
             return;
         }
-        page.paperOrigin = page.paper.origin(page.sliceIndex);
         ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
-        float origin = page.paperOrigin;
+        float origin = page.paper.origin(page.sliceIndex);
         int width = page.paper.pageWidth;
         int height = Math.max(1, page.slicePx);
         String pageId = page.id;
-        int generation = ++shareGeneration;
         File cache = getCacheDir();
         UiExecutors.renderer.execute(() -> {
-            File png = null;
-            Exception error = null;
+            File png;
             try {
                 png = PageInkView.writeSharePng(cache, pageId, strokes, width, height, origin);
             } catch (Exception e) {
-                error = e;
+                Log.w("zd-share", "share failed", e);
+                png = null;
             }
             File out = png;
-            Exception err = error;
             main.post(() -> {
                 shareInFlight.set(false);
-                if (generation != shareGeneration) {
-                    return;
-                }
                 if (out == null) {
-                    Log.w("zd-share", "share failed", err);
                     showHint(getString(R.string.share_failed), true);
                     return;
                 }
@@ -2958,7 +2931,7 @@ public final class CanvasActivity extends Activity {
         preview.setText(R.string.settings_ui_size_preview);
         preview.setTextColor(Color.BLACK);
         preview.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-                16f * sysScaled * UiScale.fontFactor(selected));
+                16f * sysScaled * selected.font);
         preview.setTypeface(Typeface.DEFAULT, UiScale.bold(this) ? Typeface.BOLD : Typeface.NORMAL);
         preview.setSingleLine(true);
         preview.setEllipsize(TextUtils.TruncateAt.END);

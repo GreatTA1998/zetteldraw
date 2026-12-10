@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Always-on launch timeline: what happened, in ms since the process started,
@@ -102,22 +104,22 @@ public final class LaunchLog {
         }
     }
 
-    /**
-     * The process is dying: straight to the file on this thread, past the
-     * per-launch cap; the next launch shows it with this one.
-     */
+    /** The process is dying: past the per-launch cap, and on disk with every earlier line before this returns. */
     public static void fatal(String event) {
-        String line = "+" + sinceStart() + " ms" + thread() + " FATAL " + event + "\n";
+        String line = "+" + sinceStart() + " ms" + thread() + " FATAL " + event;
         Log.e(TAG, line);
+        Future<?> flushed;
         synchronized (lock) {
-            if (file == null) {
+            current.add(line);
+            if (io == null) {
                 return;
             }
-            try (FileOutputStream out = new FileOutputStream(file, true)) {
-                out.write(line.getBytes(StandardCharsets.UTF_8));
-            } catch (IOException e) {
-                Log.w(TAG, "fatal line not written", e);
-            }
+            flushed = io.submit(LaunchLog::appendNew);
+        }
+        try {
+            flushed.get(2, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "fatal line not flushed", e);
         }
     }
 
