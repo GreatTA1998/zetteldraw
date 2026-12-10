@@ -7,7 +7,10 @@
 const MAGIC0 = 0x5a; // Z
 const MAGIC1 = 0x44; // D
 const MAGIC2 = 0x4c; // L
-const VERSION = 1;
+const VERSION_LEGACY = 1;
+const VERSION = 2;
+/** Go 7 portrait width — default for v1 logs. */
+export const PAGE_WIDTH_PX = 1264;
 const OP_APPEND = 1;
 const OP_DELETE = 2;
 const OP_TRANSLATE = 3;
@@ -49,6 +52,7 @@ export interface ZdlSlice {
 }
 
 export interface ZdlPaper {
+  pageWidth: number;
   sliceHeight: number;
   slices: ZdlSlice[];
   strokes: PaperStroke[];
@@ -249,10 +253,17 @@ export function replayZdl(bytes: ArrayBuffer): ZdlPaper {
   ) {
     throw new ZdlFormatError("not a notebook ink log");
   }
-  if (view.getUint8(3) !== VERSION) {
-    throw new ZdlFormatError(`unsupported notebook log ${view.getUint8(3)}`);
+  const version = view.getUint8(3);
+  if (version !== VERSION && version !== VERSION_LEGACY) {
+    throw new ZdlFormatError(`unsupported notebook log ${version}`);
   }
   let o = 4;
+  let pageWidth = PAGE_WIDTH_PX;
+  if (version === VERSION) {
+    pageWidth = view.getInt32(o);
+    o += 4;
+    if (pageWidth <= 0) throw new ZdlFormatError(`bad page width ${pageWidth}`);
+  }
   const sliceHeight = view.getInt32(o);
   o += 4;
   const sliceCount = view.getInt32(o);
@@ -382,14 +393,12 @@ export function replayZdl(bytes: ArrayBuffer): ZdlPaper {
   }
 
   return {
+    pageWidth,
     sliceHeight,
     slices: sliceIds.map((id, i) => ({ id, height: heights[i] })),
     strokes,
   };
 }
-
-/** Go 7 portrait page width used for companion preview scaling. */
-export const PAGE_WIDTH_PX = 1264;
 
 /** Strokes whose bounds meet this slice, shifted into page-local coordinates. */
 export function strokesForSlice(paper: ZdlPaper, sliceIndex: number): PaperStroke[] {
