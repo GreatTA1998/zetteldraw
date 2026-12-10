@@ -61,11 +61,13 @@ interface Props {
   pageId: string;
   pageHeight?: number;
   className?: string;
-  /** When true, draw at lower res (neighbor peeks). */
+  /** When true, draw at lower res (neighbor peeks / grid cards). */
   compact?: boolean;
+  /** Hide Loading / Blank labels (grid cards keep chrome quiet). */
+  quiet?: boolean;
 }
 
-export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, compact }: Props) {
+export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, compact, quiet }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "blank" | "error">("loading");
   const [message, setMessage] = useState<string | null>(null);
@@ -128,15 +130,15 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
         className="absolute inset-0 size-full object-contain"
         style={{ opacity: status === "ready" || status === "blank" ? 1 : 0 }}
       />
-      {status === "loading" && (
+      {!quiet && status === "loading" && (
         <div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-400">Loading ink…</div>
       )}
-      {status === "blank" && (
+      {!quiet && status === "blank" && (
         <div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-400">Blank page</div>
       )}
       {status === "error" && (
         <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-neutral-500">
-          {message ?? "This page's ink could not be rendered."}
+          {quiet ? "…" : (message ?? "This page's ink could not be rendered.")}
         </div>
       )}
     </div>

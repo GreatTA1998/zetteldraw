@@ -282,6 +282,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   index={i}
                   total={pages.length}
                   compact={columns >= 10}
+                  inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
                 />
               ))}
