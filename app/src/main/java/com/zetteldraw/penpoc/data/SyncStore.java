@@ -58,6 +58,37 @@ public interface SyncStore {
         return Map.of();
     }
 
+    /**
+     * Queue every live Ready log for upsert so Prepare can push current
+     * {@code ink_hash} meta alongside blob PUTs (outbox may be empty after sync).
+     *
+     * @return how many new outbox rows were added
+     */
+    default int queueAllLiveLogsForUpload() {
+        return 0;
+    }
+
+    /**
+     * Live Ready logs still on disk after repairing {@code ink_hash} to the file
+     * sha256 — Prepare reports these as {@code held_logs}.
+     */
+    default List<HeldLiveLog> heldLiveLogs() {
+        return List.of();
+    }
+
+    /**
+     * Tombstone live Ready rows whose {@code .zdl} is gone so cloud zombies are
+     * pushed away during Prepare (Boox SoT).
+     *
+     * @return how many rows were tombstoned
+     */
+    default int tombstoneLiveLogsMissingFiles() {
+        return 0;
+    }
+
+    /** One on-disk Ready log Prepare will keep in the cloud restore set. */
+    record HeldLiveLog(String id, String inkHash) {}
+
     void markSynced(long now);
 
     int outboxSize();

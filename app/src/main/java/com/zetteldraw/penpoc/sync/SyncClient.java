@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc.sync;
 
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.InkFileStore;
+import com.zetteldraw.penpoc.data.SyncStore;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -22,8 +23,9 @@ public final class SyncClient {
     /** Long enough for a Render free instance to wake from sleep (~30-60 s) on the first request. */
     private static final int READ_TIMEOUT_MS = 90_000;
     /** Scratchpad primary is ~17 MiB; slow Wi‑Fi + cold Render needs headroom. */
-    private static final int BLOB_READ_TIMEOUT_MS = 300_000;
+    private static final int BLOB_READ_TIMEOUT_MS = 180_000;
     private static final int BLOB_GET_ATTEMPTS = 3;
+    private static final int BLOB_PUT_ATTEMPTS = 3;
 
     private final SyncConfig config;
     /** Local Room / shared contract version. */
@@ -148,6 +150,32 @@ public final class SyncClient {
         if (file == null || !file.isFile()) {
             throw new IOException("missing blob file for " + hash);
         }
+        IOException last = null;
+        for (int attempt = 1; attempt <= BLOB_PUT_ATTEMPTS; attempt++) {
+            try {
+                putBlobOnce(hash, file, deviceId);
+                return;
+            } catch (SessionExpired | SchemaMismatch | NotLiveWriter e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                if (attempt == BLOB_PUT_ATTEMPTS || !retryableBlobPut(e)) {
+                    break;
+                }
+                LaunchLog.mark("blob PUT retry " + attempt + "/" + BLOB_PUT_ATTEMPTS
+                        + " " + hash.substring(0, 12) + ": " + e.getMessage());
+                try {
+                    Thread.sleep(1_000L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw last != null ? last : new IOException("PUT /sync/blob/" + hash + " failed");
+    }
+
+    private void putBlobOnce(String hash, File file, String deviceId) throws IOException {
         String q = deviceId == null || deviceId.isEmpty()
                 ? ""
                 : "?device_id=" + URLEncoder.encode(deviceId, StandardCharsets.UTF_8.name());
@@ -180,6 +208,18 @@ public final class SyncClient {
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** Timeouts / 5xx / reset — not hash mismatch or 4xx client errors. */
+    private static boolean retryableBlobPut(IOException e) {
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (msg.contains("hash changed") || msg.contains("blob too large")) {
+            return false;
+        }
+        if (msg.contains(" -> 4") && !msg.contains(" -> 408") && !msg.contains(" -> 429")) {
+            return false;
+        }
+        return true;
     }
 
     /** Download a raw ink blob omitted from pull JSON (large notebook logs). */
@@ -234,12 +274,35 @@ public final class SyncClient {
     /**
      * Live Boox: after outbox is empty, mark transfer prepared so web Hand off unlocks.
      * Server also requires cloud backup-status ready.
+     *
+     * @param heldLogs on-disk Ready logs (id + content hash) — Boox SoT for restore-critical
      */
-    JSONObject prepareTransfer(String deviceId, String deviceLabel) throws IOException {
-        return postDevice("/sync/prepare-transfer", deviceId, deviceLabel);
+    JSONObject prepareTransfer(String deviceId, String deviceLabel,
+                               java.util.List<SyncStore.HeldLiveLog> heldLogs) throws IOException {
+        try {
+            org.json.JSONArray held = new org.json.JSONArray();
+            if (heldLogs != null) {
+                for (SyncStore.HeldLiveLog row : heldLogs) {
+                    if (row == null || row.id() == null || row.inkHash() == null) {
+                        continue;
+                    }
+                    held.put(new JSONObject()
+                            .put("id", row.id())
+                            .put("ink_hash", row.inkHash()));
+                }
+            }
+            JSONObject body = new JSONObject()
+                    .put("device_id", deviceId)
+                    .put("device_label", deviceLabel == null ? "" : deviceLabel)
+                    .put("held_logs", held);
+            return request("POST", "/sync/prepare-transfer",
+                    body.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException("/sync/prepare-transfer body", e);
+        }
     }
 
-    /** POST JSON with device_id + device_label (claim-writer / prepare-transfer). */
+    /** POST JSON with device_id + device_label (claim-writer). */
     private JSONObject postDevice(String path, String deviceId, String deviceLabel) throws IOException {
         try {
             JSONObject body = new JSONObject()

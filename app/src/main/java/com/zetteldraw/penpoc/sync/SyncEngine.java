@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -38,6 +39,8 @@ public final class SyncEngine {
     private final SyncConfig config;
     private final LongSupplier clock;
     private final InkLogSync inkLogSync;
+    /** Prepare only: post-push pull may hit orphan conflict blobs after storage cutover. */
+    private boolean tolerateMissingInkPull;
 
     public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, LongSupplier clock) {
         this.store = store;
@@ -111,7 +114,12 @@ public final class SyncEngine {
                 result.pulledNotebooks += inkLogSync.syncLengths();
             }
             if (pullError != null) {
-                throw pullError;
+                if (tolerateMissingInkPull && live && isMissingInkBlob(pullError)) {
+                    LaunchLog.mark("prepare: ignore pull missing ink after live push: "
+                            + pullError.getMessage());
+                } else {
+                    throw pullError;
+                }
             }
             if (live && store.outboxSize() == 0) {
                 // Live length work = push + refuse shorter on pull — not log-heads adopt.
@@ -127,35 +135,65 @@ public final class SyncEngine {
     /**
      * Drain outbox (sync), then tell the server this live Boox prepared transfer.
      * Web Hand off stays locked until this succeeds (or lost-device path on web).
+     *
+     * @param onProgress optional UI line (e.g. bottom snackbar); may be called off the main thread
      */
-    public Result prepareTransfer() throws IOException {
+    public Result prepareTransfer(Consumer<String> onProgress) throws IOException {
         GATE.lock();
+        tolerateMissingInkPull = true;
         try {
-            // Re-PUT every local Ready blob first so cloud object storage matches
-            // the live Boox when prior store is empty/unreadable (R2 cutover / 402).
-            uploadLocalInkBlobs();
+            // Boox SoT: drop local Ready rows with no file, repair hashes, PUT blobs,
+            // push meta, then tell the server which logs this device still holds.
+            emit(onProgress, "Queuing notebooks…");
+            int gone = store.tombstoneLiveLogsMissingFiles();
+            if (gone > 0) {
+                LaunchLog.mark("prepare tombstoned " + gone + " live log(s) with no file");
+            }
+            java.util.List<SyncStore.HeldLiveLog> held = store.heldLiveLogs();
+            store.queueAllLiveLogsForUpload();
+            uploadLocalInkBlobs(onProgress);
+            emit(onProgress, "Syncing changes…");
             Result result = runLocked();
             if (result.blockedAsNonWriter) {
                 return result;
             }
+            held = store.heldLiveLogs();
+            uploadLocalInkBlobs(onProgress);
             if (store.outboxSize() != 0) {
                 throw new IOException("Sync still has " + store.outboxSize()
                         + " change(s) waiting. Wait until caught up, then Prepare transfer again.");
             }
-            client.prepareTransfer(config.deviceId(), deviceLabel());
+            emit(onProgress, "Confirming backup…");
+            client.prepareTransfer(config.deviceId(), deviceLabel(), held);
             return result;
         } finally {
+            tolerateMissingInkPull = false;
             GATE.unlock();
         }
     }
 
     /** Idempotent PUT of each on-disk Ready log; server skips hashes it already has. */
-    private void uploadLocalInkBlobs() throws IOException {
+    private void uploadLocalInkBlobs(Consumer<String> onProgress) throws IOException {
         Map<String, File> files = store.localInkBlobFiles();
+        int n = files.size();
+        int i = 0;
         for (Map.Entry<String, File> e : files.entrySet()) {
+            i++;
+            emit(onProgress, "Uploading ink " + i + " of " + n);
             client.putBlob(e.getKey(), e.getValue(), config.deviceId());
         }
-        LaunchLog.mark("prepare blob re-upload " + files.size() + " local Ready log(s)");
+        LaunchLog.mark("prepare blob re-upload " + n + " local Ready log(s)");
+    }
+
+    private static void emit(Consumer<String> onProgress, String message) {
+        if (onProgress != null) {
+            onProgress.accept(message);
+        }
+    }
+
+    private static boolean isMissingInkBlob(IOException e) {
+        String msg = e.getMessage();
+        return msg != null && msg.contains("missing ink blob");
     }
 
     /** Google accounts must hold the live-writer lease before any push. */
