@@ -95,4 +95,21 @@ describe("S3 credentials", () => {
     await storage.ensureBucket();
     expect(calls).toEqual(["head", "CreateBucketCommand"]);
   });
+
+  it("does not crash boot when Supabase Storage returns 402", async () => {
+    const restricted = Object.assign(new Error("Payment Required"), {
+      name: "402",
+      $metadata: { httpStatusCode: 402 },
+    });
+    const storage = new S3InkStorage(
+      {
+        async send() {
+          throw restricted;
+        },
+      } as unknown as S3Client,
+      "zetteldraw-ink",
+    );
+    await expect(storage.ensureBucket()).resolves.toBeUndefined();
+    await expect(storage.has("abc")).resolves.toBe(false);
+  });
 });

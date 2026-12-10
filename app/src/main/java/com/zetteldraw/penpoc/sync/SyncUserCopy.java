@@ -38,6 +38,9 @@ public final class SyncUserCopy {
             if (isNoNetwork(error)) {
                 return context.getString(R.string.settings_prepare_unreachable);
             }
+            if (isBlobUploadFailure(msg)) {
+                return context.getString(R.string.settings_prepare_upload_failed);
+            }
             // Server BadRequest body.message (multi-word human copy).
             if (isPlainServerMessage(msg)) {
                 return msg;
@@ -59,6 +62,14 @@ public final class SyncUserCopy {
             return kind;
         }
         return kind + ": " + msg;
+    }
+
+    /** PUT /sync/blob transport noise → plain upload copy. */
+    static boolean isBlobUploadFailure(String msg) {
+        return msg.contains("PUT /sync/blob/")
+                || msg.contains("missing blob file")
+                || msg.contains("blob too large")
+                || msg.contains("blob hash changed while uploading");
     }
 
     /** Server BadRequest already wrote human copy (not METHOD path → code / one-word noise). */

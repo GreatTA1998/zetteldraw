@@ -14,6 +14,8 @@ export interface InkStorage {
   has(hash: string): Promise<boolean>;
   put(hash: string, bytes: Buffer): Promise<void>;
   get(hash: string): Promise<Buffer>;
+  /** Optional boot check (S3 creates the bucket; Worker is a no-op). */
+  ensureBucket?(): Promise<void>;
 }
 
 /** Arbitrary objects by key (derived images such as thumb/<ink_hash>.png). */
@@ -69,6 +71,11 @@ function isMissingBucket(err: unknown): boolean {
   return e.$metadata?.httpStatusCode === 404;
 }
 
+/** Supabase Fair Use / billing restriction — every Storage call returns 402. */
+function isStorageRestricted(err: unknown): boolean {
+  return (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 402;
+}
+
 export class S3InkStorage implements InkStorage, ObjectStore {
   constructor(
     private readonly s3: S3Client,
@@ -83,6 +90,11 @@ export class S3InkStorage implements InkStorage, ObjectStore {
     try {
       await this.s3.send(new HeadBucketCommand({ Bucket: this.bucket }));
     } catch (err) {
+      // Bucket already exists; Fair Use 402 must not kill boot (Render exit 1 emails).
+      if (isStorageRestricted(err)) {
+        console.warn(`S3 HeadBucket ${this.bucket}: storage restricted (402); continuing without ensure`);
+        return;
+      }
       // A credential failure must not fall through to CreateBucket. That second
       // call is what left the process with an uncaught CredentialsProviderError.
       if (!isMissingBucket(err)) {
@@ -101,7 +113,8 @@ export class S3InkStorage implements InkStorage, ObjectStore {
       await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
       return true;
     } catch (err) {
-      if (isNotFound(err)) {
+      // Treat Fair Use 402 as missing so Prepare can re-upload from the live Boox.
+      if (isNotFound(err) || isStorageRestricted(err)) {
         return false;
       }
       throw err;
@@ -117,7 +130,7 @@ export class S3InkStorage implements InkStorage, ObjectStore {
       const res = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
       return res.Body ? Buffer.from(await res.Body.transformToByteArray()) : null;
     } catch (err) {
-      if (isNotFound(err)) {
+      if (isNotFound(err) || isStorageRestricted(err)) {
         return null;
       }
       throw err;
@@ -139,11 +152,85 @@ export class S3InkStorage implements InkStorage, ObjectStore {
   }
 
   async get(hash: string): Promise<Buffer> {
-    const res = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: inkKey(hash) }));
-    const body = res.Body;
-    if (!body) {
-      throw new Error(`empty object ${inkKey(hash)}`);
+    const bytes = await this.getObject(inkKey(hash));
+    if (!bytes) {
+      throw new Error(`missing object ${inkKey(hash)}`);
     }
-    return Buffer.from(await body.transformToByteArray());
+    return bytes;
   }
+}
+
+/**
+ * Private Cloudflare Worker door in front of R2 bucket {@code zetteldraw-ink}.
+ * Same auth shape as tip/backup Workers: Bearer token, path /ink/<sha256>.
+ */
+export class WorkerInkStorage implements InkStorage {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly token: string,
+  ) {}
+
+  static fromConfig(config: NonNullable<Config["inkWorker"]>): WorkerInkStorage {
+    return new WorkerInkStorage(config.baseUrl.replace(/\/$/, ""), config.token);
+  }
+
+  async ensureBucket(): Promise<void> {
+    // Worker + R2 bucket are provisioned out of band.
+  }
+
+  private url(hash: string): string {
+    return `${this.baseUrl}/ink/${hash}`;
+  }
+
+  private headers(extra?: HeadersInit): HeadersInit {
+    return { authorization: `Bearer ${this.token}`, ...extra };
+  }
+
+  async has(hash: string): Promise<boolean> {
+    const res = await fetch(this.url(hash), { method: "HEAD", headers: this.headers() });
+    if (res.status === 404) {
+      return false;
+    }
+    if (!res.ok) {
+      throw new Error(`ink HEAD ${hash} -> ${res.status}`);
+    }
+    return true;
+  }
+
+  async put(hash: string, bytes: Buffer): Promise<void> {
+    if (await this.has(hash)) {
+      return;
+    }
+    const res = await fetch(this.url(hash), {
+      method: "PUT",
+      headers: this.headers({
+        "content-type": "application/octet-stream",
+        "content-length": String(bytes.length),
+      }),
+      body: bytes,
+    });
+    if (res.status === 201 || res.status === 204) {
+      return;
+    }
+    throw new Error(`ink PUT ${hash} -> ${res.status}: ${await res.text()}`);
+  }
+
+  async get(hash: string): Promise<Buffer> {
+    const res = await fetch(this.url(hash), { method: "GET", headers: this.headers() });
+    if (res.status === 404) {
+      throw new Error(`missing object ${inkKey(hash)}`);
+    }
+    if (!res.ok) {
+      throw new Error(`ink GET ${hash} -> ${res.status}`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+}
+
+/** Worker (R2) when INK_WORKER_URL is set; else S3 (Supabase). 402 on S3 → missing. */
+export function inkStorageFromConfig(config: Config): InkStorage {
+  if (config.inkWorker) {
+    return WorkerInkStorage.fromConfig(config.inkWorker);
+  }
+  return S3InkStorage.fromConfig(config.s3);
 }

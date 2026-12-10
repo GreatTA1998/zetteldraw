@@ -57,6 +57,9 @@ public class SyncUserCopyTest {
                 .toLowerCase().contains("server"));
         assertFalse(SyncUserCopy.prepareFailure(ctx, new SocketTimeoutException("timeout"))
                 .toLowerCase().contains("reach"));
+        assertTrue(SyncUserCopy.prepareFailure(ctx,
+                        new IOException("PUT /sync/blob/abc -> 500: {\"error\":\"internal\"}"))
+                .toLowerCase().contains("upload"));
     }
 
     @Test

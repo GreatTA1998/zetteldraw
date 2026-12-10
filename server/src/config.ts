@@ -26,6 +26,8 @@ export interface Config {
     accessKeyId: string | undefined;
     secretAccessKey: string | undefined;
   };
+  /** Cloudflare Worker door for private R2 ink (`workers/ink`). When set, replaces S3 for ink. */
+  inkWorker: { baseUrl: string; token: string } | undefined;
   migrationsDir: string;
   accountMigrationsDir: string;
   /** Page size in device pixels assumed when rendering ink (the file does not record it). */
@@ -102,6 +104,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       accessKeyId: firstSet(env, ["S3_ACCESS_KEY", "S3_ACCESS_KEY_ID"]),
       secretAccessKey: firstSet(env, ["S3_SECRET_KEY", "S3_SECRET_ACCESS_KEY"]),
     },
+    inkWorker: (() => {
+      const baseUrl = env.INK_WORKER_URL?.trim();
+      const token = env.INK_TOKEN?.trim();
+      if (!baseUrl && !token) {
+        return undefined;
+      }
+      if (!baseUrl || !token) {
+        throw new Error("INK_WORKER_URL and INK_TOKEN must be set together");
+      }
+      return { baseUrl, token };
+    })(),
     migrationsDir: env.MIGRATIONS_DIR ?? defaultMigrations,
     accountMigrationsDir: env.ACCOUNT_MIGRATIONS_DIR ?? defaultAccounts,
     page: {

@@ -1,0 +1,10 @@
+{
+  "name": "zetteldraw-ink",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251001.0",
+    "typescript": "^5.6.3",
+    "wrangler": "^4.40.0"
+  }
+}

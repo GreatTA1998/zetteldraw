@@ -86,6 +86,7 @@
     <string name="settings_prepare_transfer_failed">Couldn\'t prepare transfer. Try again.</string>
     <string name="settings_prepare_unreachable">Couldn\'t reach the server. Try again.</string>
     <string name="settings_prepare_server_error">Server error. Open Launch log for details, then try again.</string>
+    <string name="settings_prepare_upload_failed">Couldn\'t upload notebook ink. Keep Wi‑Fi on and try Prepare transfer again.</string>
     <string name="settings_prepare_update_needed">This app needs an update before transfer. Keep notes on this device for now.</string>
     <string name="settings_prepare_need_sign_in">Prepare transfer needs Google Sign-In first. Sign in above, wait until sync is caught up, then tap Prepare transfer.</string>
     <string name="settings_prepare_need_sync">Prepare transfer needs sync. Sign in, wait until sync is caught up, then try again.</string>

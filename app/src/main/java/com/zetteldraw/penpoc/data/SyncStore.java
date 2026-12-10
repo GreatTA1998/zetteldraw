@@ -49,6 +49,15 @@ public interface SyncStore {
         return "";
     }
 
+    /**
+     * On-disk Ready {@code .zdl} files keyed by content sha256.
+     * Prepare transfer PUTs these so cloud object storage matches the live Boox
+     * even when prior cloud blobs are missing or unreadable (e.g. Storage 402).
+     */
+    default Map<String, File> localInkBlobFiles() {
+        return Map.of();
+    }
+
     void markSynced(long now);
 
     int outboxSize();

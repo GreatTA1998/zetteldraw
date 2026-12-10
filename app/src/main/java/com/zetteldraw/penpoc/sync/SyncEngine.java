@@ -131,6 +131,9 @@ public final class SyncEngine {
     public Result prepareTransfer() throws IOException {
         GATE.lock();
         try {
+            // Re-PUT every local Ready blob first so cloud object storage matches
+            // the live Boox when prior store is empty/unreadable (R2 cutover / 402).
+            uploadLocalInkBlobs();
             Result result = runLocked();
             if (result.blockedAsNonWriter) {
                 return result;
@@ -144,6 +147,15 @@ public final class SyncEngine {
         } finally {
             GATE.unlock();
         }
+    }
+
+    /** Idempotent PUT of each on-disk Ready log; server skips hashes it already has. */
+    private void uploadLocalInkBlobs() throws IOException {
+        Map<String, File> files = store.localInkBlobFiles();
+        for (Map.Entry<String, File> e : files.entrySet()) {
+            client.putBlob(e.getKey(), e.getValue(), config.deviceId());
+        }
+        LaunchLog.mark("prepare blob re-upload " + files.size() + " local Ready log(s)");
     }
 
     /** Google accounts must hold the live-writer lease before any push. */

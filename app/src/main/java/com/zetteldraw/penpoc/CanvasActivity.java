@@ -2853,7 +2853,7 @@ public final class CanvasActivity extends Activity {
     private LinearLayout buildUiSizeSection() {
         LinearLayout section = new LinearLayout(this);
         section.setOrientation(LinearLayout.VERTICAL);
-        section.addView(panelText(getString(R.string.settings_ui_size_title), 13), matchWrap());
+        // SeekBar + A samples are enough; no separate "UI size" title.
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
