@@ -107,4 +107,19 @@
     <string name="settings_ui_size_option">UI size %1$s</string>
     <string name="settings_ui_size_sample">A</string>
     <string name="settings_ui_bold">Bold text</string>
+    <string name="settings_page_record">Experimental: page video recording</string>
+    <string name="page_record_start">Record page video</string>
+    <string name="page_record_stop">Stop &amp; export video</string>
+    <string name="page_record_export">Export page video</string>
+    <string name="page_animation_export">Save page animation</string>
+    <string name="page_animation_working">Saving page animation…</string>
+    <string name="page_animation_done">Page animation ready (silent stroke replay)</string>
+    <string name="page_record_recording_mic">Recording… draw, then ⋮ → Stop &amp; export</string>
+    <string name="page_record_recording_synth">Recording (no mic — synthetic audio)… draw, then ⋮ → Stop &amp; export</string>
+    <string name="page_record_stopped">Stopped — exporting…</string>
+    <string name="page_record_working">Exporting page video…</string>
+    <string name="page_record_done">Page video ready</string>
+    <string name="page_record_synthetic_audio">Page video ready (synthetic audio)</string>
+    <string name="page_record_not_ready">Page is still loading — try again in a moment.</string>
+    <string name="page_record_failed">Couldn’t export page video: %1$s</string>
 </resources>

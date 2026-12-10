@@ -52,7 +52,7 @@ import java.util.Set;
  * old picture is converted with the old geometry before the new one takes
  * over, however late the main thread gets to it.
  */
-final class PageInkView extends FrameLayout {
+public final class PageInkView extends FrameLayout {
     interface Listener {
         void onPageChanged(Board page);
 
@@ -1711,7 +1711,8 @@ final class PageInkView extends FrameLayout {
      * {@code scale} surface pixels per paper pixel (same geometry as {@link #renderSlice}).
      * {@code strokes} must not change while this runs.
      */
-    static Bitmap renderPaperSnapshot(List<InkRenderer.InkStroke> strokes, int width, int height,
+    /** Public for experimental page-record replay (read-only stroke snapshot). */
+    public static Bitmap renderPaperSnapshot(List<InkRenderer.InkStroke> strokes, int width, int height,
             float paperOrigin, float scale) {
         Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
         ink.setStyle(Paint.Style.STROKE);

@@ -73,6 +73,10 @@ import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 import com.zetteldraw.penpoc.sync.SyncUserCopy;
+import com.zetteldraw.penpoc.pagerecord.PageRecordController;
+import com.zetteldraw.penpoc.pagerecord.PageRecordPrefs;
+import com.zetteldraw.penpoc.pagerecord.PageRecordSession;
+import com.zetteldraw.penpoc.pagerecord.PageRecordState;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -120,6 +124,9 @@ public final class CanvasActivity extends Activity {
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
     /** Blocks overlapping page-share renders. */
     private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
+    /** Experimental page-video export; isolated from ink/sync. */
+    private final AtomicBoolean pageRecordInFlight = new AtomicBoolean(false);
+    private final PageRecordController pageRecord = new PageRecordController();
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
@@ -226,6 +233,14 @@ public final class CanvasActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LaunchLog.mark("screen created" + (savedInstanceState != null ? " (restored)" : ""));
+        // Debug smoke: synthetic strokes → page-record/ MP4s (never writes .zdl).
+        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("zd_page_record_smoke", false)) {
+            UiExecutors.renderer.execute(() -> {
+                String result = com.zetteldraw.penpoc.pagerecord.PageRecordSmoke.run(this);
+                Log.i(TAG, "page-record smoke: " + result);
+                main.post(() -> showFeedback("page-record smoke: " + result, 8_000));
+            });
+        }
         UiClick.warm(this);
         repository = ZettelData.repository(this);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -2049,7 +2064,135 @@ public final class CanvasActivity extends Activity {
         menu.setMinimumWidth(dp(200));
         addPanelButton(menu, getString(R.string.wipe), () -> confirmWipe(slot));
         addPanelButton(menu, getString(R.string.delete_page), () -> deletePage(slot));
+        // Experimental: hidden unless Settings → Page video recording is on.
+        if (PageRecordPrefs.enabled(this)) {
+            // DoodleVideo-like (audio-synced) and DoodleAnimation-like (silent replay).
+            if (PageRecordSession.isRecording()) {
+                addPanelButton(menu, getString(R.string.page_record_stop), () -> stopPageRecord(slot));
+            } else {
+                addPanelButton(menu, getString(R.string.page_record_start), () -> startPageRecord());
+                addPanelButton(menu, getString(R.string.page_record_export), () -> exportPageVideo(slot));
+                addPanelButton(menu, getString(R.string.page_animation_export),
+                        () -> exportPageAnimation(slot));
+            }
+        }
         showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
+    }
+
+    private void startPageRecord() {
+        dismissOverlay();
+        PageRecordSession session = PageRecordSession.start(this);
+        if (session.phase == PageRecordSession.Phase.FAILED) {
+            showFeedback(getString(R.string.page_record_failed,
+                    session.message == null ? "" : session.message));
+            return;
+        }
+        showFeedback(session.micUsed
+                ? getString(R.string.page_record_recording_mic)
+                : getString(R.string.page_record_recording_synth), 120_000);
+    }
+
+    private void stopPageRecord(PageSlot slot) {
+        dismissOverlay();
+        PageRecordSession session = PageRecordSession.stop();
+        if (session.phase != PageRecordSession.Phase.STOPPED) {
+            showFeedback(getString(R.string.page_record_failed,
+                    session.message == null ? "stop" : session.message));
+            return;
+        }
+        showFeedback(getString(R.string.page_record_stopped));
+        exportPageVideo(slot);
+    }
+
+    /**
+     * Experimental stroke-replay MP4. Snapshots strokes read-only; encode runs
+     * isolated under files/page-record/. Never mutates ink/sync. Failures stay
+     * in {@link com.zetteldraw.penpoc.pagerecord.PageRecordGate}.
+     */
+    private void exportPageVideo(PageSlot slot) {
+        dismissOverlay();
+        Board page = slot.page;
+        if (page.paper == null) {
+            showFeedback(getString(R.string.page_record_not_ready));
+            return;
+        }
+        if (!pageRecordInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
+        float origin = page.paper.origin(page.sliceIndex);
+        int width = page.paper.pageWidth;
+        int height = Math.max(1, page.slicePx);
+        showFeedback(getString(R.string.page_record_working), 60_000);
+        UiExecutors.renderer.execute(() -> {
+            PageRecordState result = pageRecord.exportPage(this, strokes, width, height, origin);
+            main.post(() -> {
+                pageRecordInFlight.set(false);
+                if (result.phase != PageRecordState.Phase.DONE || result.outputMp4 == null) {
+                    showFeedback(getString(R.string.page_record_failed,
+                            result.message == null ? "" : result.message));
+                    return;
+                }
+                try {
+                    Uri uri = FileProvider.getUriForFile(
+                            this, getPackageName() + ".share", result.outputMp4);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("video/mp4");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    String note = result.syntheticAudio
+                            ? getString(R.string.page_record_synthetic_audio)
+                            : getString(R.string.page_record_done);
+                    showFeedback(note);
+                    startActivity(Intent.createChooser(send, getString(R.string.page_record_export)));
+                } catch (Exception e) {
+                    Log.w("zd-page-record", "share mp4 failed", e);
+                    showFeedback(getString(R.string.page_record_failed, e.getMessage()));
+                }
+            });
+        });
+    }
+
+    /** DoodleAnimation-style silent stroke replay → MP4 share sheet. */
+    private void exportPageAnimation(PageSlot slot) {
+        dismissOverlay();
+        Board page = slot.page;
+        if (page.paper == null) {
+            showFeedback(getString(R.string.page_record_not_ready));
+            return;
+        }
+        if (!pageRecordInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
+        float origin = page.paper.origin(page.sliceIndex);
+        int width = page.paper.pageWidth;
+        int height = Math.max(1, page.slicePx);
+        showFeedback(getString(R.string.page_animation_working), 60_000);
+        UiExecutors.renderer.execute(() -> {
+            PageRecordState result = pageRecord.exportAnimation(this, strokes, width, height, origin);
+            main.post(() -> {
+                pageRecordInFlight.set(false);
+                if (result.phase != PageRecordState.Phase.DONE || result.outputMp4 == null) {
+                    showFeedback(getString(R.string.page_record_failed,
+                            result.message == null ? "" : result.message));
+                    return;
+                }
+                try {
+                    Uri uri = FileProvider.getUriForFile(
+                            this, getPackageName() + ".share", result.outputMp4);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("video/mp4");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    showFeedback(getString(R.string.page_animation_done));
+                    startActivity(Intent.createChooser(send, getString(R.string.page_animation_export)));
+                } catch (Exception e) {
+                    Log.w("zd-page-record", "share animation failed", e);
+                    showFeedback(getString(R.string.page_record_failed, e.getMessage()));
+                }
+            });
+        });
     }
 
     /**
@@ -2739,6 +2882,14 @@ public final class CanvasActivity extends Activity {
         box.addView(panelText(identity, 13));
 
         addSettingsAction(box, buildUiSizeSection(), dp(8));
+
+        // Experimental page video — off by default; does not alter ink/sync paths.
+        CheckBox pageRecordToggle = new CheckBox(this);
+        pageRecordToggle.setText(R.string.settings_page_record);
+        pageRecordToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        pageRecordToggle.setChecked(PageRecordPrefs.enabled(this));
+        pageRecordToggle.setOnCheckedChangeListener((v, on) -> PageRecordPrefs.setEnabled(this, on));
+        addSettingsAction(box, pageRecordToggle, dp(8));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);

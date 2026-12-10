@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v248: negotiate wire schema 4↔5 so Prepare works against deployed sync.
-        versionCode = 255
-        versionName = "5.34"
+        // Tip v256: page video recording PoC (experimental; flag off by default).
+        versionCode = 256
+        versionName = "5.35"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
