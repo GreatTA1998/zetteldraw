@@ -30,7 +30,7 @@ import sys, zipfile
 apk = sys.argv[1]
 need = [
     "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com",
-    "zetteldraw-sync.onrender.com",
+    "zetteldraw-sync.eltonlin1998.workers.dev",
 ]
 with zipfile.ZipFile(apk) as z:
     blob = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))

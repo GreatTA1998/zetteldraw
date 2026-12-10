@@ -56,7 +56,7 @@ android {
         // Override with -Pzetteldraw.syncUrl / -Pzetteldraw.googleWebClientId for LAN/dev. Never bake SYNC_TOKEN.
         // The release build type overrides SYNC_TOKEN to empty even if -Pzetteldraw.syncToken is set.
         val syncUrl = (project.findProperty("zetteldraw.syncUrl") as String?)?.trim().orEmpty()
-            .ifEmpty { "https://zetteldraw-sync.onrender.com" }
+            .ifEmpty { "https://zetteldraw-sync.eltonlin1998.workers.dev" }
         val googleWebClientId = (project.findProperty("zetteldraw.googleWebClientId") as String?)?.trim().orEmpty()
             .ifEmpty { "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com" }
         buildConfigField("String", "SYNC_URL", "\"$syncUrl\"")
