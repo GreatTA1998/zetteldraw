@@ -159,7 +159,7 @@ public class SyncEndToEndTest {
     private void sync(Device d) throws Exception {
         SyncConfig config = new SyncConfig(url, token, "e2e-" + d.name);
         new SyncEngine(d.repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
-                ZettelDatabase.SCHEMA_VERSION, d.clock::get).run();
+                d.clock::get).run();
     }
 
     private static String titleOn(Device d, String id) {

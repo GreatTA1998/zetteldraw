@@ -36,15 +36,13 @@ public final class SyncEngine {
     private final SyncStore store;
     private final SyncClient client;
     private final SyncConfig config;
-    private final int schemaVersion;
     private final LongSupplier clock;
     private final InkLogSync inkLogSync;
 
-    public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, int schemaVersion, LongSupplier clock) {
+    public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, LongSupplier clock) {
         this.store = store;
         this.client = client;
         this.config = config;
-        this.schemaVersion = schemaVersion;
         this.clock = clock;
         this.inkLogSync = new InkLogSync(store, client);
     }
@@ -72,6 +70,7 @@ public final class SyncEngine {
     }
 
     private Result runLocked() throws IOException {
+        client.negotiateSchema();
         Result result = new Result();
         store.beginRemoteBatch();
         try {
@@ -181,7 +180,7 @@ public final class SyncEngine {
                     client.putBlob(e.getKey(), e.getValue(), config.deviceId());
                 }
                 results = SyncProtocol.pushResults(
-                        client.push(SyncProtocol.pushBody(batch, schemaVersion, config.deviceId())));
+                        client.push(SyncProtocol.pushBody(batch, client.wireSchema(), config.deviceId())));
             } catch (JSONException e) {
                 throw new IOException("bad push response", e);
             } catch (SyncClient.NotLiveWriter e) {

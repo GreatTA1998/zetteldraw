@@ -91,7 +91,7 @@ public class SyncRefreshStormTest {
         });
         SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d");
         new SyncEngine(repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
-                ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis).run();
+                System::currentTimeMillis).run();
 
         assertEquals("one UI turn for the whole pass, not one per pulled page", 1, uiQueue.size());
         runUi();

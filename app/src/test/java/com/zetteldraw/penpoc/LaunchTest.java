@@ -115,7 +115,7 @@ public class LaunchTest {
             try {
                 SyncConfig config = new SyncConfig("http://10.255.255.1:81", "t", "d");
                 new SyncEngine(repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
-                        ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis).run();
+                        System::currentTimeMillis).run();
             } catch (Exception ignored) {
                 // Times out long after this test.
             }

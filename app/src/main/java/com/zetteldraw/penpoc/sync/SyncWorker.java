@@ -43,12 +43,7 @@ public final class SyncWorker extends Worker {
             LaunchLog.mark("nesting repair queued " + nested + " notebook(s)");
         }
         SyncClient client = new SyncClient(config, ZettelDatabase.SCHEMA_VERSION);
-        SyncEngine engine = new SyncEngine(
-                store,
-                client,
-                config,
-                ZettelDatabase.SCHEMA_VERSION,
-                System::currentTimeMillis);
+        SyncEngine engine = new SyncEngine(store, client, config, System::currentTimeMillis);
         try {
             SyncEngine.Result r = engine.run();
             if (r.blockedAsNonWriter) {

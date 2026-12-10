@@ -1,5 +1,6 @@
 package com.zetteldraw.penpoc.sync;
 
+import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.InkFileStore;
 
 import org.json.JSONException;
@@ -25,11 +26,66 @@ public final class SyncClient {
     private static final int BLOB_GET_ATTEMPTS = 3;
 
     private final SyncConfig config;
-    private final int schemaVersion;
+    /** Local Room / shared contract version. */
+    private final int roomSchema;
+    /** Dialect sent on the wire after {@link #negotiateSchema()}. */
+    private int wireSchema;
 
     public SyncClient(SyncConfig config, int schemaVersion) {
         this.config = config;
-        this.schemaVersion = schemaVersion;
+        this.roomSchema = schemaVersion;
+        this.wireSchema = schemaVersion;
+    }
+
+    /** Room schema this build was compiled for. */
+    public int roomSchema() {
+        return roomSchema;
+    }
+
+    /** Schema advertised on sync requests (may be negotiated down). */
+    public int wireSchema() {
+        return wireSchema;
+    }
+
+    /**
+     * Probe {@code /healthz} and set the wire dialect. Throws
+     * {@link SchemaMismatch} only when {@link SyncSchemaCompat} rejects the gap.
+     */
+    public void negotiateSchema() throws IOException {
+        int server = fetchServerSchema();
+        if (!SyncSchemaCompat.canSyncWith(roomSchema, server)) {
+            throw new SchemaMismatch(server);
+        }
+        int wire = SyncSchemaCompat.wireSchema(roomSchema, server);
+        if (wire != wireSchema) {
+            LaunchLog.mark("sync wire schema " + roomSchema + " → " + wire + " (server " + server + ")");
+        }
+        wireSchema = wire;
+    }
+
+    /** Unauthenticated health probe — returns deployed {@code schema_version}. */
+    int fetchServerSchema() throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(config.serverUrl() + "/healthz").openConnection();
+        try {
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestProperty("Accept", "application/json");
+            int code = conn.getResponseCode();
+            String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code < 200 || code >= 300) {
+                throw new IOException("healthz -> " + code + ": " + text);
+            }
+            int server = new JSONObject(text).optInt("schema_version", -1);
+            if (server < 1) {
+                throw new IOException("healthz missing schema_version: " + text);
+            }
+            return server;
+        } catch (JSONException e) {
+            throw new IOException("bad healthz JSON", e);
+        } finally {
+            conn.disconnect();
+        }
     }
 
     /** Server and client disagree on schema_version; retrying will not help. */
@@ -238,7 +294,7 @@ public final class SyncClient {
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(readTimeoutMs);
         conn.setRequestProperty("Authorization", "Bearer " + config.bearerToken());
-        conn.setRequestProperty(SyncProtocol.SCHEMA_HEADER, String.valueOf(schemaVersion));
+        conn.setRequestProperty(SyncProtocol.SCHEMA_HEADER, String.valueOf(wireSchema));
         return conn;
     }
 

@@ -17,6 +17,7 @@ public final class SyncUserCopy {
     /** Map a Prepare-transfer failure to plain language. */
     public static String prepareFailure(Context context, Throwable error) {
         if (error instanceof SyncClient.SchemaMismatch) {
+            // Only reached when SyncSchemaCompat rejects the gap (true incompatibility).
             return context.getString(R.string.settings_prepare_update_needed);
         }
         if (error instanceof SyncClient.SessionExpired) {

@@ -2991,7 +2991,7 @@ public final class CanvasActivity extends Activity {
                 store.ensureUnsyncedQueued();
                 SyncEngine.Result r = new SyncEngine(
                         store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis).prepareTransfer();
+                        cfg, System::currentTimeMillis).prepareTransfer();
                 if (r.blockedAsNonWriter) {
                     blocked = true;
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
