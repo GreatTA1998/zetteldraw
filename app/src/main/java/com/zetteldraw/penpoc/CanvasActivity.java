@@ -2759,46 +2759,29 @@ public final class CanvasActivity extends Activity {
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
         String writerBlock = SyncConfig.writerBlockMessage(this);
-        String prepareBlockReason = !config.hasGoogleAccount()
+        boolean sessionExpired = SyncConfig.sessionExpired(this);
+        String prepareBlockReason = sessionExpired
+                ? getString(R.string.settings_sign_in_expired)
+                : !config.hasGoogleAccount()
                 ? getString(R.string.settings_prepare_need_sign_in)
                 : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
                 : !writerBlock.isEmpty() ? getString(R.string.settings_prepare_need_live)
                 : lastOk <= 0 ? getString(R.string.settings_prepare_need_restore) : null;
         boolean canPrepare = prepareBlockReason == null;
 
+        if (sessionExpired) {
+            statusLine.setVisibility(View.VISIBLE);
+            statusLine.setText(R.string.settings_sign_in_expired);
+        }
+
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
 
         Button accountBtn;
-        if (!config.hasGoogleAccount()) {
+        if (!config.hasGoogleAccount() || sessionExpired) {
             accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_in_google), 0);
-            onTap(accountBtn, v -> {
-                statusLine.setVisibility(View.VISIBLE);
-                statusLine.setText(R.string.settings_signing_in);
-                accountBtn.setEnabled(false);
-                GoogleAuth.signIn(this, new GoogleAuth.Callback() {
-                    @Override
-                    public void onSuccess(String email, String claimStatus) {
-                        dismissOverlay();
-                        String msg = switch (claimStatus) {
-                            case "claimed", "nothing_to_claim" -> getString(R.string.settings_claim_claimed);
-                            case "already_yours" -> getString(R.string.settings_claim_yours);
-                            case "already_taken" -> getString(R.string.settings_claim_taken);
-                            default -> getString(R.string.settings_signed_in_as, email);
-                        };
-                        showHint(msg + "\n" + getString(R.string.settings_restore_started), true);
-                        ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
-                        SyncScheduler.syncNow(CanvasActivity.this);
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        statusLine.setText(message);
-                        accountBtn.setEnabled(true);
-                    }
-                });
-            });
+            onTap(accountBtn, v -> beginGoogleSignIn(accountBtn, statusLine, null));
         } else {
             accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_out), 0);
             onTap(accountBtn, v -> {
@@ -2953,6 +2936,45 @@ public final class CanvasActivity extends Activity {
         recreate();
     }
 
+    /** Google Sign-In; on success clears session-expired and optionally resumes {@code after}. */
+    private void beginGoogleSignIn(Button accountBtn, TextView statusLine, Runnable after) {
+        statusLine.setVisibility(View.VISIBLE);
+        statusLine.setText(R.string.settings_signing_in);
+        if (accountBtn != null) {
+            accountBtn.setEnabled(false);
+        }
+        GoogleAuth.signIn(this, new GoogleAuth.Callback() {
+            @Override
+            public void onSuccess(String email, String claimStatus) {
+                String msg = switch (claimStatus) {
+                    case "claimed", "nothing_to_claim" -> getString(R.string.settings_claim_claimed);
+                    case "already_yours" -> getString(R.string.settings_claim_yours);
+                    case "already_taken" -> getString(R.string.settings_claim_taken);
+                    default -> getString(R.string.settings_signed_in_as, email);
+                };
+                if (after != null) {
+                    statusLine.setText(msg);
+                    showHint(msg, true);
+                    ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
+                    after.run();
+                    return;
+                }
+                dismissOverlay();
+                showHint(msg + "\n" + getString(R.string.settings_restore_started), true);
+                ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
+                SyncScheduler.syncNow(CanvasActivity.this);
+            }
+
+            @Override
+            public void onError(String message) {
+                statusLine.setText(message);
+                if (accountBtn != null) {
+                    accountBtn.setEnabled(true);
+                }
+            }
+        });
+    }
+
     /**
      * Settings → Prepare transfer: drain outbox then ack so web Hand off unlocks.
      * On-device only — never opens a browser / Custom Tab / WebView.
@@ -2967,6 +2989,7 @@ public final class CanvasActivity extends Activity {
         UiExecutors.loader.execute(() -> {
             String err = null;
             boolean blocked = false;
+            boolean expired = false;
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
                 SyncStore store = ZettelData.repository(CanvasActivity.this);
@@ -2979,6 +3002,10 @@ public final class CanvasActivity extends Activity {
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
                     err = getString(R.string.settings_not_live_writer);
                 }
+            } catch (SyncClient.SessionExpired e) {
+                SyncConfig.markSessionExpired(CanvasActivity.this);
+                expired = true;
+                err = getString(R.string.settings_sign_in_expired);
             } catch (Throwable e) {
                 // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
@@ -2987,8 +3014,19 @@ public final class CanvasActivity extends Activity {
             }
             String message = err;
             boolean wasBlocked = blocked;
+            boolean needReauth = expired;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
+                if (needReauth) {
+                    showHint(getString(R.string.settings_sign_in_expired), true);
+                    if (isDestroyed() || generation != settingsGeneration) return;
+                    statusLine.setText(R.string.settings_sign_in_expired);
+                    prepare.setEnabled(false);
+                    prepare.setAlpha(0.35f);
+                    beginGoogleSignIn(null, statusLine,
+                            () -> startPrepareTransfer(prepare, statusLine));
+                    return;
+                }
                 String shown = message == null
                         ? getString(R.string.settings_prepare_transfer_done) : message;
                 boolean errUi = message != null;

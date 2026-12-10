@@ -56,7 +56,7 @@ public final class GoogleAuth {
 
     public static void signIn(Activity activity, Callback callback) {
         if (!webClientConfigured()) {
-            callback.onError("Google client id is not set in this build. Set -Pzetteldraw.googleWebClientId.");
+            callback.onError("Google client id is not set in this build.");
             return;
         }
         String loaded = SyncConfig.load(activity).serverUrl();

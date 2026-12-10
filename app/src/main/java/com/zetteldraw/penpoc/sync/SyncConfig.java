@@ -34,6 +34,7 @@ public record SyncConfig(
     private static final String KEY_WRITER_BLOCK = "writer_block_msg";
     private static final String KEY_NESTING_REPAIR_CODE = "nesting_repair_code";
     private static final String KEY_LAST_COMPACT = "last_compact_at";
+    private static final String KEY_SESSION_EXPIRED = "session_expired";
 
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
@@ -105,9 +106,23 @@ public record SyncConfig(
                 .putString(KEY_SUB, sub == null ? "" : sub)
                 .putBoolean(KEY_SYNC_ON, syncOn)
                 // Stop using the baked shared device token once Google is in play.
-                .putString(KEY_TOKEN, "");
+                .putString(KEY_TOKEN, "")
+                .remove(KEY_SESSION_EXPIRED);
         edit.apply();
         SyncScheduler.schedule(context);
+    }
+
+    /** True after a 401/403 that is not not_live_writer; Settings shows Sign-in CTA. */
+    public static boolean sessionExpired(Context context) {
+        return prefs(context).getBoolean(KEY_SESSION_EXPIRED, false);
+    }
+
+    public static void markSessionExpired(Context context) {
+        prefs(context).edit().putBoolean(KEY_SESSION_EXPIRED, true).apply();
+    }
+
+    public static void clearSessionExpired(Context context) {
+        prefs(context).edit().remove(KEY_SESSION_EXPIRED).apply();
     }
 
     public static void setSyncOn(Context context, boolean syncOn) {
@@ -148,6 +163,7 @@ public record SyncConfig(
                 .putString(KEY_SUB, "")
                 .putBoolean(KEY_SYNC_ON, false)
                 .remove(KEY_WRITER_BLOCK)
+                .remove(KEY_SESSION_EXPIRED)
                 .apply();
         SyncScheduler.schedule(context);
     }

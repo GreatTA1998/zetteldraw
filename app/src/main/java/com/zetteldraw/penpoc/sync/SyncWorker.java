@@ -58,6 +58,7 @@ public final class SyncWorker extends Worker {
                 return Result.success();
             }
             SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
+            SyncConfig.clearSessionExpired(getApplicationContext());
             String detail = "pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
                     + (r.restoredFromCloud ? " (cloud seed)" : "");
             Log.i(TAG, "sync ok: " + detail);
@@ -67,8 +68,9 @@ public final class SyncWorker extends Worker {
         } catch (SyncClient.SchemaMismatch e) {
             return halt("schema mismatch: app " + ZettelDatabase.SCHEMA_VERSION + ", server " + e.serverVersion,
                     "sync stopped: schema mismatch, server " + e.serverVersion, Result.failure());
-        } catch (SyncClient.Unauthorized e) {
-            return halt("device token rejected", "sync stopped: device token rejected", Result.failure());
+        } catch (SyncClient.SessionExpired e) {
+            SyncConfig.markSessionExpired(getApplicationContext());
+            return halt(e.getMessage(), "sync stopped: sign-in expired", Result.failure());
         } catch (SyncClient.NotLiveWriter e) {
             SyncConfig.setWriterBlockMessage(getApplicationContext(), e.serverMessage);
             return halt("not live writer: " + e.serverMessage,

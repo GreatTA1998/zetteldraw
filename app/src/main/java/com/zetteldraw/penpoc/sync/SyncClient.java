@@ -15,7 +15,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.net.URLEncoder;
 
-/** Plain HttpURLConnection transport with the device token as a bearer token. */
+/** Plain HttpURLConnection transport; Google {@code zd1.*} access token (or legacy device token). */
 public final class SyncClient {
     private static final int CONNECT_TIMEOUT_MS = 30_000;
     /** Long enough for a Render free instance to wake from sleep (~30-60 s) on the first request. */
@@ -42,10 +42,13 @@ public final class SyncClient {
         }
     }
 
-    /** 401/403: wrong device token; retrying will not help. */
-    public static final class Unauthorized extends IOException {
-        Unauthorized() {
-            super("device token rejected");
+    /**
+     * 401/403 that is not {@link NotLiveWriter}: Google session expired/invalid (or
+     * legacy device token rejected after claim). Re-auth; do not wipe local data.
+     */
+    public static final class SessionExpired extends IOException {
+        public SessionExpired() {
+            super("Sign-in expired");
         }
     }
 
@@ -116,7 +119,7 @@ public final class SyncClient {
         for (int attempt = 1; attempt <= BLOB_GET_ATTEMPTS; attempt++) {
             try {
                 return getBlobOnce(hash);
-            } catch (Unauthorized | SchemaMismatch e) {
+            } catch (SessionExpired | SchemaMismatch e) {
                 throw e;
             } catch (IOException e) {
                 last = e;
@@ -245,11 +248,20 @@ public final class SyncClient {
      */
     private static String readChecked(HttpURLConnection conn, int code) throws IOException {
         String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+        throwIfAuthOrSchema(code, text);
+        return text;
+    }
+
+    /**
+     * Package-visible for unit tests: map HTTP status + body to
+     * {@link NotLiveWriter}, {@link SessionExpired}, or {@link SchemaMismatch}.
+     */
+    static void throwIfAuthOrSchema(int code, String text) throws IOException {
         if (code == 401 || code == 403) {
             String err = "";
             String message = "";
             try {
-                JSONObject errBody = new JSONObject(text);
+                JSONObject errBody = new JSONObject(text == null ? "" : text);
                 err = errBody.optString("error", "");
                 message = errBody.optString("message", "");
             } catch (JSONException ignored) {
@@ -257,17 +269,16 @@ public final class SyncClient {
             if ("not_live_writer".equals(err)) {
                 throw new NotLiveWriter(message);
             }
-            throw new Unauthorized();
+            throw new SessionExpired();
         }
         if (code == 409) {
             int server = -1;
             try {
-                server = new JSONObject(text).optInt("server_schema", -1);
+                server = new JSONObject(text == null ? "" : text).optInt("server_schema", -1);
             } catch (JSONException ignored) {
             }
             throw new SchemaMismatch(server);
         }
-        return text;
     }
 
     /** Drains a response body (null when there is none) as UTF-8; shared with GoogleAuth and CloudBackup. */

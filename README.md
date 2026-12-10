@@ -176,12 +176,10 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:assembleDebug
 ```
 
-Play App Bundle (unsigned unless `keystore.properties` or `ZETTELDRAW_STORE_*` is set; release builds do not embed `zetteldraw.syncToken`):
+Play App Bundle (unsigned unless `keystore.properties` or `ZETTELDRAW_STORE_*` is set; release builds do not embed `zetteldraw.syncToken`). Sync URL and the public Google Web client id are baked by default; override with `-P` only for LAN/dev:
 
 ```bash
-./gradlew :app:bundleRelease \
-  -Pzetteldraw.syncUrl=https://zetteldraw-sync.onrender.com \
-  -Pzetteldraw.googleWebClientId=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com
+./gradlew :app:bundleRelease
 ```
 
 The hosted sync URL is the one in `render.yaml`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).

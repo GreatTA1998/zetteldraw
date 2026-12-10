@@ -79,6 +79,7 @@
     <string name="settings_claim_yours">This account already owns the server library.</string>
     <string name="settings_claim_taken">Another Google account already claimed the shared library.</string>
     <string name="settings_signing_in">Signing in…</string>
+    <string name="settings_sign_in_expired">Sign-in expired. Sign in with Google to continue sync — local notes stay on this device.</string>
     <string name="settings_not_live_writer">This device is not the live writer — uploads are blocked. On the old Boox: Settings → Prepare transfer, then on the web: Hand off. Then sign in here.</string>
     <string name="settings_restore_started">Restoring from cloud… This device becomes the live copy after sync finishes.</string>
     <string name="settings_prepare_transfer">Prepare transfer</string>

@@ -23,6 +23,25 @@ if [[ ! -f "$TIP_APK" ]]; then
   exit 1
 fi
 
+# Public bake-ins required for Google Sign-In on tip. Fail before upload if absent.
+# (Committed BuildConfig defaults should embed these; this catches empty overrides.)
+python3 - "$TIP_APK" <<'PY'
+import sys, zipfile
+apk = sys.argv[1]
+need = [
+    "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com",
+    "zetteldraw-sync.onrender.com",
+]
+with zipfile.ZipFile(apk) as z:
+    blob = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
+missing = [s for s in need if s.encode() not in blob]
+if missing:
+    print("error: tip APK missing baked config (pass -P or rely on BuildConfig defaults):",
+          ", ".join(missing), file=sys.stderr)
+    sys.exit(1)
+print("tip APK bake check ok:", ", ".join(need))
+PY
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
