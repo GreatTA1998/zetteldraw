@@ -83,8 +83,15 @@ public class SyncRefreshStormTest {
     @Test
     public void aWholeSyncPassReachesTheUiAsOneRefresh() throws Exception {
         server = new TinyServer(path -> {
+            if (path.startsWith("/healthz")) {
+                return "{\"ok\":true,\"schema_version\":" + ZettelDatabase.SCHEMA_VERSION + "}";
+            }
             if (path.startsWith("/sync/push")) {
                 return "{\"results\": []}";
+            }
+            // claim-writer etc. — SyncEngine may hit these with a device token.
+            if (path.startsWith("/sync/claim-writer")) {
+                return "{}";
             }
             long since = Long.parseLong(path.replaceAll(".*since=(\\d+).*", "$1"));
             return pullLogPage(since).toString();
