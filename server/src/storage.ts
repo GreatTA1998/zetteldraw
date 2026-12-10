@@ -8,6 +8,17 @@ import {
   type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import type { Config } from "./config.js";
+import {
+  inkKey,
+  MemoryBlobStore,
+  WorkerHttpBlobStore,
+  type BlobStore,
+  MissingBlobError,
+} from "./blob-store.js";
+import { loadStoragePortfolio } from "./storage-config.js";
+
+export { inkKey, MissingBlobError } from "./blob-store.js";
+export type { BlobStore } from "./blob-store.js";
 
 /** Content-addressed ink blobs: key ink/<sha256>. Objects are immutable. */
 export interface InkStorage {
@@ -26,8 +37,32 @@ export interface ObjectStore {
   getObject(key: string): Promise<Buffer | null>;
 }
 
-export function inkKey(hash: string): string {
-  return `ink/${hash}`;
+/** Adapts BlobStore (Uint8Array) to the Buffer-based InkStorage used by Fastify routes. */
+export class BlobStoreInkAdapter implements InkStorage {
+  constructor(private readonly store: BlobStore) {}
+
+  async has(hash: string): Promise<boolean> {
+    return this.store.has(hash);
+  }
+
+  async put(hash: string, bytes: Buffer): Promise<void> {
+    await this.store.put(hash, new Uint8Array(bytes));
+  }
+
+  async get(hash: string): Promise<Buffer> {
+    try {
+      return Buffer.from(await this.store.get(hash));
+    } catch (err) {
+      if (err instanceof MissingBlobError) {
+        throw new Error(err.message);
+      }
+      throw err;
+    }
+  }
+
+  async ensureBucket(): Promise<void> {
+    // Provisioned out of band for Worker/R2/memory.
+  }
 }
 
 /**
@@ -160,77 +195,27 @@ export class S3InkStorage implements InkStorage, ObjectStore {
   }
 }
 
-/**
- * Private Cloudflare Worker door in front of R2 bucket {@code zetteldraw-ink}.
- * Same auth shape as tip/backup Workers: Bearer token, path /ink/<sha256>.
- */
-export class WorkerInkStorage implements InkStorage {
-  constructor(
-    private readonly baseUrl: string,
-    private readonly token: string,
-  ) {}
+/** @deprecated Prefer BlobStoreInkAdapter(WorkerHttpBlobStore) — kept as named export for tests. */
+export class WorkerInkStorage extends BlobStoreInkAdapter {
+  constructor(baseUrl: string, token: string) {
+    super(WorkerHttpBlobStore.fromUrlToken(baseUrl, token));
+  }
 
   static fromConfig(config: NonNullable<Config["inkWorker"]>): WorkerInkStorage {
-    return new WorkerInkStorage(config.baseUrl.replace(/\/$/, ""), config.token);
-  }
-
-  async ensureBucket(): Promise<void> {
-    // Worker + R2 bucket are provisioned out of band.
-  }
-
-  private url(hash: string): string {
-    return `${this.baseUrl}/ink/${hash}`;
-  }
-
-  private headers(extra?: HeadersInit): HeadersInit {
-    return { authorization: `Bearer ${this.token}`, ...extra };
-  }
-
-  async has(hash: string): Promise<boolean> {
-    const res = await fetch(this.url(hash), { method: "HEAD", headers: this.headers() });
-    if (res.status === 404) {
-      return false;
-    }
-    if (!res.ok) {
-      throw new Error(`ink HEAD ${hash} -> ${res.status}`);
-    }
-    return true;
-  }
-
-  async put(hash: string, bytes: Buffer): Promise<void> {
-    if (await this.has(hash)) {
-      return;
-    }
-    const res = await fetch(this.url(hash), {
-      method: "PUT",
-      headers: this.headers({
-        "content-type": "application/octet-stream",
-        "content-length": String(bytes.length),
-      }),
-      body: new Uint8Array(bytes),
-    });
-    if (res.status === 201 || res.status === 204) {
-      return;
-    }
-    throw new Error(`ink PUT ${hash} -> ${res.status}: ${await res.text()}`);
-  }
-
-  async get(hash: string): Promise<Buffer> {
-    const res = await fetch(this.url(hash), { method: "GET", headers: this.headers() });
-    if (res.status === 404) {
-      throw new Error(`missing object ${inkKey(hash)}`);
-    }
-    if (!res.ok) {
-      throw new Error(`ink GET ${hash} -> ${res.status}`);
-    }
-    return Buffer.from(await res.arrayBuffer());
+    return new WorkerInkStorage(config.baseUrl, config.token);
   }
 }
 
-/** Worker (R2) when INK_WORKER_URL is set; else S3 (Supabase). 402 on S3 → missing. */
+/** Portfolio SoT → InkStorage. Worker HTTP when set; else legacy S3. */
 export function inkStorageFromConfig(config: Config): InkStorage {
-  if (config.inkWorker) {
-    return WorkerInkStorage.fromConfig(config.inkWorker);
+  const portfolio = config.storage ?? loadStoragePortfolio();
+  if (portfolio.ink.kind === "memory") {
+    return new BlobStoreInkAdapter(new MemoryBlobStore());
+  }
+  if (portfolio.ink.kind === "worker-http") {
+    return new BlobStoreInkAdapter(
+      WorkerHttpBlobStore.fromUrlToken(portfolio.ink.baseUrl, portfolio.ink.token),
+    );
   }
   return S3InkStorage.fromConfig(config.s3);
 }

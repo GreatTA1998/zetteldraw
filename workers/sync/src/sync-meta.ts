@@ -4,11 +4,7 @@ import type postgres from "postgres";
 export const PUSH_LOCK = 42_4242;
 export const INLINE_BLOB_MAX_BYTES = 256 * 1024;
 
-export interface InkStore {
-  has(hash: string): Promise<boolean>;
-  put(hash: string, bytes: Uint8Array): Promise<void>;
-  get(hash: string): Promise<Uint8Array>;
-}
+export type { InkStore } from "./ink";
 
 type Sql = ReturnType<typeof postgres>;
 type Tx = Parameters<Parameters<Sql["begin"]>[0]>[0];

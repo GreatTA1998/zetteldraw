@@ -1,9 +1,12 @@
 const SHA256 = /^[0-9a-f]{64}$/;
 const MAX_BYTES = 256 * 1024 * 1024;
 
+export type PutResult = "created" | "exists";
+
+/** Matches server BlobStore (put returns created|exists). */
 export interface InkStore {
   has(hash: string): Promise<boolean>;
-  put(hash: string, bytes: Uint8Array): Promise<void>;
+  put(hash: string, bytes: Uint8Array): Promise<PutResult>;
   get(hash: string): Promise<Uint8Array>;
 }
 
@@ -19,14 +22,15 @@ export class R2InkStore implements InkStore {
     return (await this.bucket.head(this.key(hash))) != null;
   }
 
-  async put(hash: string, bytes: Uint8Array): Promise<void> {
+  async put(hash: string, bytes: Uint8Array): Promise<PutResult> {
     if (!SHA256.test(hash)) throw new Error("bad hash");
     if (bytes.byteLength < 1 || bytes.byteLength > MAX_BYTES) throw new Error("bad size");
-    if (await this.has(hash)) return;
+    if (await this.has(hash)) return "exists";
     await this.bucket.put(this.key(hash), bytes, {
       sha256: hash,
       httpMetadata: { contentType: "application/octet-stream" },
     });
+    return "created";
   }
 
   async get(hash: string): Promise<Uint8Array> {
