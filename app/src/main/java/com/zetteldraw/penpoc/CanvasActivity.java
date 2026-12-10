@@ -2847,8 +2847,8 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Display &amp; Text Size: small A · snap SeekBar · large A; one preview;
-     * Bold. Apply size only on thumb release (no recreate while dragging).
+     * Display &amp; Text Size: small A · snap SeekBar · large A; Bold.
+     * Apply size only on thumb release (no recreate while dragging).
      */
     private LinearLayout buildUiSizeSection() {
         LinearLayout section = new LinearLayout(this);
@@ -2869,15 +2869,6 @@ public final class CanvasActivity extends Activity {
 
         UiScale.Size[] sizes = UiScale.Size.values();
         UiScale.Size selected = UiScale.load(this);
-        float sysScaled = Resources.getSystem().getDisplayMetrics().scaledDensity;
-        TextView preview = new TextView(this);
-        preview.setText(R.string.settings_ui_size_preview);
-        preview.setTextColor(Color.BLACK);
-        preview.setTextSize(TypedValue.COMPLEX_UNIT_PX, 16f * sysScaled * selected.font);
-        preview.setTypeface(Typeface.DEFAULT, UiScale.bold(this) ? Typeface.BOLD : Typeface.NORMAL);
-        preview.setSingleLine(true);
-        preview.setEllipsize(TextUtils.TruncateAt.END);
-        preview.setPadding(0, dp(4), 0, dp(2));
 
         SeekBar bar = new SeekBar(this);
         bar.setMax(sizes.length - 1);
@@ -2901,12 +2892,12 @@ public final class CanvasActivity extends Activity {
         tick.setColor(Color.BLACK);
         tick.setSize(dp(2), dp(8));
         bar.setTickMark(tick);
-        bar.setContentDescription(getString(R.string.settings_ui_size_title));
+        bar.setContentDescription(getString(R.string.settings_ui_size_option,
+                getString(selected.label)));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int i = Math.max(0, Math.min(progress, sizes.length - 1));
-                preview.setTextSize(TypedValue.COMPLEX_UNIT_PX, 16f * sysScaled * sizes[i].font);
                 seekBar.setContentDescription(getString(R.string.settings_ui_size_option,
                         getString(sizes[i].label)));
             }
@@ -2936,7 +2927,6 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowLp.topMargin = dp(2);
         section.addView(row, rowLp);
-        section.addView(preview, matchWrap());
 
         CheckBox bold = new CheckBox(this);
         bold.setText(R.string.settings_ui_bold);

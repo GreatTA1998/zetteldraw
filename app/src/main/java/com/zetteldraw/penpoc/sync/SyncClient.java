@@ -52,15 +52,27 @@ public final class SyncClient {
      * {@link SchemaMismatch} only when {@link SyncSchemaCompat} rejects the gap.
      */
     public void negotiateSchema() throws IOException {
-        int server = fetchServerSchema();
+        adoptWire(fetchServerSchema(), "healthz");
+    }
+
+    /**
+     * Set {@link #wireSchema} from a known server dialect. Throws
+     * {@link SchemaMismatch} when {@link SyncSchemaCompat} rejects the gap.
+     *
+     * @return true when the wire dialect changed (caller may retry a 409)
+     */
+    boolean adoptWire(int server, String via) throws SchemaMismatch {
         if (!SyncSchemaCompat.canSyncWith(roomSchema, server)) {
             throw new SchemaMismatch(server);
         }
         int wire = SyncSchemaCompat.wireSchema(roomSchema, server);
-        if (wire != wireSchema) {
-            LaunchLog.mark("sync wire schema " + roomSchema + " → " + wire + " (server " + server + ")");
+        if (wire == wireSchema) {
+            return false;
         }
         wireSchema = wire;
+        LaunchLog.mark("sync wire schema " + roomSchema + " → " + wire
+                + " (server " + server + " via " + via + ")");
+        return true;
     }
 
     /** Unauthenticated health probe — returns deployed {@code schema_version}. */
@@ -254,38 +266,59 @@ public final class SyncClient {
     }
 
     private JSONObject request(String method, String path, byte[] body) throws IOException {
-        HttpURLConnection conn = open(method, path, READ_TIMEOUT_MS);
-        try {
-            conn.setRequestProperty("Accept", "application/json");
-            if (body != null) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setFixedLengthStreamingMode(body.length);
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(body);
-                }
-            }
-            int code = conn.getResponseCode();
-            String text = readChecked(conn, code);
-            if (code < 200 || code >= 300) {
-                String message = "";
-                try {
-                    message = new JSONObject(text).optString("message", "");
-                } catch (JSONException ignored) {
-                }
-                if (!message.isEmpty()) {
-                    throw new IOException(message);
-                }
-                throw new IOException(method + " " + path + " -> " + code + ": " + text);
-            }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection conn = open(method, path, READ_TIMEOUT_MS);
             try {
-                return new JSONObject(text);
-            } catch (JSONException e) {
-                throw new IOException("bad JSON from server", e);
+                conn.setRequestProperty("Accept", "application/json");
+                if (body != null) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setFixedLengthStreamingMode(body.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(body);
+                    }
+                }
+                int code = conn.getResponseCode();
+                String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                // Deployed sync may still be 4 while Room is 5: adopt wire and retry once.
+                if (code == 409 && attempt == 0 && adoptWireFrom409(text)) {
+                    continue;
+                }
+                throwIfAuthOrSchema(code, text);
+                if (code < 200 || code >= 300) {
+                    String message = "";
+                    try {
+                        message = new JSONObject(text).optString("message", "");
+                    } catch (JSONException ignored) {
+                    }
+                    if (!message.isEmpty()) {
+                        throw new IOException(message);
+                    }
+                    throw new IOException(method + " " + path + " -> " + code + ": " + text);
+                }
+                try {
+                    return new JSONObject(text);
+                } catch (JSONException e) {
+                    throw new IOException("bad JSON from server", e);
+                }
+            } finally {
+                conn.disconnect();
             }
-        } finally {
-            conn.disconnect();
         }
+        throw new IOException(method + " " + path + " failed");
+    }
+
+    /** 409 body → adopt compatible wire dialect; false = hard {@link SchemaMismatch}. */
+    private boolean adoptWireFrom409(String text) throws SchemaMismatch {
+        int server = -1;
+        try {
+            server = new JSONObject(text == null ? "" : text).optInt("server_schema", -1);
+        } catch (JSONException ignored) {
+        }
+        if (server < 1) {
+            return false;
+        }
+        return adoptWire(server, "409");
     }
 
     /** One bearer + schema connection spine for JSON and blob transport. */
@@ -299,10 +332,7 @@ public final class SyncClient {
         return conn;
     }
 
-    /**
-     * One response spine for putBlob / getBlob / JSON request: drain the body
-     * stream, then throw on 401/403/409 before the caller interprets status.
-     */
+    /** Drain body, then throw on 401/403/409 before the caller interprets status. */
     private static String readChecked(HttpURLConnection conn, int code) throws IOException {
         String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
         throwIfAuthOrSchema(code, text);
