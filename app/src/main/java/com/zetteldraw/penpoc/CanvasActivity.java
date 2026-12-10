@@ -71,6 +71,7 @@ import com.zetteldraw.penpoc.sync.SyncConfig;
 import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
+import com.zetteldraw.penpoc.sync.SyncUserCopy;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -176,8 +177,6 @@ public final class CanvasActivity extends Activity {
     private ImageButton settingsButton;
     private ImageButton undoButton;
     private ImageButton redoButton;
-    private TextView toolHint;
-    private final Runnable clearHint = () -> toolHint.setText("");
     private final ArrayList<PageSlot> slots = new ArrayList<>();
     /** Top of each slot in scroller pixels, plus the column bottom. */
     private int[] slotTops = new int[0];
@@ -484,15 +483,14 @@ public final class CanvasActivity extends Activity {
         commitDeleteUndo();
         repository.removeRemoteChangeListener(remoteChanged);
         scroller.removeCallbacks(scrollSettled);
-        toolHint.removeCallbacks(clearHint);
         inkView.close();
         super.onDestroy();
     }
 
     /**
-     * Top bar. {@link UiScale.Size#NORMAL} keeps the pre-UiScale layout
-     * (chip wrap + hint weight + tools as siblings). Large/Larger flex the
-     * chip and scroll the tool strip so every control stays reachable.
+     * Top bar. {@link UiScale.Size#NORMAL}: chip + tools as siblings (no
+     * navbar status text). Large/Larger flex the chip and scroll the tool
+     * strip so every control stays reachable.
      */
     private LinearLayout buildTopBar() {
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
@@ -527,27 +525,13 @@ public final class CanvasActivity extends Activity {
             return false;
         });
 
-        toolHint = new TextView(this);
-        toolHint.setTextColor(Color.DKGRAY);
-        toolHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        toolHint.setSingleLine(true);
-        toolHint.setEllipsize(TextUtils.TruncateAt.END);
-
         undoButton = iconButton(R.drawable.ic_undo, R.string.undo);
         redoButton = iconButton(R.drawable.ic_redo, R.string.redo);
         penButton = iconButton(R.drawable.ic_tool_pen, R.string.pen);
         eraserButton = iconButton(R.drawable.ic_tool_eraser, R.string.eraser);
         lassoButton = iconButton(R.drawable.ic_tool_lasso, R.string.lasso);
-        onTap(undoButton, v -> {
-            if (!inkView.undo()) {
-                showHint(getString(R.string.undo_nothing), true);
-            }
-        });
-        onTap(redoButton, v -> {
-            if (!inkView.redo()) {
-                showHint(getString(R.string.redo_nothing), true);
-            }
-        });
+        onTap(undoButton, v -> inkView.undo());
+        onTap(redoButton, v -> inkView.redo());
         onTap(penButton, v -> {
             dismissOverlay();
             if (tools.tool() == PageInkView.Tool.PEN) {
@@ -569,13 +553,9 @@ public final class CanvasActivity extends Activity {
 
         boolean classic = UiScale.load(this) == UiScale.Size.NORMAL;
         LinearLayout strip = classic ? bar : row(Gravity.CENTER_VERTICAL);
-        bar.addView(activeNotebookButton, classic ? wrap() : new LinearLayout.LayoutParams(
+        // Chip fills the gap where the old navbar hint lived.
+        bar.addView(activeNotebookButton, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
-                classic ? 0 : LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT, classic ? 1f : 0f);
-        hintLp.leftMargin = dp(8);
-        strip.addView(toolHint, hintLp);
         strip.addView(undoButton, iconLp(0));
         strip.addView(redoButton, iconLp(4));
         strip.addView(rule(), barDividerLp());
@@ -646,12 +626,25 @@ public final class CanvasActivity extends Activity {
         button.setAlpha(enabled ? 1f : 0.3f);
     }
 
-    private void showHint(String text, boolean brief) {
-        toolHint.removeCallbacks(clearHint);
-        toolHint.setText(text);
-        if (brief) {
-            toolHint.postDelayed(clearHint, 2500);
-        }
+    /**
+     * Transient feedback on the bottom-left chip (same style as soft Ready tip).
+     * Never puts status text in the top navbar.
+     */
+    private void showFeedback(String text) {
+        showFeedback(text, 4000);
+    }
+
+    private void showFeedback(String text, int durationMs) {
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(text);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(280));
+        deleteUndoButton.setVisibility(View.GONE);
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        deleteUndoBar.postDelayed(clearSoftLimit, durationMs);
+        updateExcludeRects();
     }
 
     /** {@code notebooks} null: not loaded yet — chip uses MRU / first seed when styled. */
@@ -1277,7 +1270,7 @@ public final class CanvasActivity extends Activity {
         boolean softTip = softLimitGate.noteCreate(notebook, repository.readyLogBytes(notebook));
         Board created = repository.createPage(notebook);
         if (created == null) {
-            showHint(getString(R.string.create_page_failed), true);
+            showFeedback(getString(R.string.create_page_failed));
             return;
         }
         List<Board> pages = pagesIn(collectionId);
@@ -1466,15 +1459,19 @@ public final class CanvasActivity extends Activity {
 
     /** Soft tip or delete-undo — same bottom-left chip. Soft hides Undo. */
     private void showBottomChip(boolean soft) {
+        if (soft) {
+            showFeedback(getString(R.string.soft_limit_tip), 7000);
+            return;
+        }
         deleteUndoBar.removeCallbacks(clearDeleteUndo);
         deleteUndoBar.removeCallbacks(clearSoftLimit);
-        softLimitShowing = soft;
-        deleteUndoText.setText(soft ? R.string.soft_limit_tip : R.string.page_deleted);
-        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, soft ? 14 : 15);
-        deleteUndoText.setMaxWidth(soft ? dp(260) : Integer.MAX_VALUE);
-        deleteUndoButton.setVisibility(soft ? View.GONE : View.VISIBLE);
+        softLimitShowing = false;
+        deleteUndoText.setText(R.string.page_deleted);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        deleteUndoText.setMaxWidth(Integer.MAX_VALUE);
+        deleteUndoButton.setVisibility(View.VISIBLE);
         deleteUndoBar.setVisibility(View.VISIBLE);
-        deleteUndoBar.postDelayed(soft ? clearSoftLimit : clearDeleteUndo, soft ? 7000 : 5000);
+        deleteUndoBar.postDelayed(clearDeleteUndo, 5000);
         updateExcludeRects();
     }
 
@@ -2061,7 +2058,7 @@ public final class CanvasActivity extends Activity {
     private void sharePage(PageSlot slot) {
         Board page = slot.page;
         if (page.paper == null) {
-            showHint(getString(R.string.share_not_ready), true);
+            showFeedback(getString(R.string.share_not_ready));
             return;
         }
         if (!shareInFlight.compareAndSet(false, true)) {
@@ -2085,7 +2082,7 @@ public final class CanvasActivity extends Activity {
             main.post(() -> {
                 shareInFlight.set(false);
                 if (out == null) {
-                    showHint(getString(R.string.share_failed), true);
+                    showFeedback(getString(R.string.share_failed));
                     return;
                 }
                 Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".share", out);
@@ -2118,7 +2115,7 @@ public final class CanvasActivity extends Activity {
         dismissOverlay();
         cancelMode();
         if (!repository.deletePage(pageId)) {
-            showHint(getString(R.string.delete_failed), true);
+            showFeedback(getString(R.string.delete_failed));
             return;
         }
         inkView.invalidatePage(pageId);
@@ -2150,7 +2147,7 @@ public final class CanvasActivity extends Activity {
     private void undoPendingDelete() {
         hideDeleteUndoBar();
         if (!repository.undoPendingDelete()) {
-            showHint(getString(R.string.delete_failed), true);
+            showFeedback(getString(R.string.delete_failed));
             return;
         }
         reloadPages(effectiveScrollY());
@@ -2202,7 +2199,7 @@ public final class CanvasActivity extends Activity {
         // Reseat by id — Ready list is SoT; missing id means the slot is stale.
         Board live = livePageIn(notebookKey(collectionId), slot.page.id);
         if (live == null) {
-            showHint(getString(R.string.move_failed), true);
+            showFeedback(getString(R.string.move_failed));
             reloadPages(effectiveScrollY());
             return;
         }
@@ -2231,7 +2228,7 @@ public final class CanvasActivity extends Activity {
      */
     private void placeNotebook(String notebookId, String parentId, String beforeId) {
         if (!repository.placeNotebook(notebookId, parentId, beforeId)) {
-            showHint(getString(R.string.place_failed), true);
+            showFeedback(getString(R.string.place_failed));
         }
         rebuildNotebookTabs(repository.notebooks());
     }
@@ -2530,7 +2527,7 @@ public final class CanvasActivity extends Activity {
         if (!ok) {
             LaunchLog.mark("Move refused "
                     + (targetNotebookId == null ? "scratchpad" : targetNotebookId));
-            showHint(getString(R.string.move_failed), true);
+            showFeedback(getString(R.string.move_failed));
         }
         reloadPages(effectiveScrollY());
     }
@@ -2787,7 +2784,7 @@ public final class CanvasActivity extends Activity {
             onTap(accountBtn, v -> {
                 SyncConfig.signOut(this);
                 dismissOverlay();
-                showHint(getString(R.string.settings_not_signed_in), true);
+                showFeedback(getString(R.string.settings_not_signed_in));
             });
         }
         int gap = dp(8);
@@ -2954,13 +2951,12 @@ public final class CanvasActivity extends Activity {
                 };
                 if (after != null) {
                     statusLine.setText(msg);
-                    showHint(msg, true);
                     ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
                     after.run();
                     return;
                 }
                 dismissOverlay();
-                showHint(msg + "\n" + getString(R.string.settings_restore_started), true);
+                showFeedback(msg + " · " + getString(R.string.settings_restore_started));
                 ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
                 SyncScheduler.syncNow(CanvasActivity.this);
             }
@@ -2985,7 +2981,6 @@ public final class CanvasActivity extends Activity {
         if (!prepareTransferInFlight.compareAndSet(false, true)) return;
         final int generation = settingsGeneration;
         prepare.setEnabled(false);
-        showHint(getString(R.string.settings_prepare_transfer_working), false);
         UiExecutors.loader.execute(() -> {
             String err = null;
             boolean blocked = false;
@@ -3009,8 +3004,8 @@ public final class CanvasActivity extends Activity {
             } catch (Throwable e) {
                 // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
-                err = e.getMessage() == null || e.getMessage().isEmpty()
-                        ? getString(R.string.settings_prepare_transfer_failed) : e.getMessage();
+                LaunchLog.mark("prepare failed: " + e);
+                err = SyncUserCopy.prepareFailure(CanvasActivity.this, e);
             }
             String message = err;
             boolean wasBlocked = blocked;
@@ -3018,8 +3013,10 @@ public final class CanvasActivity extends Activity {
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
                 if (needReauth) {
-                    showHint(getString(R.string.settings_sign_in_expired), true);
-                    if (isDestroyed() || generation != settingsGeneration) return;
+                    if (isDestroyed() || generation != settingsGeneration) {
+                        showFeedback(getString(R.string.settings_sign_in_expired));
+                        return;
+                    }
                     statusLine.setText(R.string.settings_sign_in_expired);
                     prepare.setEnabled(false);
                     prepare.setAlpha(0.35f);
@@ -3030,8 +3027,10 @@ public final class CanvasActivity extends Activity {
                 String shown = message == null
                         ? getString(R.string.settings_prepare_transfer_done) : message;
                 boolean errUi = message != null;
-                showHint(shown, errUi);
-                if (isDestroyed() || generation != settingsGeneration) return;
+                if (isDestroyed() || generation != settingsGeneration) {
+                    showFeedback(shown);
+                    return;
+                }
                 statusLine.setText(shown);
                 prepare.setEnabled(errUi && !wasBlocked);
                 prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
@@ -3082,15 +3081,15 @@ public final class CanvasActivity extends Activity {
                 }
             } catch (Throwable e) {
                 Log.w("zd-compact", "compact & back-up failed", e);
-                String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                result = getString(R.string.settings_compact_failed, detail);
+                LaunchLog.mark("compact failed: " + e);
+                result = getString(R.string.settings_compact_failed, "try again");
             }
             String message = result;
             boolean refreshed = ok;
             runOnUiThread(() -> {
                 compactInFlight.set(false);
                 if (isDestroyed() || generation != settingsGeneration) {
-                    showHint(message, true);
+                    showFeedback(message);
                     return;
                 }
                 statusLine.setText(message);

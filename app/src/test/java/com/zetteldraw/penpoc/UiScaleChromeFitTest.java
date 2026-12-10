@@ -95,12 +95,13 @@ public class UiScaleChromeFitTest {
         dismiss.invoke(activity);
         ShadowLooper.idleMainLooper();
 
-        Method showHint = CanvasActivity.class.getDeclaredMethod("showHint", String.class, boolean.class);
-        showHint.setAccessible(true);
-        showHint.invoke(activity, "nothing to undo", true);
+        Method showFeedback = CanvasActivity.class.getDeclaredMethod("showFeedback", String.class);
+        showFeedback.setAccessible(true);
+        showFeedback.invoke(activity, "couldn’t share that page");
         ShadowLooper.idleMainLooper();
-        View hint = (View) field(activity, "toolHint");
-        assertTrue(size.key + " hint on bar", hint.getParent() != null);
+        View chip = (View) field(activity, "deleteUndoBar");
+        assertTrue(size.key + " feedback chip visible", chip.getVisibility() == View.VISIBLE);
+        assertFits(size.key + " feedback chip", chip, rootW, rootH);
 
         Method showSwitcher = CanvasActivity.class.getDeclaredMethod("showNotebookSwitcher");
         showSwitcher.setAccessible(true);

@@ -44,9 +44,9 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v246: Sign-in expired CTA + durable baked Google Web client id / sync URL.
-        versionCode = 246
-        versionName = "5.25"
+        // Tip v247: plain Prepare copy; drop navbar toolHint (snackbar / Settings only).
+        versionCode = 247
+        versionName = "5.26"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.

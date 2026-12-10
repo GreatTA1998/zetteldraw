@@ -14,8 +14,6 @@
     <string name="copy">Copy</string>
     <string name="paste">Paste</string>
     <string name="clear_clipboard">Clear clipboard</string>
-    <string name="undo_nothing">Nothing left to undo</string>
-    <string name="redo_nothing">Nothing left to redo</string>
     <string name="move">Move</string>
     <string name="share_page">Share</string>
     <string name="share_not_ready">Page is still loading — try Share again in a moment.</string>
@@ -83,9 +81,11 @@
     <string name="settings_not_live_writer">This device is not the live writer — uploads are blocked. On the old Boox: Settings → Prepare transfer, then on the web: Hand off. Then sign in here.</string>
     <string name="settings_restore_started">Restoring from cloud… This device becomes the live copy after sync finishes.</string>
     <string name="settings_prepare_transfer">Prepare transfer</string>
-    <string name="settings_prepare_transfer_working">Preparing transfer on this device — syncing until caught up…</string>
-    <string name="settings_prepare_transfer_done">Transfer prepared on this Boox. Next: on a computer, open zetteldraw.com/transfer → Sign in → Hand off. Do not use the Boox browser for Hand off.</string>
-    <string name="settings_prepare_transfer_failed">Prepare transfer failed. Check sync, then try again.</string>
+    <string name="settings_prepare_transfer_working">Preparing transfer — syncing until caught up…</string>
+    <string name="settings_prepare_transfer_done">Backup complete. Ready to hand off on the web.</string>
+    <string name="settings_prepare_transfer_failed">Couldn\'t prepare transfer. Try again.</string>
+    <string name="settings_prepare_unreachable">Couldn\'t reach the server. Try again.</string>
+    <string name="settings_prepare_update_needed">This app needs an update before transfer. Keep notes on this device for now.</string>
     <string name="settings_prepare_need_sign_in">Prepare transfer needs Google Sign-In first. Sign in above, wait until sync is caught up, then tap Prepare transfer.</string>
     <string name="settings_prepare_need_sync">Prepare transfer needs sync. Sign in, wait until sync is caught up, then try again.</string>
     <string name="settings_prepare_need_live">Prepare transfer only works on the live writer. This device is blocked — use the old live Boox, or web → I no longer have the old device.</string>

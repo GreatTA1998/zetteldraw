@@ -36,7 +36,7 @@ public final class SyncClient {
     public static final class SchemaMismatch extends IOException {
         public final int serverVersion;
 
-        SchemaMismatch(int serverVersion) {
+        public SchemaMismatch(int serverVersion) {
             super("server schema " + serverVersion);
             this.serverVersion = serverVersion;
         }
