@@ -23,7 +23,6 @@ const pool = createPool(config.databaseUrl, config.databaseCaCert);
 const schemaVersion = await migrate(pool, config.migrationsDir);
 await migrateAccounts(pool, config.accountMigrationsDir);
 const storage = inkStorageFromConfig(config);
-await storage.ensureBucket?.();
 
 const library = demoLibrary();
 const ids = [...library.notebooks, ...library.boards].map((r) => r.id);

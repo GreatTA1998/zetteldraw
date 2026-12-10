@@ -5,7 +5,6 @@
 
 export type InkBackend =
   | { kind: "worker-http"; baseUrl: string; token: string }
-  | { kind: "s3-legacy" }
   | { kind: "memory" };
 
 export interface StoragePortfolio {
@@ -34,13 +33,15 @@ export function loadStoragePortfolio(env: NodeJS.ProcessEnv = process.env): Stor
     }
     ink = { kind: "worker-http", baseUrl: inkWorkerUrl.replace(/\/$/, ""), token: inkToken };
   } else {
-    ink = { kind: "s3-legacy" };
+    throw new Error(
+      "Ink blob backend unset: set INK_WORKER_URL+INK_TOKEN (R2 Worker) or BLOB_STORE=memory for tests",
+    );
   }
   return {
     ink,
     tipBaseUrl,
     backupBaseUrl,
-    inkBucket: env.S3_BUCKET?.trim() || "zetteldraw-ink",
+    inkBucket: env.INK_BUCKET?.trim() || "zetteldraw-ink",
     tipBucket: "zetteldraw-tip",
     backupBucket: "zetteldraw-backup",
   };

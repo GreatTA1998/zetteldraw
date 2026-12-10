@@ -68,7 +68,7 @@ describe("storage portfolio SoT", () => {
     });
   });
 
-  it("s3-legacy without INK_*", () => {
-    expect(loadStoragePortfolio({}).ink).toEqual({ kind: "s3-legacy" });
+  it("errors without INK_* or memory", () => {
+    expect(() => loadStoragePortfolio({})).toThrow(/Ink blob backend unset/);
   });
 });

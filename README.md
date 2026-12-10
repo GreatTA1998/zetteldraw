@@ -109,11 +109,11 @@ With a URL set, WorkManager syncs every 15 minutes when the network is up, and a
 
 ## Sync server (`server/`)
 
-TypeScript on Node 22 (Fastify, `pg`, AWS S3 client). Metadata goes in Postgres; ink blobs go in S3-compatible storage (MinIO locally) at `ink/<sha256>`. Auth is Google (or a legacy device token until claim). Push for Google users requires the live-writer lease. See [server/README.md](server/README.md) for the protocol.
+TypeScript on Node 22 (Fastify, `pg`, BlobStore→R2 Worker). Metadata goes in Postgres; ink blobs are content-addressed at `ink/<sha256>` on R2 (in-memory locally via `BLOB_STORE=memory`). Auth is Google (or a legacy device token until claim). Push for Google users requires the live-writer lease. See [server/README.md](server/README.md) for the protocol.
 
 ```bash
 cd server
-docker compose up -d --build --wait     # Postgres + MinIO + service on :8787
+docker compose up -d --build --wait     # Postgres + sync (memory blobs) on :8787
 curl localhost:8787/healthz
 ```
 
@@ -137,7 +137,7 @@ Run everything with Docker and load the demo library, which is fake notebooks an
 
 ```bash
 cd server
-docker compose up -d --build --wait                        # Postgres + MinIO + sync :8787 + web :43917
+docker compose up -d --build --wait                        # Postgres + sync (memory) :8787 + web :43917
 docker compose run --rm sync node dist/scripts/seed.js     # optional: demo notebooks and pages
 open http://localhost:43917                                # device token: dev-device-token
 ```
