@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowToast;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -42,8 +43,10 @@ import java.util.Map;
  * notebook from the chip menu. The library is a Compact &amp; back-up run
  * ({@code <sheetId>.zdl} + {@code manifest.json}); backups carry no links, so
  * {@code ZD_LINKS} ({@code sourcePageId>targetPageId,...}) adds them back.
- * Skipped unless {@code ZD_LIBRARY} names the folder; {@code ZD_OPEN} limits it
- * to one title. Fails when anything throws or any notebook's ink changes on disk.
+ * Parked logs beside them ({@code <sheetId>.zdl.corrupt.<ms>}) recreate a device
+ * that quarantined healthy ink. Skipped unless {@code ZD_LIBRARY} names the
+ * folder; {@code ZD_OPEN} limits it to one title. Fails when anything throws, a
+ * new quarantine appears, or a live log changes other than to its parked bytes.
  * Driven by {@code scripts/repro-library-open.sh}; never commit a real library.
  */
 @RunWith(RobolectricTestRunner.class)
@@ -62,6 +65,7 @@ public class LibraryOpenHarnessTest {
         assertTrue(ink.mkdirs() || ink.isDirectory());
         ZettelDatabase db = ZettelDatabase.open(app);
         Map<String, String> before = new LinkedHashMap<>();
+        Map<String, List<String>> parked = new LinkedHashMap<>();
         for (Iterator<String> keys = manifest.keys(); keys.hasNext(); ) {
             String id = keys.next();
             File zdl = new File(library, id + ".zdl");
@@ -70,6 +74,11 @@ public class LibraryOpenHarnessTest {
             }
             Files.copy(zdl.toPath(), new File(ink, id + ".zdl").toPath());
             before.put(id, sha(new File(ink, id + ".zdl")));
+            parked.put(id, new ArrayList<>());
+            for (File aside : library.listFiles((d, name) -> name.startsWith(id + ".zdl.corrupt."))) {
+                Files.copy(aside.toPath(), new File(ink, aside.getName()).toPath());
+                parked.get(id).add(sha(aside));
+            }
             if (id.equals(NotebookPaper.SCRATCHPAD_ID)) {
                 continue;
             }
@@ -103,11 +112,14 @@ public class LibraryOpenHarnessTest {
             }
             String outcome;
             int replays = RoomBoardRepository.logReplays.get();
+            ShadowToast.reset();
             try {
                 NavClicks.openNotebook(root, title);
                 ShadowLooper.idleMainLooper();
+                String toast = ShadowToast.getTextOfLatestToast();
                 outcome = "opened, " + pageSlots(root) + " page slots, "
-                        + (RoomBoardRepository.logReplays.get() - replays) + " logs replayed";
+                        + (RoomBoardRepository.logReplays.get() - replays) + " logs replayed"
+                        + (toast == null ? "" : ", toast \"" + toast + "\"");
             } catch (Throwable t) {
                 outcome = "THREW " + t;
                 t.printStackTrace();
@@ -116,19 +128,21 @@ public class LibraryOpenHarnessTest {
             System.out.println("zd-harness " + title + " (" + id + "): " + outcome);
         }
         controller.pause().stop().destroy();
+        int restored = 0;
         for (Map.Entry<String, String> each : before.entrySet()) {
             File live = new File(ink, each.getKey() + ".zdl");
-            if (!live.isFile() || !sha(live).equals(each.getValue())) {
+            String now = live.isFile() ? sha(live) : "missing";
+            restored += !now.equals(each.getValue()) && parked.get(each.getKey()).contains(now) ? 1 : 0;
+            if (!now.equals(each.getValue()) && !parked.get(each.getKey()).contains(now)) {
                 failures.add(manifest.getJSONObject(each.getKey()).optString("label") + ": ink changed on disk");
             }
-        }
-        for (String name : ink.list()) {
-            if (name.contains(".corrupt.")) {
-                failures.add("quarantined " + name);
+            int aside = ink.list((d, name) -> name.startsWith(each.getKey() + ".zdl.corrupt.")).length;
+            if (aside != parked.get(each.getKey()).size()) {
+                failures.add(manifest.getJSONObject(each.getKey()).optString("label") + ": quarantined");
             }
         }
-        String heal = CrashStateReport.read(app.getFilesDir());
-        System.out.println("zd-harness crash-state: " + (heal == null ? "(none)" : heal.replace('\n', ' ')));
+        System.out.println("zd-harness summary: " + restored + " restored from parked ink, "
+                + failures.size() + " failures");
         assertTrue(String.join("\n", failures), failures.isEmpty());
     }
 

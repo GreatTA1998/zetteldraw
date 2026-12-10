@@ -959,11 +959,7 @@ public final class CanvasActivity extends Activity {
      */
     private void escapeOpenFailure(Throwable cause) {
         Log.e(TAG, "open failed; staying on empty chrome", cause);
-        LaunchLog.mark("open escape: " + cause);
-        if (CrashStateReport.last() == null || CrashStateReport.last().isEmpty()) {
-            CrashStateReport.record(getFilesDir(),
-                    "open escape for " + label(collectionId) + "\n" + cause);
-        }
+        LaunchLog.mark("open escape for " + label(collectionId) + ": " + cause);
         try {
             if (repository instanceof RoomBoardRepository) {
                 ((RoomBoardRepository) repository).invalidateOpenSheet(notebookKey(collectionId));
@@ -980,15 +976,10 @@ public final class CanvasActivity extends Activity {
             Log.e(TAG, "notebooks() after open escape failed", e);
         }
         firstListShown = true;
-        Toast.makeText(this, openFailureToast(cause), Toast.LENGTH_LONG).show();
-    }
-
-    /** Says why from the cause or crash-state; never a silent dead end. */
-    private String openFailureToast(Throwable cause) {
-        String why = cause + " " + CrashStateReport.last();
-        return why.contains("OutOfMemoryError")
-                ? "Not enough memory to open this notebook — its ink is untouched"
-                : "Could not open this notebook — its ink is untouched; Settings → Launch log has details";
+        Toast.makeText(this, cause instanceof OutOfMemoryError
+                        ? "Not enough memory to open this notebook — its ink is untouched"
+                        : "Could not open this notebook — its ink is untouched; Settings → Launch log has details",
+                Toast.LENGTH_LONG).show();
     }
 
     /** Drops painted slots so a pending load cannot be mistaken for the open notebook. */
@@ -1126,9 +1117,12 @@ public final class CanvasActivity extends Activity {
                                     java.util.Collections.emptyList())));
                             return;
                         }
+                        Throwable why = repository instanceof RoomBoardRepository
+                                ? ((RoomBoardRepository) repository).openFailure() : null;
                         main.post(() -> {
                             if (generation == loadGeneration && !isDestroyed()) {
-                                escapeOpenFailure(new IllegalStateException("ensureSheet returned false for " + name));
+                                escapeOpenFailure(why != null ? why
+                                        : new IllegalStateException("ensureSheet returned false for " + name));
                             }
                         });
                         return;
@@ -1223,15 +1217,14 @@ public final class CanvasActivity extends Activity {
                 LaunchLog.mark("first page list on screen: " + label(loaded.id()) + ", " + loaded.pages().size()
                         + " pages, " + loaded.notebooks().size() + " notebook tabs");
             }
-            String heal = CrashStateReport.last();
-            if (heal != null && heal.contains("open-heal")) {
+            NotebookPaper shown = loaded.pages().isEmpty() ? null : loaded.pages().get(0).paper;
+            if (shown != null && shown.healedOnOpen) {
+                shown.healedOnOpen = false;
                 Toast.makeText(this, "Repaired damaged page(s) — Launch log has details",
                         Toast.LENGTH_LONG).show();
             }
         } catch (Throwable e) {
             // Incl. OOM on layout/Bitmap — say so; the ink on disk is fine.
-            CrashStateReport.record(getFilesDir(),
-                    "finishLoad failed for " + label(loaded.id()) + "\n" + e);
             escapeOpenFailure(e);
         }
     }
@@ -3137,12 +3130,7 @@ public final class CanvasActivity extends Activity {
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.launch_log_title), 15));
         TextView text = new TextView(this);
-        String crash = CrashStateReport.read(getFilesDir());
-        String body = crash == null || crash.isEmpty()
-                ? LaunchLog.forViewer(2)
-                : "=== crash-state.txt ===\n" + crash.trim() + "\n\n=== launch-log ===\n"
-                        + LaunchLog.forViewer(2);
-        text.setText(body);
+        text.setText(LaunchLog.forViewer(2));
         text.setTextColor(Color.BLACK);
         text.setTypeface(Typeface.MONOSPACE);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);

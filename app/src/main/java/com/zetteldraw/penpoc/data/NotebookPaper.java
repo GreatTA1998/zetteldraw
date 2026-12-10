@@ -62,6 +62,8 @@ public final class NotebookPaper {
      * and when a stroke moves, so opening a notebook does not walk the pages.
      */
     private int lastInked = -1;
+    /** Open restored parked ink or repaired slices into this paper; the open screen says so once. */
+    public boolean healedOnOpen;
 
     private NotebookPaper(int pageWidth, int sliceHeight, byte[] log) {
         if (pageWidth <= 0) {
@@ -159,8 +161,8 @@ public final class NotebookPaper {
 
     /**
      * Open-boundary heal: clamp absurd slice heights (paint/Bitmap killers),
-     * drop empty/duplicate slice ids. Returns human labels for the crash-state
-     * report; rewrites a compacted log when anything changed. Never deletes the
+     * drop empty/duplicate slice ids. Returns human labels for the launch log;
+     * rewrites a compacted log when anything changed. Never deletes the
      * caller's on-disk bytes — caller may quarantine a copy first.
      */
     public ArrayList<String> healDamagedSlices() {

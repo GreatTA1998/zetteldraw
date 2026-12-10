@@ -2,7 +2,6 @@ package com.zetteldraw.penpoc.data;
 
 import android.util.Log;
 
-import com.zetteldraw.penpoc.CrashStateReport;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.db.NotebookEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
@@ -98,6 +97,8 @@ public final class InkSheetStore {
     private final HashMap<String, OpenSheet> sheets = new HashMap<>();
     /** One in-flight ensure per sheet — joins wait; never parallel full replays. */
     private final HashMap<String, EnsureFlight> ensuring = new HashMap<>();
+    /** Why the last ensure threw (OOM included), so the open screen can say why; ink untouched. */
+    volatile Throwable openFailure;
 
     public InkSheetStore(Deps deps) {
         this.deps = deps;
@@ -206,13 +207,15 @@ public final class InkSheetStore {
     }
 
     private boolean ensureSheetBody(String notebookId, String sheetId, int pageWidth, int pageHeight) {
+        openFailure = null;
         try {
             return openOrHealSheet(notebookId, sheetId, pageWidth, pageHeight);
         } catch (Throwable t) {
             // OOM and friends say nothing about the bytes: quarantining here emptied
             // healthy notebooks whenever the heap ran out. Files stay as they are.
             Log.e(TAG, "ink log open failed; ink untouched " + sheetId, t);
-            CrashStateReport.record(reportRoot(), "sheet " + sheetId + " open failed, ink untouched\n" + t);
+            LaunchLog.mark("sheet " + sheetId + " open failed, ink untouched: " + t);
+            openFailure = t;
             return false;
         }
     }
@@ -247,29 +250,20 @@ public final class InkSheetStore {
                     }
                 }
                 ArrayList<String> sliceNotes = paper.healDamagedSlices();
+                paper.healedOnOpen = restored != null || !sliceNotes.isEmpty();
                 // Alias when whole log replayed — no fat copy beside Ready.
                 byte[] healed = paper.logBytes();
-                // Prefix heal / slice heal: rewrite in place so the next open is clean.
-                // Never queue — do not push a truncated/healed body over cloud.
-                boolean rewritten = restored != null || healed.length != existing.length
-                        || !sliceNotes.isEmpty();
-                if (restored != null) {
-                    CrashStateReport.record(reportRoot(), "sheet " + sheetId + " open-heal: restored "
-                            + paper.sliceCount() + " pages from " + restored.getName() + " (kept)");
-                }
-                if (rewritten) {
+                // Prefix heal / slice heal / restore: rewrite in place so the next open is
+                // clean. Never queue — do not push a truncated/healed body over cloud.
+                if (paper.healedOnOpen || healed.length != existing.length) {
                     // Keep the pre-heal bytes aside when slices were clamped/dropped.
-                    if (!sliceNotes.isEmpty()) {
-                        File q = deps.ink().quarantineCopy(sheetId, existing);
-                        CrashStateReport.record(reportRoot(),
-                                "sheet " + sheetId + " open-heal\n"
-                                        + String.join("\n", sliceNotes)
-                                        + (q == null ? "" : ("\npreimage → " + q.getName())));
-                    }
+                    File preimage = sliceNotes.isEmpty() ? null : deps.ink().quarantineCopy(sheetId, existing);
                     deps.ink().writeLog(sheetId, healed);
-                    LaunchLog.mark("healed ink log " + sheetId + " "
-                            + existing.length + "→" + healed.length + " bytes"
-                            + (sliceNotes.isEmpty() ? "" : (" slices=" + sliceNotes.size())));
+                    LaunchLog.mark("healed ink log " + sheetId + " " + existing.length + "→" + healed.length + " bytes"
+                            + (restored == null ? "" : "; restored " + paper.sliceCount() + " pages from "
+                                    + restored.getName() + " (kept)")
+                            + (sliceNotes.isEmpty() ? "" : "; " + String.join("; ", sliceNotes))
+                            + (preimage == null ? "" : "; preimage → " + preimage.getName()));
                 }
                 installSheet(notebookId, sheetId, paper, healed.length, false, healed);
                 return isSheetReady(notebookId);
@@ -277,8 +271,10 @@ public final class InkSheetStore {
                 // Header-level corruption: quarantine the file (keep bytes on disk),
                 // then empty Ready so *this* sheet opens and other notebooks stay usable.
                 Log.e(TAG, "ink log will not replay " + sheetId + "; quarantining", e);
-                return quarantineToEmptyReady(notebookId, sheetId, pageWidth, pageHeight,
-                        "header-fatal quarantine\n" + e.getMessage());
+                File quarantined = deps.ink().quarantineLog(sheetId);
+                LaunchLog.mark("quarantined ink log " + sheetId + " (" + e.getMessage() + ")"
+                        + (quarantined == null ? "" : " → " + quarantined.getName()));
+                return installEmptyReady(notebookId, pageWidth, pageHeight, false);
             }
         }
         synchronized (deps.lock()) {
@@ -286,41 +282,11 @@ public final class InkSheetStore {
                 // Meta says log-backed but file gone — open blank locally; cloud
                 // blob untouched (queue=false). Hand-off only if user chooses later.
                 LaunchLog.mark("ink log missing for " + sheetId + "; empty Ready heal");
-                CrashStateReport.record(reportRoot(),
-                        "sheet " + sheetId + " missing-file empty Ready");
                 return installEmptyReady(notebookId, pageWidth, pageHeight, false);
             }
         }
         // First open of an empty notebook — Ready .zdl, queue LOG.
         return installEmptyReady(notebookId, pageWidth, pageHeight, true);
-    }
-
-    /**
-     * Move bad {@code .zdl} aside (bytes kept), install empty Ready, always
-     * write {@link CrashStateReport}. Only for bytes that will not replay.
-     */
-    private boolean quarantineToEmptyReady(String notebookId, String sheetId,
-                                           int pageWidth, int pageHeight, String reason) {
-        File quarantined = deps.ink().quarantineLog(sheetId);
-        CrashStateReport.record(reportRoot(),
-                "sheet " + sheetId + " " + reason
-                        + (quarantined == null ? "" : ("\n→ " + quarantined.getName())));
-        LaunchLog.mark("quarantined ink log " + sheetId
-                + (quarantined == null ? "" : (" → " + quarantined.getName())));
-        try {
-            return installEmptyReady(notebookId, pageWidth, pageHeight, false);
-        } catch (Throwable t) {
-            CrashStateReport.record(reportRoot(),
-                    "sheet " + sheetId + " empty Ready failed after quarantine\n" + t);
-            LaunchLog.mark("empty Ready failed " + sheetId + ": " + t);
-            return false;
-        }
-    }
-
-    /** App files dir (parent of {@code ink/}) for {@link CrashStateReport}. */
-    private File reportRoot() {
-        File ink = deps.ink().logFile("_").getParentFile();
-        return ink == null ? null : ink.getParentFile();
     }
 
     /**

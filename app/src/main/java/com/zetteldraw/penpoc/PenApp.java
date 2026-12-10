@@ -51,7 +51,7 @@ public final class PenApp extends Application {
         // The Boox gives Elton no logcat: keep the stack that killed us for Settings → Launch log.
         Thread.UncaughtExceptionHandler crash = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {
-            CrashStateReport.record(getFilesDir(), "process crash on " + thread.getName() + "\n" + Log.getStackTraceString(e));
+            LaunchLog.fatal("process crash on " + thread.getName() + "\n" + Log.getStackTraceString(e));
             if (crash != null) {
                 crash.uncaughtException(thread, e);
             }

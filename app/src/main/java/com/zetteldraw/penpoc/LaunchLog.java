@@ -102,6 +102,25 @@ public final class LaunchLog {
         }
     }
 
+    /**
+     * The process is dying: straight to the file on this thread, past the
+     * per-launch cap; the next launch shows it with this one.
+     */
+    public static void fatal(String event) {
+        String line = "+" + sinceStart() + " ms" + thread() + " FATAL " + event + "\n";
+        Log.e(TAG, line);
+        synchronized (lock) {
+            if (file == null) {
+                return;
+            }
+            try (FileOutputStream out = new FileOutputStream(file, true)) {
+                out.write(line.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                Log.w(TAG, "fatal line not written", e);
+            }
+        }
+    }
+
     /** Records {@code event} the first time {@code key} is seen in this launch. */
     public static void once(String key, String event) {
         synchronized (lock) {

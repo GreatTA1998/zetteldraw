@@ -3,7 +3,6 @@ package com.zetteldraw.penpoc.data;
 import android.util.Log;
 
 import com.zetteldraw.penpoc.Board;
-import com.zetteldraw.penpoc.CrashStateReport;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.Notebook;
 import com.zetteldraw.penpoc.data.db.BoardEntity;
@@ -411,26 +410,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             return false;
         }
         if (movedPageId != null && !sheetStore.verifySheetContainsPage(destSheetId, movedPageId)) {
-            LaunchLog.mark("place-before dest verify failed page=" + movedPageId
-                    + "; restoring dest preimage, source not torn on disk");
             Log.e(TAG, "place-before dest verify failed page=" + movedPageId);
-            File inkParent = ink.logFile(destSheetId).getParentFile();
-            File reportRoot = inkParent == null ? null : inkParent.getParentFile();
+            File parked = null;
             try {
                 if (destBackup != null) {
                     ink.writeLog(destSheetId, destBackup);
-                    CrashStateReport.record(reportRoot,
-                            "move dest verify failed page=" + movedPageId
-                                    + "; dest preimage restored");
                 } else {
-                    File q = ink.quarantineLog(destSheetId);
-                    CrashStateReport.record(reportRoot,
-                            "move dest verify failed page=" + movedPageId
-                                    + (q == null ? "" : ("\n→ " + q.getName())));
+                    parked = ink.quarantineLog(destSheetId);
                 }
             } catch (IOException e) {
                 Log.e(TAG, "dest preimage restore failed " + destSheetId, e);
             }
+            LaunchLog.mark("place-before dest verify failed page=" + movedPageId + "; source not torn on disk, dest "
+                    + (destBackup != null ? "preimage restored" : "parked → " + parked));
             reloadPairFromDiskAndRelease(sourceSheetId, destSheetId);
             return false;
         }
@@ -1664,6 +1656,11 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         knownPageHeight = pageHeight;
         // One path: full Ready replay only — no slices-before-strokes structure dual.
         return sheetStore.ensureSheet(notebookId, pageWidth, pageHeight);
+    }
+
+    /** Why the last {@link #ensureSheet} threw, or null; its ink was left as it is. */
+    public Throwable openFailure() {
+        return sheetStore.openFailure;
     }
 
     @Override

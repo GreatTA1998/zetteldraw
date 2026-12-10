@@ -9,7 +9,6 @@ import static org.junit.Assert.assertTrue;
 import android.app.Application;
 
 import com.zetteldraw.penpoc.Board;
-import com.zetteldraw.penpoc.CrashStateReport;
 
 import org.junit.After;
 import org.junit.Before;
@@ -54,7 +53,6 @@ public class MoveOpenCrashHealTest {
         drawer = repo.createNotebook("Zettel drawer").id();
         assertTrue(repo.ensureSheet(null, PAGE));
         assertTrue(repo.ensureSheet(drawer, PAGE));
-        CrashStateReport.clear(device.root);
     }
 
     @After
@@ -76,9 +74,8 @@ public class MoveOpenCrashHealTest {
         assertEquals("recoverable page kept", pageId, pages.get(0).id);
         // Clamp to notebook sliceHeight (PAGE), not MAX_SLICE_HEIGHT — 32k still OOMs paint.
         assertEquals(PAGE, pages.get(0).slicePx);
-        assertNotNull(CrashStateReport.read(device.root));
-        assertTrue(CrashStateReport.read(device.root).contains(pageId)
-                || CrashStateReport.read(device.root).contains("height"));
+        assertTrue("open says it repaired", pages.get(0).paper.healedOnOpen);
+        assertEquals("preimage kept", 1, parkedCount());
     }
 
     @Test
@@ -102,7 +99,7 @@ public class MoveOpenCrashHealTest {
                 Runnable::run, Runnable::run, device.clock::get);
 
         assertFalse(repo.ensureSheet(drawer, PAGE));
-        assertTrue(CrashStateReport.read(device.root).contains("ink untouched"));
+        assertTrue(repo.openFailure() instanceof OutOfMemoryError);
         assertTrue(java.util.Arrays.equals(before, readLog(drawer)));
         assertEquals(0, device.inkDir().list((dir, name) -> name.contains(".zdl.corrupt")).length);
     }
@@ -156,7 +153,8 @@ public class MoveOpenCrashHealTest {
         List<Board> pages = repo.pages(drawer);
         assertEquals(1, pages.size());
         assertEquals(id, pages.get(0).id);
-        assertNotNull(CrashStateReport.read(device.root));
+        assertTrue("open says it repaired", pages.get(0).paper.healedOnOpen);
+        assertEquals("preimage kept", 1, parkedCount());
     }
 
     @Test
@@ -225,7 +223,10 @@ public class MoveOpenCrashHealTest {
         assertTrue(repo.isSheetReady(drawer));
         File[] corrupt = device.inkDir().listFiles((dir, name) -> name.contains(".zdl.corrupt"));
         assertTrue(corrupt != null && corrupt.length >= 1);
-        assertNotNull(CrashStateReport.read(device.root));
+    }
+
+    private int parkedCount() {
+        return device.inkDir().list((dir, name) -> name.contains(".zdl.corrupt")).length;
     }
 
     private Board createInked(String notebookId, String strokeId) {
