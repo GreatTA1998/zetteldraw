@@ -96,6 +96,41 @@ public class UiScaleInkIndependenceTest {
         c.pause().stop().destroy();
     }
 
+    @Test
+    @Config(qualifiers = "w632dp-h840dp-xhdpi")
+    public void settingsTicksAndBoldTextSaveTheChoice() throws Exception {
+        Context app = ApplicationProvider.getApplicationContext();
+        for (String tap : new String[]{"UI size Normal", "UI size Largest", "Bold text"}) {
+            ActivityController<CanvasActivity> c = Robolectric.buildActivity(CanvasActivity.class).setup();
+            ShadowLooper.idleMainLooper();
+            Method show = CanvasActivity.class.getDeclaredMethod("showSettings");
+            show.setAccessible(true);
+            show.invoke(c.get());
+            ShadowLooper.idleMainLooper();
+            View root = c.get().getWindow().getDecorView();
+            View target = tap.startsWith("UI size") ? NavClicks.byDescription(root, tap) : text(root, tap);
+            assertTrue(tap, target != null);
+            target.performClick();
+            ShadowLooper.idleMainLooper();
+            c.get().finish();
+        }
+        assertEquals(UiScale.Size.LARGEST, UiScale.load(app));
+        assertTrue(UiScale.bold(app));
+    }
+
+    private static View text(View view, String text) {
+        if (view instanceof android.widget.TextView && text.contentEquals(((android.widget.TextView) view).getText())) {
+            return view;
+        }
+        for (int i = 0; view instanceof android.view.ViewGroup && i < ((android.view.ViewGroup) view).getChildCount(); i++) {
+            View found = text(((android.view.ViewGroup) view).getChildAt(i), text);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
     private static Sample sample(UiScale.Size size) throws Exception {
         Context app = ApplicationProvider.getApplicationContext();
         app.getSharedPreferences(UiScale.PREFS, Context.MODE_PRIVATE).edit().clear().commit();

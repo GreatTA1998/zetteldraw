@@ -13,20 +13,22 @@ import android.os.Build;
  */
 public final class UiScale {
     public enum Size {
-        NORMAL("normal", 1f, 1f),
-        LARGE("large", 1.18f, 1.04f),
-        LARGER("larger", 1.32f, 1.08f),
+        NORMAL("normal", 1f, 1f, R.string.settings_ui_size_normal),
+        LARGE("large", 1.18f, 1.04f, R.string.settings_ui_size_large),
+        LARGER("larger", 1.32f, 1.08f, R.string.settings_ui_size_larger),
         /** One step above Larger; density stays light so Go 7 chrome still fits. */
-        LARGEST("largest", 1.45f, 1.12f);
+        LARGEST("largest", 1.45f, 1.12f, R.string.settings_ui_size_largest);
 
         final String key;
         final float font;
         final float density;
+        final int label;
 
-        Size(String key, float font, float density) {
+        Size(String key, float font, float density, int label) {
             this.key = key;
             this.font = font;
             this.density = density;
+            this.label = label;
         }
 
         static Size fromKey(String key) {

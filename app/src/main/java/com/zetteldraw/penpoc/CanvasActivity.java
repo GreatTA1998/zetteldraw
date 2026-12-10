@@ -2888,25 +2888,15 @@ public final class CanvasActivity extends Activity {
         slider.addView(smallA, wrap());
 
         UiScale.Size selected = UiScale.load(this);
-        UiScale.Size[] sizes = UiScale.Size.values();
-        int[] labels = {
-                R.string.settings_ui_size_normal,
-                R.string.settings_ui_size_large,
-                R.string.settings_ui_size_larger,
-                R.string.settings_ui_size_largest
-        };
-        for (int i = 0; i < sizes.length; i++) {
-            UiScale.Size size = sizes[i];
-            boolean on = size == selected;
+        for (UiScale.Size size : UiScale.Size.values()) {
             TextView tick = new TextView(this);
-            tick.setText(on ? "●" : "○");
+            tick.setText(size == selected ? "●" : "○");
             tick.setTextColor(Color.BLACK);
             tick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
             tick.setGravity(Gravity.CENTER);
             tick.setMinHeight(dp(40));
             tick.setMinWidth(dp(40));
-            tick.setContentDescription(getString(R.string.settings_ui_size_option,
-                    getString(labels[i])));
+            tick.setContentDescription(getString(R.string.settings_ui_size_option, getString(size.label)));
             onTap(tick, v -> applyUiChrome(size, UiScale.bold(this)));
             LinearLayout.LayoutParams tickLp = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -2945,12 +2935,7 @@ public final class CanvasActivity extends Activity {
         bold.setChecked(UiScale.bold(this));
         bold.setMinHeight(dp(44));
         bold.setPadding(0, dp(2), 0, 0);
-        bold.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (isChecked == UiScale.bold(this)) {
-                return;
-            }
-            applyUiChrome(UiScale.load(this), isChecked);
-        });
+        bold.setOnCheckedChangeListener((buttonView, isChecked) -> applyUiChrome(UiScale.load(this), isChecked));
         section.addView(bold, matchWrap());
         return section;
     }
