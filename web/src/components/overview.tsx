@@ -7,6 +7,7 @@ import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
+import { SwitchBanner } from "@/components/switch-banner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -19,6 +20,7 @@ import {
   type Notebook,
   type Page,
   type PageLink,
+  type WriterStatus,
 } from "@/lib/api";
 
 const MIN_COLUMNS = 2;
@@ -133,6 +135,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
   });
+  const writerRes = useSWR<WriterStatus>(api.writerKey, fetcher, {
+    refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
+    keepPreviousData: true,
+  });
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -177,7 +183,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     notebooksRes.mutate();
     pagesRes.mutate();
     backupRes.mutate();
-  }, [notebooksRes, pagesRes, backupRes]);
+    writerRes.mutate();
+  }, [notebooksRes, pagesRes, backupRes, writerRes]);
 
   async function signOut() {
     await api.signOut().catch(() => {});
@@ -240,28 +247,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
         <div className="flex-1 overflow-y-auto bg-muted/40 p-2 sm:p-3">
           {backupRes.data ? (
-            <Alert
-              variant={backupRes.data.ready_for_device_restore ? "default" : "destructive"}
-              className="mb-3"
-            >
-              <AlertCircle />
-              <AlertTitle>
-                {backupRes.data.ready_for_device_restore
-                  ? "Cloud backup ready for a fresh device restore"
-                  : "Cloud backup incomplete — do not uninstall the Boox"}
-              </AlertTitle>
-              <AlertDescription>
-                {backupRes.data.note}{" "}
-                {backupRes.data.logs_with_ink} notebook log(s),{" "}
-                {backupRes.data.boards_with_ink} uncovered page blob(s)
-                {backupRes.data.missing.length > 0
-                  ? `; ${backupRes.data.missing.length} missing from storage.`
-                  : "."}{" "}
-                Restore contract: cloud seeds the new Boox once, then that device is the live
-                source of truth (offline drawing wins). Seeing page titles alone is not enough
-                for a Play cutover.
-              </AlertDescription>
-            </Alert>
+            <SwitchBanner backup={backupRes.data} writer={writerRes.data} />
           ) : null}
           {notebooksRes.error && !unauthorized ? (
             <LoadError error={notebooksRes.error} onRetry={() => refreshAll()} />
