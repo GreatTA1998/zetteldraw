@@ -276,6 +276,7 @@ export default {
       if (request.method === "GET" && path === "/sync/pull") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         const since = Number(url.searchParams.get("since") ?? 0);
+        // Client may ask for 200; pullMeta caps rows/bytes for Boox 256MB heap.
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 200)));
         try {
           return finish(
