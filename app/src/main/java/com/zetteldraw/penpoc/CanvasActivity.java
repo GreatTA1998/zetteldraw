@@ -121,6 +121,7 @@ public final class CanvasActivity extends Activity {
     private FrameLayout overlay;
     /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean cloudRestoreInFlight = new AtomicBoolean(false);
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
     /** Blocks overlapping page-share renders. */
     private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
@@ -2944,6 +2945,15 @@ public final class CanvasActivity extends Activity {
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
+        // Empty/unseeded signed-in device: explicit Retry restore (no Sync now on Play).
+        boolean needsRestore = config.hasGoogleAccount() && !sessionExpired && lastOk <= 0;
+        if (needsRestore) {
+            Button retryRestore = settingsFooterLink(footer, getString(R.string.settings_retry_restore), gap);
+            onTap(retryRestore, v -> {
+                dismissOverlay();
+                startCloudRestore(getString(R.string.settings_claim_yours));
+            });
+        }
         Button launchLog = settingsFooterLink(footer, getString(R.string.settings_launch_log), gap);
         onTap(launchLog, v -> showLaunchLog());
 
@@ -3134,9 +3144,8 @@ public final class CanvasActivity extends Activity {
                     return;
                 }
                 dismissOverlay();
-                showFeedback(msg + " · " + getString(R.string.settings_restore_started));
                 ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
-                SyncScheduler.syncNow(CanvasActivity.this);
+                startCloudRestore(msg);
             }
 
             @Override
@@ -3150,9 +3159,107 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Settings → Prepare transfer: drain outbox then ack so web Hand off unlocks.
-     * On-device only — never opens a browser / Custom Tab / WebView.
+     * After Google sign-in on an empty/unseeded device: pull cloud seed with a
+     * sticky chip until done/failed. Retry resumes via pull cursor (never wipes).
      */
+    private void startCloudRestore(String signInMsg) {
+        String prefix = signInMsg == null || signInMsg.isEmpty() ? "" : signInMsg + " · ";
+        showRestoreProgress(prefix + getString(R.string.settings_restore_started));
+        if (!cloudRestoreInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        UiExecutors.loader.execute(() -> {
+            try {
+                SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
+                SyncStore store = ZettelData.repository(CanvasActivity.this);
+                SyncEngine.Result r = new SyncEngine(
+                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                        cfg, System::currentTimeMillis)
+                        .run(line -> runOnUiThread(() -> {
+                            if (!isDestroyed()) {
+                                showRestoreProgress(prefix + line);
+                            }
+                        }));
+                if (r.blockedAsNonWriter) {
+                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
+                    LaunchLog.mark("cloud restore pull-ok blocked: " + r.writerBlockMessage);
+                    runOnUiThread(() -> showRestoreFailure(
+                            SyncUserCopy.restoreWriterBlock(this, r.writerBlockMessage),
+                            SyncUserCopy.restoreNextStepForBlock(this),
+                            () -> startCloudRestore(signInMsg)));
+                } else {
+                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, "");
+                    LaunchLog.mark("cloud restore ok"
+                            + (r.restoredFromCloud ? " (seed)" : ""));
+                    runOnUiThread(() -> showFeedback(getString(R.string.settings_restore_done), 8_000));
+                }
+            } catch (SyncClient.SessionExpired e) {
+                SyncConfig.markSessionExpired(CanvasActivity.this);
+                LaunchLog.mark("cloud restore failed: " + SyncUserCopy.prepareFailureDetail(e));
+                runOnUiThread(() -> showRestoreFailure(
+                        SyncUserCopy.restoreFailure(this, e),
+                        SyncUserCopy.restoreNextStep(this, e),
+                        () -> startCloudRestore(signInMsg)));
+            } catch (Throwable e) {
+                Log.w("zd-restore", "cloud restore failed", e);
+                LaunchLog.mark("cloud restore failed: " + SyncUserCopy.prepareFailureDetail(e));
+                runOnUiThread(() -> showRestoreFailure(
+                        SyncUserCopy.restoreFailure(this, e),
+                        SyncUserCopy.restoreNextStep(this, e),
+                        () -> startCloudRestore(signInMsg)));
+            } finally {
+                cloudRestoreInFlight.set(false);
+                SyncScheduler.schedule(CanvasActivity.this);
+            }
+        });
+    }
+
+    /** Sticky restore line (no auto-dismiss, no Retry yet). */
+    private void showRestoreProgress(String text) {
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(text);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(320));
+        deleteUndoButton.setVisibility(View.GONE);
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        updateExcludeRects();
+    }
+
+    /** Sticky failure chip + panel: Retry (resumes) and Launch log (selectable/copy). */
+    private void showRestoreFailure(String reason, String nextStep, Runnable retry) {
+        if (isDestroyed()) {
+            return;
+        }
+        String chip = reason + (nextStep == null || nextStep.isEmpty() ? "" : "\n" + nextStep);
+        showRestoreProgress(chip);
+        LinearLayout box = panel();
+        box.addView(panelText(reason, 15));
+        if (nextStep != null && !nextStep.isEmpty()) {
+            box.addView(panelText(nextStep, 13));
+        }
+        addPanelButton(box, getString(R.string.settings_restore_retry), () -> {
+            dismissOverlay();
+            hideSoftLimitChip();
+            if (retry != null) {
+                retry.run();
+            }
+        });
+        addPanelButton(box, getString(R.string.settings_restore_view_log), () -> {
+            dismissOverlay();
+            showLaunchLog();
+        });
+        addCloseActionsRow(box, 0);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM;
+        lp.leftMargin = dp(8);
+        lp.rightMargin = dp(8);
+        lp.bottomMargin = dp(72);
+        showOverlay(box, lp, root);
+    }
+
     /**
      * Settings Compact / Prepare progress — same status line (not navbar, not a
      * second snackbar formatter). Falls back to the bottom chip only if Settings closed.

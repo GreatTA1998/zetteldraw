@@ -65,24 +65,37 @@ public final class SyncEngine {
     }
 
     public Result run() throws IOException {
+        return run(null);
+    }
+
+    /** {@code onProgress} may run off the main thread (restore / Settings chip). */
+    public Result run(Consumer<String> onProgress) throws IOException {
         GATE.lock();
         try {
-            return runLocked();
+            return runLocked(onProgress);
         } finally {
             GATE.unlock();
         }
     }
 
-    private Result runLocked() throws IOException {
+    private Result runLocked(Consumer<String> onProgress) throws IOException {
         client.negotiateSchema();
         Result result = new Result();
         store.beginRemoteBatch();
         try {
-            // First sync: cloud seeds the device. Catch-up adopt before claim.
-            boolean neverSynced = store.lastSyncedAt() == 0L && store.pullCursor() == 0L;
-            if (neverSynced) {
+            // First sync / resume: cloud seeds until markSynced. Cursor advances so
+            // Retry resumes mid-pull instead of wiping local rows.
+            boolean restoring = store.lastSyncedAt() == 0L;
+            boolean coldRestore = restoring && store.pullCursor() == 0L;
+            int restoreTotal = 0;
+            int[] restoreDone = {0};
+            if (coldRestore) {
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
-                pull(result);
+                restoreTotal = restoreLogTotal();
+                emit(onProgress, restoreTotal > 0
+                        ? "Restoring 0 of " + restoreTotal
+                        : "Restoring from cloud…");
+                pull(result, onProgress, restoreDone, restoreTotal);
                 result.restoredFromCloud = true;
             }
             boolean live = claimLiveWriter(result);
@@ -90,7 +103,7 @@ public final class SyncEngine {
                 // Live writer: push-only for ink. Pull may update meta; never adopt
                 // remote ink over local (InkLogApply KEEP_LIVE_LOCAL).
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
-                if (neverSynced) {
+                if (coldRestore) {
                     store.queuePlaceholderSeedsForUpload();
                 }
                 store.ensureUnsyncedQueued();
@@ -101,9 +114,19 @@ public final class SyncEngine {
             }
             // One pull + deferred error: non-writer still runs length sync first.
             IOException pullError = null;
-            if (live || !neverSynced) {
+            if (live || !coldRestore) {
                 try {
-                    pull(result);
+                    if (restoring && !coldRestore) {
+                        restoreTotal = restoreLogTotal();
+                        restoreDone[0] = 0;
+                        emit(onProgress, restoreTotal > 0
+                                ? "Restoring 0 of " + restoreTotal
+                                : "Resuming restore…");
+                        pull(result, onProgress, restoreDone, restoreTotal);
+                        result.restoredFromCloud = true;
+                    } else {
+                        pull(result, null, null, 0);
+                    }
                 } catch (IOException e) {
                     pullError = e;
                     String when = live ? "after live push" : "before length sync";
@@ -133,6 +156,15 @@ public final class SyncEngine {
         return result;
     }
 
+    /** Best-effort log-heads count for restore progress; 0 when unavailable. */
+    private int restoreLogTotal() {
+        try {
+            return client.logHeads().getJSONArray("logs").length();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
     /**
      * Drain outbox (sync), then tell the server this live Boox prepared transfer.
      * Web Hand off stays locked until this succeeds (or lost-device path on web).
@@ -154,7 +186,7 @@ public final class SyncEngine {
             store.queueAllLiveLogsForUpload();
             uploadLocalInkBlobs(onProgress);
             emit(onProgress, "Syncing changes…");
-            Result result = runLocked();
+            Result result = runLocked(null);
             if (result.blockedAsNonWriter) {
                 return result;
             }
@@ -244,7 +276,8 @@ public final class SyncEngine {
         }
     }
 
-    private void pull(Result result) throws IOException {
+    private void pull(Result result, Consumer<String> onProgress, int[] restoreDone, int restoreTotal)
+            throws IOException {
         for (int round = 0; round < MAX_ROUNDS; round++) {
             SyncStore.PullPage page;
             try {
@@ -252,7 +285,7 @@ public final class SyncEngine {
             } catch (JSONException e) {
                 throw new IOException("bad pull response", e);
             }
-            fetchMissingBlobs(page);
+            fetchMissingBlobs(page, onProgress, restoreDone, restoreTotal);
             store.applyPull(page);
             result.pulledNotebooks += page.notebooks.size();
             if (!page.hasMore) {
@@ -266,8 +299,15 @@ public final class SyncEngine {
      * already matches (applyPull meta-only omit). BOARD blobs are not fetched —
      * Hand-off requires Ready-cover; catch-up ink is LOG-only.
      */
-    private void fetchMissingBlobs(SyncStore.PullPage page) throws IOException {
+    private void fetchMissingBlobs(SyncStore.PullPage page, Consumer<String> onProgress,
+                                   int[] restoreDone, int restoreTotal) throws IOException {
         for (NotebookLogEntity log : page.logs) {
+            if (onProgress != null && restoreDone != null && log.deletedAt == null) {
+                restoreDone[0]++;
+                emit(onProgress, restoreTotal > 0
+                        ? "Restoring " + Math.min(restoreDone[0], restoreTotal) + " of " + restoreTotal
+                        : "Restoring " + restoreDone[0] + "…");
+            }
             ensureBlob(page.blobs, log.inkHash, log.deletedAt, store.localInkLogHash(log.id));
         }
     }
