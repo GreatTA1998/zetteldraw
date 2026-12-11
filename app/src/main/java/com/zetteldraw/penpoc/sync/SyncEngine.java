@@ -9,6 +9,7 @@ import com.zetteldraw.penpoc.data.SyncStore;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 
 import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
@@ -79,6 +80,7 @@ public final class SyncEngine {
     }
 
     private Result runLocked(Consumer<String> onProgress) throws IOException {
+        SyncDiag diag = new SyncDiag(client, config);
         client.negotiateSchema();
         Result result = new Result();
         store.beginRemoteBatch();
@@ -89,13 +91,20 @@ public final class SyncEngine {
             boolean coldRestore = restoring && store.pullCursor() == 0L;
             int restoreTotal = 0;
             int[] restoreDone = {0};
+            diag.phase(coldRestore ? "restore_start" : restoring ? "restore_resume" : "sync_start");
             if (coldRestore) {
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
                 restoreTotal = restoreLogTotal();
+                diag.phase("restore_pull", counts(restoreDone[0], restoreTotal, 0));
                 emit(onProgress, restoreTotal > 0
                         ? "Restoring 0 of " + restoreTotal
                         : "Restoring from cloud…");
-                pull(result, onProgress, restoreDone, restoreTotal);
+                try {
+                    pull(result, onProgress, restoreDone, restoreTotal);
+                } catch (IOException e) {
+                    diag.fail("restore_pull", e, counts(restoreDone[0], restoreTotal, result.pulledNotebooks));
+                    throw e;
+                }
                 result.restoredFromCloud = true;
             }
             boolean live = claimLiveWriter(result);
@@ -107,10 +116,12 @@ public final class SyncEngine {
                     store.queuePlaceholderSeedsForUpload();
                 }
                 store.ensureUnsyncedQueued();
+                diag.phase("push");
                 push(result);
             } else {
                 // Non-writer: read catch-up only.
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
+                diag.phase("non_writer_pull");
             }
             // One pull + deferred error: non-writer still runs length sync first.
             IOException pullError = null;
@@ -119,6 +130,7 @@ public final class SyncEngine {
                     if (restoring && !coldRestore) {
                         restoreTotal = restoreLogTotal();
                         restoreDone[0] = 0;
+                        diag.phase("restore_pull", counts(0, restoreTotal, 0));
                         emit(onProgress, restoreTotal > 0
                                 ? "Restoring 0 of " + restoreTotal
                                 : "Resuming restore…");
@@ -132,9 +144,12 @@ public final class SyncEngine {
                     String when = live ? "after live push" : "before length sync";
                     Log.w(TAG, "pull failed " + when, e);
                     LaunchLog.mark("pull failed " + when + ": " + e.getMessage());
+                    diag.fail(restoring ? "restore_pull" : "pull", e,
+                            counts(restoreDone[0], restoreTotal, result.pulledNotebooks));
                 }
             }
             if (!live) {
+                diag.phase("length_sync");
                 result.pulledNotebooks += inkLogSync.syncLengths();
             }
             if (pullError != null) {
@@ -149,11 +164,31 @@ public final class SyncEngine {
                 // Live length work = push + refuse shorter on pull — not log-heads adopt.
                 store.markSynced(clock.getAsLong());
             }
+            JSONObject c = counts(restoreDone[0], restoreTotal, result.pulledNotebooks);
+            try {
+                c.put("pushed", result.pushed);
+            } catch (JSONException ignored) {
+            }
+            diag.done(result.restoredFromCloud ? "restore_done" : "sync_done", c, null);
+        } catch (IOException e) {
+            diag.fail("sync_failed", e, null);
+            throw e;
         } finally {
             store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
             store.endRemoteBatch();
         }
         return result;
+    }
+
+    private static JSONObject counts(int done, int total, int notebooks) {
+        try {
+            return new JSONObject()
+                    .put("logs_done", done)
+                    .put("logs_total", total)
+                    .put("notebooks", notebooks);
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
     }
 
     /** Best-effort log-heads count for restore progress; 0 when unavailable. */

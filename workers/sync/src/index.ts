@@ -31,6 +31,7 @@ import {
   prepareTransfer,
   upsertUser,
 } from "./writer";
+import { insertSyncDiag, parseSyncDiagBody, SYNC_DIAG_MAX_BYTES } from "./sync-diag";
 
 export interface Env {
   INK: R2Bucket;
@@ -142,7 +143,8 @@ export default {
         });
         if (!p) return finish(json({ error: "unauthorized" }, 401));
         principal = p;
-        if (path.startsWith("/sync/")) {
+        // /sync/diag stays schema-agnostic so restore hangs still report.
+        if (path.startsWith("/sync/") && path !== "/sync/diag") {
           const clientSchema = Number(request.headers.get(SCHEMA_HEADER));
           if (clientSchema !== SCHEMA_VERSION) {
             return finish(
@@ -160,6 +162,23 @@ export default {
       }
 
       const uid = userId(principal);
+
+      // Best-effort client restore/sync breadcrumbs. Never fail the caller.
+      if (request.method === "POST" && path === "/sync/diag") {
+        try {
+          if (!uid) return finish(json({ ok: true }));
+          const len = Number(request.headers.get("content-length") || 0);
+          if (len > SYNC_DIAG_MAX_BYTES) return finish(json({ ok: true }));
+          const raw = await request.arrayBuffer();
+          if (raw.byteLength > SYNC_DIAG_MAX_BYTES) return finish(json({ ok: true }));
+          const body = JSON.parse(new TextDecoder().decode(raw)) as unknown;
+          const row = parseSyncDiagBody(body, uid);
+          if (row) await insertSyncDiag(sql, row);
+        } catch (e) {
+          console.warn("sync/diag write failed", e);
+        }
+        return finish(json({ ok: true }));
+      }
 
       if (request.method === "POST" && path === "/sync/claim-writer") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));

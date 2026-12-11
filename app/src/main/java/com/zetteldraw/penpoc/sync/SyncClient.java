@@ -319,6 +319,39 @@ public final class SyncClient {
         request("POST", "/sync/device-log", body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Best-effort restore/sync diag. Never throws. Caps body at 8 KiB.
+     * Uses a short timeout so a hung diag never stalls WorkManager.
+     */
+    public void postDiagBestEffort(JSONObject body) {
+        if (body == null) {
+            return;
+        }
+        try {
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > 8 * 1024) {
+                return;
+            }
+            HttpURLConnection conn = open("POST", "/sync/diag", 8_000);
+            try {
+                conn.setConnectTimeout(5_000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                }
+                // Drain; ignore status — diag must never affect sync.
+                readAll(conn.getResponseCode() >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            } finally {
+                conn.disconnect();
+            }
+        } catch (Exception ignored) {
+            // swallow
+        }
+    }
+
     JSONObject pull(long since, int limit) throws IOException {
         return request("GET", "/sync/pull?since=" + since + "&limit=" + limit, null);
     }

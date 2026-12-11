@@ -23,6 +23,11 @@ import { BadRequest, parsePushBody } from "./validate.js";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { backupStatus } from "./web.js";
 import { assertCanPush, claimWriter, NotLiveWriter, prepareTransfer } from "./writer.js";
+import {
+  insertSyncDiag,
+  parseSyncDiagBody,
+  SYNC_DIAG_MAX_BYTES,
+} from "./sync-diag.js";
 
 export const SCHEMA_HEADER = "x-zetteldraw-schema";
 
@@ -165,7 +170,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
     req.principal = principal;
 
-    if (!url.startsWith("/sync/")) {
+    // /sync/diag stays schema-agnostic so restore hangs still report.
+    if (!url.startsWith("/sync/") || url === "/sync/diag") {
       return;
     }
     const clientSchema = Number(req.headers[SCHEMA_HEADER]);
@@ -195,6 +201,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
     app.log.error(err);
     return reply.code(500).send({ error: "internal" });
+  });
+
+  /** Best-effort restore/sync breadcrumbs. Always {ok:true}; never blocks sync. */
+  app.post("/sync/diag", async (req, reply) => {
+    try {
+      const len = Number(req.headers["content-length"] || 0);
+      if (len > SYNC_DIAG_MAX_BYTES) return reply.send({ ok: true });
+      if (req.principal?.kind !== "google") return reply.send({ ok: true });
+      const row = parseSyncDiagBody(req.body, req.principal.user.id, "render");
+      if (row) await insertSyncDiag(deps.pool, row);
+    } catch (err) {
+      req.log.warn({ err }, "sync/diag write failed");
+    }
+    return reply.send({ ok: true });
   });
 
   app.post<{ Body: { device_id?: unknown; device_label?: unknown } }>("/sync/claim-writer", async (req) => {
