@@ -80,6 +80,14 @@ public interface BoardRepository {
     }
 
     /**
+     * Cloud restore freeze: sign-in until first full seed. UI shows a loading
+     * shell (no pen / Create / Move / push). Survives process death via DB.
+     */
+    default boolean isRestoring() {
+        return false;
+    }
+
+    /**
      * Append the page as the newest page of the notebook. Ready sheets only —
      * same {@link #placePageBefore} spine as the UI Move menu (slice id
      * preserved, dest-first disk). Paper-null / unmigrated ids return false.

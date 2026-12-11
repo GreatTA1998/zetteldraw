@@ -12,17 +12,28 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import com.zetteldraw.penpoc.LaunchLog;
 
 /**
- * Room version == shared {@code schema_version}. Bumping it means adding
- * {@code server/migrations/000N_*.sql} with the same change and a Room
- * {@code Migration} here; {@code SchemaContractTest} keeps the two in step.
+ * Room version may lead the shared sync {@code schema_version} for device-only
+ * columns ({@code sync_state}, {@code outbox}). Synced tables still match
+ * {@code server/migrations/}; {@code SchemaContractTest} enforces that.
+ * Bumping {@link #SCHEMA_VERSION} still means a matching server migration.
  */
 @Database(
         entities = {NotebookEntity.class, BoardEntity.class, NotebookLogEntity.class, PageLinkEntity.class,
                 OutboxEntry.class, SyncState.class},
-        version = ZettelDatabase.SCHEMA_VERSION,
+        version = ZettelDatabase.ROOM_VERSION,
         exportSchema = true)
 public abstract class ZettelDatabase extends RoomDatabase {
+    /** Shared sync contract — must equal {@code server/migrations} count. */
     public static final int SCHEMA_VERSION = 5;
+    /** Local Room DB; may exceed {@link #SCHEMA_VERSION} for device-only cols. */
+    public static final int ROOM_VERSION = 6;
+
+    public static final Migration MIGRATION_5_6 = new Migration(5, 6) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE sync_state ADD COLUMN restoring INTEGER NOT NULL DEFAULT 0");
+        }
+    };
 
     public static final Migration MIGRATION_4_5 = new Migration(4, 5) {
         @Override
@@ -75,7 +86,7 @@ public abstract class ZettelDatabase extends RoomDatabase {
     public static ZettelDatabase open(Context context) {
         return Room.databaseBuilder(context.getApplicationContext(), ZettelDatabase.class, NAME)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(new Callback() {
                     @Override
                     public void onCreate(@NonNull SupportSQLiteDatabase db) {

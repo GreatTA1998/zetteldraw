@@ -42,7 +42,9 @@ public class SchemaContractTest {
         File[] files = migrations.listFiles((dir, name) -> name.matches("\\d{4}_.+\\.sql"));
         assertTrue("no migrations in " + migrations, files != null && files.length > 0);
         Arrays.sort(files);
-        assertEquals("Room version == shared schema_version", files.length, ZettelDatabase.SCHEMA_VERSION);
+        assertEquals("sync schema_version == migration count", files.length, ZettelDatabase.SCHEMA_VERSION);
+        assertTrue("ROOM_VERSION may lead SCHEMA_VERSION for device-only cols",
+                ZettelDatabase.ROOM_VERSION >= ZettelDatabase.SCHEMA_VERSION);
 
         Map<String, Map<String, Boolean>> postgres = new TreeMap<>();
         for (File f : files) {
@@ -52,10 +54,10 @@ public class SchemaContractTest {
         }
 
         File roomJson = new File(root, "app/schemas/com.zetteldraw.penpoc.data.db.ZettelDatabase/"
-                + ZettelDatabase.SCHEMA_VERSION + ".json");
+                + ZettelDatabase.ROOM_VERSION + ".json");
         JSONObject db = new JSONObject(new String(Files.readAllBytes(roomJson.toPath()), StandardCharsets.UTF_8))
                 .getJSONObject("database");
-        assertEquals(ZettelDatabase.SCHEMA_VERSION, db.getInt("version"));
+        assertEquals(ZettelDatabase.ROOM_VERSION, db.getInt("version"));
         Map<String, Map<String, Boolean>> room = new TreeMap<>();
         JSONArray entities = db.getJSONArray("entities");
         for (int i = 0; i < entities.length(); i++) {

@@ -434,8 +434,10 @@ public final class CanvasActivity extends Activity {
         syncHistory();
         // (1) App shell only. Default selection = Scratchpad chrome; no open yet.
         // (2) First real page height → openScratchpad — exact same path as tapping it.
+        //     Restore freeze: loading shell instead (no blank canvas / pen).
         styleTabs();
         inkView.setLive(true);
+        maybeEnterRestoreFreeze();
         if (prefs.getBoolean(PREF_REOPEN_SETTINGS, false)) {
             prefs.edit().putBoolean(PREF_REOPEN_SETTINGS, false).apply();
             root.post(this::showSettings);
@@ -467,14 +469,17 @@ public final class CanvasActivity extends Activity {
                 return;
             }
             if (first) {
-                if (loading()) {
+                if (restoreFrozen()) {
+                    enterRestoreShell(getString(R.string.settings_restore_frozen));
+                    resumeCloudRestoreIfNeeded();
+                } else if (loading()) {
                     // Rare: user tapped a tab before height; finish that shared open.
                     startLoad(collectionId, pendingKeepScroll, false);
                 } else {
                     // Boot default: exact same select/open as tapping Scratchpad.
                     openScratchpad(null);
                 }
-            } else if (currentPages != null && !loading()) {
+            } else if (currentPages != null && !loading() && !restoreFrozen()) {
                 // Hold place across a size change; pending target wins over ScrollView lag.
                 startLoad(collectionId, effectiveScrollY(), false);
             }
@@ -829,12 +834,18 @@ public final class CanvasActivity extends Activity {
      * both call this — one function, no parallel cold-start open helper.
      */
     private void openScratchpad(Integer keepScroll) {
+        if (restoreFrozen()) {
+            return;
+        }
         trail.clear();
         styleTabs();
         openCollection(SCRATCHPAD, keepScroll);
     }
 
     private void openNotebook(String id, Integer keepScroll) {
+        if (restoreFrozen()) {
+            return;
+        }
         ArrayList<String> next = new ArrayList<>();
         HashSet<String> seen = new HashSet<>();
         boolean refreshed = false;
@@ -1279,7 +1290,7 @@ public final class CanvasActivity extends Activity {
 
     /** Explicit Create new page — appends a real Ready slice. */
     private void onCreateNewPage() {
-        if (loading() || pageHeight <= 0) {
+        if (editsBlocked() || pageHeight <= 0) {
             return;
         }
         commitDeleteUndo();
@@ -1379,7 +1390,8 @@ public final class CanvasActivity extends Activity {
             ((ViewGroup) createPageButton.getParent()).removeView(createPageButton);
         }
         pageColumn.addView(createPageButton, createLp);
-        createPageButton.setEnabled(!loading());
+        createPageButton.setEnabled(!editsBlocked());
+        createPageButton.setVisibility(restoreFrozen() ? View.GONE : View.VISIBLE);
         inkView.setPages(pages, heights, gap, toScroll(targetScrollY));
         pendingScrollY = Math.max(0, targetScrollY);
         pageColumn.requestLayout();
@@ -1674,6 +1686,9 @@ public final class CanvasActivity extends Activity {
 
     /** Link or Reorder: one clear + source capture + chrome. */
     private void startMode(PageSlot slot, boolean reorder) {
+        if (editsBlocked()) {
+            return;
+        }
         clearModeSources();
         if (reorder) {
             reorderSourceId = slot.page.id;
@@ -1917,7 +1932,7 @@ public final class CanvasActivity extends Activity {
      * target (unless append), self, or same-notebook noop.
      */
     private boolean reorderConfirmBlocked(PageSlot target, boolean append) {
-        if (loading()) {
+        if (editsBlocked()) {
             return true;
         }
         if (append) {
@@ -2341,6 +2356,9 @@ public final class CanvasActivity extends Activity {
      * as newest in the chosen notebook. Uses the shared hierarchy menu.
      */
     private void showMoveMenu(PageSlot slot) {
+        if (editsBlocked()) {
+            return;
+        }
         // Reseat by id — Ready list is SoT; missing id means the slot is stale.
         Board live = livePageIn(notebookKey(collectionId), slot.page.id);
         if (live == null) {
@@ -2934,7 +2952,8 @@ public final class CanvasActivity extends Activity {
                 ? getString(R.string.settings_prepare_need_sign_in)
                 : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
                 : !writerBlock.isEmpty() ? getString(R.string.settings_prepare_need_live)
-                : lastOk <= 0 ? getString(R.string.settings_prepare_need_restore) : null;
+                : restoreFrozen() || lastOk <= 0
+                ? getString(R.string.settings_prepare_need_restore) : null;
         boolean canPrepare = prepareBlockReason == null;
 
         if (sessionExpired) {
@@ -2966,7 +2985,8 @@ public final class CanvasActivity extends Activity {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
         // Empty/unseeded signed-in device: explicit Retry restore (no Sync now on Play).
-        boolean needsRestore = config.hasGoogleAccount() && !sessionExpired && lastOk <= 0;
+        boolean needsRestore = config.hasGoogleAccount() && !sessionExpired
+                && (restoreFrozen() || lastOk <= 0);
         if (needsRestore) {
             Button retryRestore = settingsFooterLink(footer, getString(R.string.settings_retry_restore), gap);
             onTap(retryRestore, v -> {
@@ -3180,18 +3200,20 @@ public final class CanvasActivity extends Activity {
 
     /**
      * After Google sign-in on an empty/unseeded device: pull cloud seed with a
-     * sticky chip until done/failed. Retry resumes via pull cursor (never wipes).
+     * sticky chip until done/failed. One DB {@code restoring} flag freezes the
+     * shell (no pen / Create / Move / push). Retry / crash resume via cursor.
      */
     private void startCloudRestore(String signInMsg) {
+        SyncStore store = ZettelData.repository(this);
+        store.setRestoring(true);
         String prefix = signInMsg == null || signInMsg.isEmpty() ? "" : signInMsg + " · ";
-        showRestoreProgress(prefix + getString(R.string.settings_restore_started));
+        enterRestoreShell(prefix + getString(R.string.settings_restore_started));
         if (!cloudRestoreInFlight.compareAndSet(false, true)) {
             return;
         }
         UiExecutors.loader.execute(() -> {
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                SyncStore store = ZettelData.repository(CanvasActivity.this);
                 SyncEngine.Result r = new SyncEngine(
                         store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
                         cfg, System::currentTimeMillis)
@@ -3203,15 +3225,21 @@ public final class CanvasActivity extends Activity {
                 if (r.blockedAsNonWriter) {
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
                     LaunchLog.mark("cloud restore pull-ok blocked: " + r.writerBlockMessage);
-                    runOnUiThread(() -> showRestoreFailure(
-                            SyncUserCopy.restoreWriterBlock(this, r.writerBlockMessage),
-                            SyncUserCopy.restoreNextStepForBlock(this),
-                            () -> startCloudRestore(signInMsg)));
+                    runOnUiThread(() -> {
+                        exitRestoreShell();
+                        showRestoreFailure(
+                                SyncUserCopy.restoreWriterBlock(this, r.writerBlockMessage),
+                                SyncUserCopy.restoreNextStepForBlock(this),
+                                () -> startCloudRestore(signInMsg));
+                    });
                 } else {
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, "");
                     LaunchLog.mark("cloud restore ok"
                             + (r.restoredFromCloud ? " (seed)" : ""));
-                    runOnUiThread(() -> showFeedback(getString(R.string.settings_restore_done), 8_000));
+                    runOnUiThread(() -> {
+                        exitRestoreShell();
+                        showFeedback(getString(R.string.settings_restore_done), 8_000);
+                    });
                 }
             } catch (SyncClient.SessionExpired e) {
                 SyncConfig.markSessionExpired(CanvasActivity.this);
@@ -3232,6 +3260,67 @@ public final class CanvasActivity extends Activity {
                 SyncScheduler.schedule(CanvasActivity.this);
             }
         });
+    }
+
+    /** One DB flag: signed-in restore until first full seed. */
+    private boolean restoreFrozen() {
+        return repository.isRestoring();
+    }
+
+    private boolean editsBlocked() {
+        return loading() || restoreFrozen();
+    }
+
+    /**
+     * Crash / cold start: if Google is signed in and never synced (or the
+     * restoring flag stuck), re-enter the freeze shell and resume pull.
+     */
+    private void maybeEnterRestoreFreeze() {
+        SyncConfig cfg = SyncConfig.load(this);
+        if (!cfg.hasGoogleAccount() || SyncConfig.sessionExpired(this)) {
+            return;
+        }
+        SyncStore store = ZettelData.repository(this);
+        if (!store.isRestoring() && store.lastSyncedAt() == 0L) {
+            store.setRestoring(true);
+        }
+    }
+
+    private void resumeCloudRestoreIfNeeded() {
+        if (!restoreFrozen() || cloudRestoreInFlight.get()) {
+            return;
+        }
+        startCloudRestore("");
+    }
+
+    /** Loading shell: no page chrome / pen / Create until restore finishes. */
+    private void enterRestoreShell(String progress) {
+        inkView.hold(PageInkView.Hold.RESTORING);
+        cancelMode();
+        hideLassoMenu();
+        ++loadGeneration;
+        shownGeneration = loadGeneration;
+        currentPages = java.util.Collections.emptyList();
+        slots.clear();
+        pageColumn.removeAllViews();
+        if (createPageButton.getParent() instanceof ViewGroup) {
+            ((ViewGroup) createPageButton.getParent()).removeView(createPageButton);
+        }
+        createPageButton.setVisibility(View.GONE);
+        inkView.setPages(java.util.Collections.emptyList(), new int[0], 0, 0);
+        showRestoreProgress(progress == null || progress.isEmpty()
+                ? getString(R.string.settings_restore_frozen) : progress);
+        rebuildNotebookTabs(java.util.Collections.emptyList());
+        updateExcludeRects();
+    }
+
+    private void exitRestoreShell() {
+        inkView.release(PageInkView.Hold.RESTORING);
+        createPageButton.setVisibility(View.VISIBLE);
+        hideSoftLimitChip();
+        if (pageHeight > 0) {
+            openScratchpad(null);
+        }
     }
 
     /** Sticky restore line (no auto-dismiss, no Retry yet). */

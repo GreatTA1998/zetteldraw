@@ -32,6 +32,12 @@ public final class SyncWorker extends Worker {
         LaunchLog.mark("sync started (attempt " + (getRunAttemptCount() + 1) + ")");
         long started = SystemClock.uptimeMillis();
         com.zetteldraw.penpoc.data.SyncStore store = ZettelData.repository(getApplicationContext());
+        // UI owns restore (progress + freeze shell); do not claim/push under the flag.
+        if (store.isRestoring()
+                || (!config.accessToken().isEmpty() && store.lastSyncedAt() == 0L)) {
+            LaunchLog.mark("sync skipped: restore freeze");
+            return Result.success();
+        }
         // Once/versionCode: heal nested notebook outbox (web sub-bars).
         if (SyncConfig.needsNestingRepair(getApplicationContext())) {
             int nested = store.queueNestedNotebooksForUpload();

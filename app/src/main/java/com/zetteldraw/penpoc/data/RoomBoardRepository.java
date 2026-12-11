@@ -1361,6 +1361,30 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    @Override
+    public boolean isRestoring() {
+        synchronized (lock) {
+            SyncState state = dao.syncState();
+            return state != null && state.restoring;
+        }
+    }
+
+    @Override
+    public void setRestoring(boolean restoring) {
+        synchronized (lock) {
+            SyncState state = dao.syncState();
+            if (state == null) {
+                state = new SyncState();
+            }
+            if (state.restoring == restoring) {
+                return;
+            }
+            state.restoring = restoring;
+            dao.upsertSyncState(state);
+            LaunchLog.mark(restoring ? "restore freeze on" : "restore freeze off");
+        }
+    }
+
     /**
      * Settings → Compact &amp; back-up over every live ink log. Blocks the
      * calling background thread for the whole pass; the gate that keeps live

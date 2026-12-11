@@ -83,7 +83,8 @@
     <string name="settings_signing_in">Signing in…</string>
     <string name="settings_sign_in_expired">Sign-in expired. Sign in with Google to continue sync — local notes stay on this device.</string>
     <string name="settings_not_live_writer">This device is not the live writer — uploads are blocked. On the old Boox: Settings → Prepare transfer, then on the web: Hand off. Then sign in here.</string>
-    <string name="settings_restore_started">Restoring from cloud… This device becomes the live copy after sync finishes.</string>
+    <string name="settings_restore_started">Restoring from cloud… Notebooks stay frozen until strokes are Ready.</string>
+    <string name="settings_restore_frozen">Restoring from cloud — pen and edits stay off until this finishes.</string>
     <string name="settings_restore_progress">Restoring %1$d of %2$d…</string>
     <string name="settings_restore_done">Restored from cloud.</string>
     <string name="settings_restore_need_handoff">Hand off is not open on the web — this device cannot become live yet.</string>

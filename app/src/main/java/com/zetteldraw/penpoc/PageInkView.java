@@ -79,7 +79,7 @@ public final class PageInkView extends FrameLayout {
     enum Tool { PEN, ERASER, LASSO }
 
     /** Why raw ink is held off; each reason is released on its own. */
-    enum Hold { SCROLL, OVERLAY, LOADING }
+    enum Hold { SCROLL, OVERLAY, LOADING, RESTORING }
 
     private static final int BITMAP_CACHE_SIZE = 3;
     /**

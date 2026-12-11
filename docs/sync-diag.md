@@ -38,6 +38,13 @@ SOURCE=/cursor/stores/self/internal/supabase.env ./scripts/query-sync-diag.sh
 LIMIT=50 USER_ID=<google-sub> ./scripts/query-sync-diag.sh
 ```
 
+## Restore freeze
+
+One DB flag (`sync_state.restoring`): from Google sign-in until the first full
+cloud seed finishes, the app shows a loading shell (pen off, no Create / Move /
+Reorder / Link / Prepare / push). Crash mid-restore resumes frozen. Writer claim
+and local push only after the flag clears. Sticky progress + Retry stay.
+
 ## Restore heap harness
 
 ```bash

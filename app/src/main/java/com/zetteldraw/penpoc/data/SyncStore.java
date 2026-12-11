@@ -101,6 +101,17 @@ public interface SyncStore {
     }
 
     /**
+     * Device-only freeze gate: sign-in restore until first full cloud seed
+     * completes. Survives process death; UI and sync both read this one flag.
+     */
+    default boolean isRestoring() {
+        return false;
+    }
+
+    default void setRestoring(boolean restoring) {
+    }
+
+    /**
      * Defensive: queue never-pushed NOTEBOOK / LOG / LINK ({@code rev == 0}) missing
      * from the outbox. Ready {@code .zdl} is ink push SoT. Used on Sign-In / SyncWorker.
      *

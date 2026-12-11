@@ -88,67 +88,61 @@ public final class SyncEngine {
         Result result = new Result();
         store.beginRemoteBatch();
         try {
-            // First sync / resume: cloud seeds until markSynced. Cursor advances so
-            // Retry resumes mid-pull instead of wiping local rows.
-            boolean restoring = store.lastSyncedAt() == 0L;
-            boolean coldRestore = restoring && store.pullCursor() == 0L;
+            // Google + never-synced: one DB freeze flag until cloud seed finishes.
+            // Writer claim / push of local state only after that. Cursor advances so
+            // Retry / crash resume mid-pull without wiping.
+            boolean google = !config.accessToken().isEmpty();
+            if (google && store.lastSyncedAt() == 0L && !store.isRestoring()) {
+                store.setRestoring(true);
+            }
+            boolean restoring = store.isRestoring();
             int restoreTotal = 0;
             int[] restoreDone = {0};
-            diag.phase(coldRestore ? "restore_start" : restoring ? "restore_resume" : "sync_start");
-            if (coldRestore) {
+            if (restoring) {
+                boolean cold = store.pullCursor() == 0L;
+                diag.phase(cold ? "restore_start" : "restore_resume");
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
                 restoreTotal = restoreLogTotal();
                 diag.phase("restore_pull", counts(restoreDone[0], restoreTotal, 0));
                 emit(onProgress, restoreTotal > 0
                         ? "Restoring 0 of " + restoreTotal
-                        : "Restoring from cloud…");
+                        : (cold ? "Restoring from cloud…" : "Resuming restore…"));
                 try {
                     pull(result, onProgress, restoreDone, restoreTotal);
                 } catch (IOException e) {
                     diag.fail("restore_pull", e, counts(restoreDone[0], restoreTotal, result.pulledNotebooks));
                     throw e;
                 }
+                store.setRestoring(false);
                 result.restoredFromCloud = true;
+            } else {
+                diag.phase("sync_start");
             }
             boolean live = claimLiveWriter(result);
             if (live) {
                 // Live writer: push-only for ink. Pull may update meta; never adopt
                 // remote ink over local (InkLogApply KEEP_LIVE_LOCAL).
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
-                if (coldRestore) {
+                if (result.restoredFromCloud) {
                     store.queuePlaceholderSeedsForUpload();
                 }
                 store.ensureUnsyncedQueued();
                 diag.phase("push");
                 push(result);
             } else {
-                // Non-writer: read catch-up only.
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
                 diag.phase("non_writer_pull");
             }
-            // One pull + deferred error: non-writer still runs length sync first.
             IOException pullError = null;
-            if (live || !coldRestore) {
+            if (!result.restoredFromCloud) {
                 try {
-                    if (restoring && !coldRestore) {
-                        restoreTotal = restoreLogTotal();
-                        restoreDone[0] = 0;
-                        diag.phase("restore_pull", counts(0, restoreTotal, 0));
-                        emit(onProgress, restoreTotal > 0
-                                ? "Restoring 0 of " + restoreTotal
-                                : "Resuming restore…");
-                        pull(result, onProgress, restoreDone, restoreTotal);
-                        result.restoredFromCloud = true;
-                    } else {
-                        pull(result, null, null, 0);
-                    }
+                    pull(result, null, null, 0);
                 } catch (IOException e) {
                     pullError = e;
                     String when = live ? "after live push" : "before length sync";
                     Log.w(TAG, "pull failed " + when, e);
                     LaunchLog.mark("pull failed " + when + ": " + e.getMessage());
-                    diag.fail(restoring ? "restore_pull" : "pull", e,
-                            counts(restoreDone[0], restoreTotal, result.pulledNotebooks));
+                    diag.fail("pull", e, counts(0, 0, result.pulledNotebooks));
                 }
             }
             if (!live) {
@@ -164,7 +158,6 @@ public final class SyncEngine {
                 }
             }
             if (live && store.outboxSize() == 0) {
-                // Live length work = push + refuse shorter on pull — not log-heads adopt.
                 store.markSynced(clock.getAsLong());
             }
             JSONObject c = counts(restoreDone[0], restoreTotal, result.pulledNotebooks);
@@ -213,6 +206,9 @@ public final class SyncEngine {
         GATE.lock();
         tolerateMissingInkPull = true;
         try {
+            if (store.isRestoring() || store.lastSyncedAt() == 0L) {
+                throw new IOException("Wait until cloud restore finishes before Prepare transfer.");
+            }
             // Boox SoT: drop local Ready rows with no file, repair hashes, PUT blobs,
             // push meta, then tell the server which logs this device still holds.
             emit(onProgress, "Queuing notebooks…");
