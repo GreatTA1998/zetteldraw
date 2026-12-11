@@ -122,6 +122,9 @@ async function readyLogForNotebook(
   return res.rows[0] ?? null;
 }
 
+/** Process-local slice index by ink hash — listNotebooks used to GET every Ready log. */
+const sliceIndexByHash = new Map<string, ReturnType<typeof readSliceIndex>>();
+
 async function pagesFromReadyLog(
   storage: InkStorage,
   log: LogRow,
@@ -131,8 +134,12 @@ async function pagesFromReadyLog(
     return [];
   }
   try {
-    const bytes = await storage.get(log.ink_hash);
-    const slices = readSliceIndex(bytes);
+    let slices = sliceIndexByHash.get(log.ink_hash);
+    if (!slices) {
+      const bytes = await storage.get(log.ink_hash);
+      slices = readSliceIndex(bytes);
+      sliceIndexByHash.set(log.ink_hash, slices);
+    }
     return slices.map((slice, i) => ({
       id: slice.id,
       notebook_id: notebookId,
