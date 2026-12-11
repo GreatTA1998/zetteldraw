@@ -1,0 +1,26 @@
+# Deploy Cloudflare sync Worker when tip changes workers/sync.
+name: deploy-sync-worker
+on:
+  push:
+    branches: [tip]
+    paths:
+      - "workers/sync/**"
+      - ".github/workflows/deploy-sync-worker.yml"
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/sync
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: workers/sync/package-lock.json
+      - run: npm ci
+      - run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: abd177cb8ee1f48845eb1df2cc244060
