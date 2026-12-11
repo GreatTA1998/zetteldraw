@@ -90,6 +90,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private int knownPageHeight;
     /** Sync-pass ink policy; default catch-up so unit tests can adopt. */
     private volatile SyncStore.InkPullPolicy inkPullPolicy = SyncStore.InkPullPolicy.CATCH_UP;
+    /** Prepare-gate hashes already PUT to the sync host (meta-only push). */
+    private final HashSet<String> remoteInkHashes = new HashSet<>();
     /** At most one deferred page delete (Undo snackbar). Null when idle. */
     private PendingDelete pendingDelete;
 
@@ -890,14 +892,15 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 }
             }
         }
-        // At most one large on-disk blob per batch (Boox heap).
+        // At most one large on-disk blob per batch (Boox heap) — unless already on host.
         boolean[] haveLarge = {false};
         HashMap<String, byte[]> smallBlobs = new HashMap<>();
         HashMap<String, File> largeBlobs = new HashMap<>();
         ArrayList<NotebookLogEntity> logsKept = new ArrayList<>();
         for (NotebookLogEntity row : logs) {
             if (stagePushBlob(row.id, row.inkHash, row.deletedAt, ink.logFile(row.id),
-                    haveLarge, smallBlobs, largeBlobs, this::readLogQuietly)) {
+                    haveLarge, smallBlobs, largeBlobs, this::readLogQuietly,
+                    this::isRemoteInkHashKnown)) {
                 logsKept.add(row);
             }
         }
@@ -952,12 +955,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return bytes;
     }
 
-    /** False = defer: another large blob already claimed this batch's single large slot. */
+    /**
+     * False = defer: another large blob already claimed this batch's single large slot.
+     * Hashes already on the sync host stay meta-only (no slot, no body) so Prepare
+     * Syncing changes can push dozens of Ready logs in one round.
+     */
     private static boolean stagePushBlob(
             String id, String inkHash, Long deletedAt, File file, boolean[] haveLarge,
             HashMap<String, byte[]> small, HashMap<String, File> large,
-            Function<String, byte[]> reader) {
+            Function<String, byte[]> reader, java.util.function.Predicate<String> remoteKnown) {
         if (inkHash == null || deletedAt != null || !file.exists()) {
+            return true;
+        }
+        if (remoteKnown.test(inkHash)) {
             return true;
         }
         if (file.length() > SyncStore.INLINE_BLOB_MAX_BYTES) {
@@ -1110,6 +1120,23 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             }
             return added[0];
         }
+    }
+
+    @Override
+    public void rememberRemoteInkHash(String hash) {
+        if (hash != null && !hash.isEmpty()) {
+            remoteInkHashes.add(hash);
+        }
+    }
+
+    @Override
+    public void clearRemoteInkHashes() {
+        remoteInkHashes.clear();
+    }
+
+    @Override
+    public boolean isRemoteInkHashKnown(String hash) {
+        return hash != null && remoteInkHashes.contains(hash);
     }
 
     @Override

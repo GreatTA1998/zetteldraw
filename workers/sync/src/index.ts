@@ -246,9 +246,21 @@ export default {
         await ink.put(hash, bytes);
         return finish(json({ ok: true, hash, bytes: bytes.byteLength }));
       }
-      if (blobMatch && request.method === "GET") {
+      if (blobMatch && (request.method === "GET" || request.method === "HEAD")) {
         const hash = blobMatch[1].toLowerCase();
         if (!(await ink.has(hash))) return finish(json({ error: "not_found", message: `blob ${hash}` }, 404));
+        if (request.method === "HEAD") {
+          return finish(
+            new Response(null, {
+              status: 200,
+              headers: {
+                "content-type": "application/octet-stream",
+                "x-zetteldraw-ink-hash": hash,
+                "cache-control": "no-store",
+              },
+            }),
+          );
+        }
         const bytes = await ink.get(hash);
         return finish(
           new Response(bytes, {

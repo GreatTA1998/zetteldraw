@@ -46,6 +46,8 @@ public final class SyncEngine {
     private final InkLogSync inkLogSync;
     /** Prepare only: post-push pull may hit orphan conflict blobs after storage cutover. */
     private boolean tolerateMissingInkPull;
+    /** Prepare UI line; null outside {@link #prepareTransfer}. */
+    private Consumer<String> progress;
 
     public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, LongSupplier clock) {
         this.store = store;
@@ -216,6 +218,8 @@ public final class SyncEngine {
     public Result prepareTransfer(Consumer<String> onProgress) throws IOException {
         GATE.lock();
         tolerateMissingInkPull = true;
+        progress = onProgress;
+        store.clearRemoteInkHashes();
         try {
             if (store.isRestoring() || store.lastSyncedAt() == 0L) {
                 throw new IOException("Wait until cloud restore finishes before Prepare transfer.");
@@ -231,7 +235,11 @@ public final class SyncEngine {
             store.queueAllLiveLogsForUpload();
             uploadLocalInkBlobs(onProgress);
             emit(onProgress, "Syncing changes…");
+            long syncAt = System.nanoTime();
             Result result = runLocked(null);
+            LaunchLog.mark("prepare Syncing changes done pushed=" + result.pushed
+                    + " pulledNotebooks=" + result.pulledNotebooks
+                    + " ms=" + msSince(syncAt));
             if (result.blockedAsNonWriter) {
                 return result;
             }
@@ -245,25 +253,44 @@ public final class SyncEngine {
             client.prepareTransfer(config.deviceId(), deviceLabel(), held);
             return result;
         } finally {
+            progress = null;
+            store.clearRemoteInkHashes();
             tolerateMissingInkPull = false;
             GATE.unlock();
         }
     }
 
-    /** Idempotent PUT of each on-disk Ready log; server skips hashes it already has. */
+    /**
+     * Idempotent PUT of each on-disk Ready log. Skips hashes already confirmed on
+     * the host this Prepare gate (second pass + Syncing changes must not re-stream).
+     */
     private void uploadLocalInkBlobs(Consumer<String> onProgress) throws IOException {
         List<SyncStore.LocalInkBlob> blobs = store.localInkBlobs();
-        for (SyncStore.LocalInkBlob blob : blobs) {
+        int skipped = 0;
+        for (int i = 0; i < blobs.size(); i++) {
+            SyncStore.LocalInkBlob blob = blobs.get(i);
+            if (store.isRemoteInkHashKnown(blob.hash())) {
+                skipped++;
+                continue;
+            }
             emit(onProgress, InkCompaction.uploading(blob.label(), blob.file().length()));
             client.putBlob(blob.hash(), blob.file(), config.deviceId());
+            store.rememberRemoteInkHash(blob.hash());
         }
-        LaunchLog.mark("prepare blob re-upload " + blobs.size() + " local Ready log(s)");
+        LaunchLog.mark("prepare blob re-upload " + blobs.size()
+                + " local Ready log(s) skipped=" + skipped);
     }
 
-    private static void emit(Consumer<String> onProgress, String message) {
+    private void emit(Consumer<String> onProgress, String message) {
         if (onProgress != null) {
             onProgress.accept(message);
+        } else if (progress != null) {
+            progress.accept(message);
         }
+    }
+
+    private static long msSince(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     private static boolean isMissingInkBlob(IOException e) {
@@ -293,16 +320,26 @@ public final class SyncEngine {
     }
 
     private void push(Result result) throws IOException {
+        int startOutbox = store.outboxSize();
+        long t0 = System.nanoTime();
+        int rounds = 0;
+        int blobPuts = 0;
         for (int round = 0; round < MAX_ROUNDS; round++) {
             int before = store.outboxSize();
             SyncStore.PushBatch batch = store.pendingPush(PUSH_BATCH);
             if (batch.isEmpty()) {
-                return;
+                break;
             }
+            rounds++;
             List<SyncStore.PushResult> results;
             try {
                 for (Map.Entry<String, File> e : batch.blobFiles.entrySet()) {
+                    if (store.isRemoteInkHashKnown(e.getKey())) {
+                        continue;
+                    }
                     client.putBlob(e.getKey(), e.getValue(), config.deviceId());
+                    store.rememberRemoteInkHash(e.getKey());
+                    blobPuts++;
                 }
                 results = SyncProtocol.pushResults(
                         client.push(SyncProtocol.pushBody(batch, client.wireSchema(), config.deviceId())));
@@ -315,9 +352,17 @@ public final class SyncEngine {
             }
             store.applyPushResults(batch, results);
             result.pushed += batch.notebooks.size() + batch.logs.size() + batch.links.size();
-            if (store.outboxSize() >= before) {
-                return;
+            if (progress != null && startOutbox > 0) {
+                int done = Math.min(startOutbox, Math.max(0, startOutbox - store.outboxSize()));
+                emit(null, "Syncing changes — " + done + " of " + startOutbox + "…");
             }
+            if (store.outboxSize() >= before) {
+                break;
+            }
+        }
+        if (progress != null) {
+            LaunchLog.mark("prepare sync push rounds=" + rounds + " blobPuts=" + blobPuts
+                    + " entities=" + result.pushed + " ms=" + msSince(t0));
         }
     }
 
@@ -325,6 +370,11 @@ public final class SyncEngine {
             throws IOException {
         boolean restoring = onProgress != null;
         int limit = restoring ? RESTORE_PULL_LIMIT : PULL_LIMIT;
+        long t0 = System.nanoTime();
+        int rounds = 0;
+        if (progress != null && !restoring) {
+            emit(null, "Syncing changes — pulling updates…");
+        }
         for (int round = 0; round < MAX_ROUNDS; round++) {
             SyncStore.PullPage page;
             try {
@@ -335,9 +385,13 @@ public final class SyncEngine {
             // One blob in flight: fetch → apply that log → release (restore OOM fix).
             fetchAndApplyLogs(page, onProgress, restoreDone, restoreTotal);
             result.pulledNotebooks += page.notebooks.size();
+            rounds++;
             if (!page.hasMore) {
-                return;
+                break;
             }
+        }
+        if (progress != null && !restoring) {
+            LaunchLog.mark("prepare sync pull rounds=" + rounds + " ms=" + msSince(t0));
         }
     }
 

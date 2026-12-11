@@ -308,6 +308,22 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     },
   );
 
+  /** Cheap existence probe — Prepare skips re-upload when the host already has the hash. */
+  app.head<{ Params: { hash: string } }>("/sync/blob/:hash", async (req, reply) => {
+    const hash = (req.params.hash || "").toLowerCase();
+    if (!SHA256_HEX.test(hash)) {
+      throw new BadRequest("hash must be a sha256 hex digest");
+    }
+    if (!(await deps.storage.has(hash))) {
+      throw new NotFound(`blob ${hash}`);
+    }
+    return reply
+      .header("Content-Type", "application/octet-stream")
+      .header("X-Zetteldraw-Ink-Hash", hash)
+      .code(200)
+      .send();
+  });
+
   /** Raw ink blob download. Used when pull omits large Base64 blobs. */
   app.get<{ Params: { hash: string } }>("/sync/blob/:hash", async (req, reply) => {
     const hash = (req.params.hash || "").toLowerCase();

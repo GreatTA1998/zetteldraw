@@ -71,6 +71,21 @@ public interface SyncStore {
     }
 
     /**
+     * Ink hashes confirmed present on the sync host during this Prepare gate
+     * (successful {@code PUT /sync/blob}). {@link #pendingPush} treats these as
+     * meta-only so Syncing changes does not re-stream large logs one-per-batch.
+     */
+    default void rememberRemoteInkHash(String hash) {
+    }
+
+    default void clearRemoteInkHashes() {
+    }
+
+    default boolean isRemoteInkHashKnown(String hash) {
+        return false;
+    }
+
+    /**
      * Live Ready logs still on disk after repairing {@code ink_hash} to the file
      * sha256 — Prepare reports these as {@code held_logs}.
      */
