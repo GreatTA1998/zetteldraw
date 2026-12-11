@@ -35,6 +35,9 @@ public record SyncConfig(
     private static final String KEY_NESTING_REPAIR_CODE = "nesting_repair_code";
     private static final String KEY_LAST_COMPACT = "last_compact_at";
     private static final String KEY_SESSION_EXPIRED = "session_expired";
+    private static final String KEY_LAST_RESTORE_AT = "last_restore_at";
+    private static final String KEY_LAST_RESTORE_NOTEBOOKS = "last_restore_notebooks";
+    private static final String KEY_LAST_RESTORE_PAGES = "last_restore_pages";
 
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
@@ -154,6 +157,27 @@ public record SyncConfig(
         if (atMs > 0) {
             prefs(context).edit().putLong(KEY_LAST_COMPACT, atMs).apply();
         }
+    }
+
+    /** Persist last successful cloud restore for Settings + chip. */
+    public static void markRestoreComplete(Context context, int notebooks, int pages, long atMs) {
+        prefs(context).edit()
+                .putLong(KEY_LAST_RESTORE_AT, atMs)
+                .putInt(KEY_LAST_RESTORE_NOTEBOOKS, Math.max(0, notebooks))
+                .putInt(KEY_LAST_RESTORE_PAGES, Math.max(0, pages))
+                .apply();
+    }
+
+    public static long lastRestoreAt(Context context) {
+        return prefs(context).getLong(KEY_LAST_RESTORE_AT, 0L);
+    }
+
+    public static int lastRestoreNotebooks(Context context) {
+        return prefs(context).getInt(KEY_LAST_RESTORE_NOTEBOOKS, 0);
+    }
+
+    public static int lastRestorePages(Context context) {
+        return prefs(context).getInt(KEY_LAST_RESTORE_PAGES, 0);
     }
 
     public static void signOut(Context context) {

@@ -1505,7 +1505,21 @@ public final class CanvasActivity extends Activity {
     }
 
     private void hideSoftLimitChip() {
-        if (softLimitShowing) hideDeleteUndoBar();
+        if (softLimitShowing) {
+            // Restore complete/fail reused this chip — reset chrome for soft/undo.
+            deleteUndoBar.setBackground(inkBox(6, 1));
+            deleteUndoText.setTextColor(Color.BLACK);
+            deleteUndoButton.setText(R.string.undo);
+            onTap(deleteUndoButton, v -> undoPendingDelete());
+            onTap(deleteUndoText, v -> {
+                if (softLimitShowing) {
+                    hideSoftLimitChip();
+                } else {
+                    commitDeleteUndo();
+                }
+            });
+            hideDeleteUndoBar();
+        }
     }
 
     private LinearLayout buildLassoMenu() {
@@ -2944,6 +2958,17 @@ public final class CanvasActivity extends Activity {
         addSettingsAction(box, statusLine, dp(6));
 
         long lastOk = ZettelData.repository(this).lastSyncedAt();
+        long lastRestoreAt = SyncConfig.lastRestoreAt(this);
+        if (lastRestoreAt > 0) {
+            String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                    .format(new java.util.Date(lastRestoreAt));
+            addSettingsAction(box, panelText(getString(R.string.settings_last_restore,
+                    when,
+                    SyncConfig.lastRestoreNotebooks(this),
+                    SyncConfig.lastRestorePages(this)), 11), dp(4));
+        } else if (config.hasGoogleAccount()) {
+            addSettingsAction(box, panelText(getString(R.string.settings_last_restore_never), 11), dp(4));
+        }
         String writerBlock = SyncConfig.writerBlockMessage(this);
         boolean sessionExpired = SyncConfig.sessionExpired(this);
         String prepareBlockReason = sessionExpired
@@ -3234,11 +3259,14 @@ public final class CanvasActivity extends Activity {
                     });
                 } else {
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, "");
-                    LaunchLog.mark("cloud restore ok"
-                            + (r.restoredFromCloud ? " (seed)" : ""));
+                    int notebooks = r.restoreNotebooks;
+                    int pages = r.restorePages;
+                    long at = System.currentTimeMillis();
+                    SyncConfig.markRestoreComplete(CanvasActivity.this, notebooks, pages, at);
+                    LaunchLog.mark("cloud restore ok notebooks=" + notebooks + " pages=" + pages);
                     runOnUiThread(() -> {
                         exitRestoreShell();
-                        showFeedback(getString(R.string.settings_restore_done), 8_000);
+                        showRestoreComplete(notebooks, pages, at);
                     });
                 }
             } catch (SyncClient.SessionExpired e) {
@@ -3323,8 +3351,9 @@ public final class CanvasActivity extends Activity {
         }
     }
 
-    /** Sticky restore line (no auto-dismiss, no Retry yet). */
+    /** Sticky restore progress on the shared bottom chip (no auto-dismiss). */
     private void showRestoreProgress(String text) {
+        styleRestoreChip(false);
         deleteUndoBar.removeCallbacks(clearDeleteUndo);
         deleteUndoBar.removeCallbacks(clearSoftLimit);
         softLimitShowing = true;
@@ -3336,13 +3365,53 @@ public final class CanvasActivity extends Activity {
         updateExcludeRects();
     }
 
-    /** Sticky failure chip + panel: Retry (resumes) and Launch log (selectable/copy). */
+    /** Persistent completion on the same chip — Dismiss clears it. */
+    private void showRestoreComplete(int notebooks, int pages, long atMs) {
+        if (isDestroyed()) {
+            return;
+        }
+        String when = restoreTimeLabel(atMs);
+        styleRestoreChip(false);
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(getString(R.string.settings_restore_done, notebooks, pages, when));
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(360));
+        deleteUndoButton.setText(R.string.settings_restore_done_dismiss);
+        deleteUndoButton.setVisibility(View.VISIBLE);
+        styleButton(deleteUndoButton, true);
+        onTap(deleteUndoButton, v -> hideSoftLimitChip());
+        onTap(deleteUndoText, v -> hideSoftLimitChip());
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        updateExcludeRects();
+    }
+
+    /** Red failure chip + Retry; panel keeps Launch log. */
     private void showRestoreFailure(String reason, String nextStep, Runnable retry) {
         if (isDestroyed()) {
             return;
         }
         String chip = reason + (nextStep == null || nextStep.isEmpty() ? "" : "\n" + nextStep);
-        showRestoreProgress(chip);
+        styleRestoreChip(true);
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(chip);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(320));
+        deleteUndoButton.setText(R.string.settings_restore_retry);
+        deleteUndoButton.setVisibility(View.VISIBLE);
+        styleButton(deleteUndoButton, true);
+        onTap(deleteUndoButton, v -> {
+            hideSoftLimitChip();
+            dismissOverlay();
+            if (retry != null) {
+                retry.run();
+            }
+        });
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        updateExcludeRects();
         LinearLayout box = panel();
         box.addView(panelText(reason, 15));
         if (nextStep != null && !nextStep.isEmpty()) {
@@ -3367,6 +3436,24 @@ public final class CanvasActivity extends Activity {
         lp.rightMargin = dp(8);
         lp.bottomMargin = dp(72);
         showOverlay(box, lp, root);
+    }
+
+    private void styleRestoreChip(boolean fail) {
+        if (fail) {
+            deleteUndoBar.setBackground(inkBox(6, 2, 0xFFB00020));
+            deleteUndoText.setTextColor(Color.WHITE);
+        } else {
+            deleteUndoBar.setBackground(inkBox(6, 1));
+            deleteUndoText.setTextColor(Color.BLACK);
+        }
+    }
+
+    private static String restoreTimeLabel(long atMs) {
+        if (atMs <= 0) {
+            return "—";
+        }
+        return new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(new java.util.Date(atMs));
     }
 
     /**

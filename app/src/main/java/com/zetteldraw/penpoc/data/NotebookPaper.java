@@ -5,7 +5,10 @@ import com.zetteldraw.penpoc.InkRenderer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
@@ -228,6 +231,41 @@ public final class NotebookPaper {
      */
     byte[] logBytes() {
         return log;
+    }
+
+    /**
+     * Slice count from the .zdl header only (no stroke replay). 0 when missing
+     * or unreadable — for restore-complete summaries without OOM risk.
+     */
+    public static int peekSliceCount(File log) {
+        if (log == null || !log.isFile() || log.length() < 12) {
+            return 0;
+        }
+        byte[] head = new byte[16];
+        try (InputStream in = new FileInputStream(log)) {
+            int n = in.read(head);
+            if (n < 12 || head[0] != MAGIC[0] || head[1] != MAGIC[1] || head[2] != MAGIC[2]) {
+                return 0;
+            }
+            int version = head[3] & 0xff;
+            ByteBuffer buf = ByteBuffer.wrap(head, 4, n - 4);
+            if (version == VERSION) {
+                if (buf.remaining() < 12) {
+                    return 0;
+                }
+                buf.getInt(); // pageWidth
+            } else if (version != VERSION_LEGACY) {
+                return 0;
+            }
+            if (buf.remaining() < 8) {
+                return 0;
+            }
+            buf.getInt(); // sliceHeight
+            int sliceCount = buf.getInt();
+            return sliceCount < 0 || sliceCount > 100_000 ? 0 : sliceCount;
+        } catch (IOException e) {
+            return 0;
+        }
     }
 
     public int sliceCount() {

@@ -1385,6 +1385,27 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    @Override
+    public int liveNotebookCount() {
+        synchronized (lock) {
+            return dao.liveNotebooks().size();
+        }
+    }
+
+    @Override
+    public int livePageCountPeek() {
+        synchronized (lock) {
+            int pages = 0;
+            for (NotebookLogEntity log : dao.liveNotebookLogs()) {
+                if (log.deletedAt != null || log.conflictOf != null) {
+                    continue;
+                }
+                pages += NotebookPaper.peekSliceCount(ink.logFile(log.id));
+            }
+            return pages;
+        }
+    }
+
     /**
      * Settings → Compact &amp; back-up over every live ink log. Blocks the
      * calling background thread for the whole pass; the gate that keeps live

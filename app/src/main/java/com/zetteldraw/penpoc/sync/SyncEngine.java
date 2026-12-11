@@ -60,6 +60,9 @@ public final class SyncEngine {
         public int pulledNotebooks;
         /** True when this pass pulled before pushing (cloud seeded a new device). */
         public boolean restoredFromCloud;
+        /** Live notebook / page totals after a successful cloud seed (for UI + diag). */
+        public int restoreNotebooks;
+        public int restorePages;
         /**
          * True when the server refused write access because another Boox is the
          * live writer (or Hand off is waiting for a different device).
@@ -106,7 +109,7 @@ public final class SyncEngine {
                 diag.phase("restore_pull", counts(restoreDone[0], restoreTotal, 0));
                 emit(onProgress, restoreTotal > 0
                         ? "Restoring 0 of " + restoreTotal
-                        : (cold ? "Restoring from cloud…" : "Resuming restore…"));
+                        : (cold ? "Restoring…" : "Resuming restore…"));
                 try {
                     pull(result, onProgress, restoreDone, restoreTotal);
                 } catch (IOException e) {
@@ -115,6 +118,8 @@ public final class SyncEngine {
                 }
                 store.setRestoring(false);
                 result.restoredFromCloud = true;
+                result.restoreNotebooks = store.liveNotebookCount();
+                result.restorePages = store.livePageCountPeek();
             } else {
                 diag.phase("sync_start");
             }
@@ -163,9 +168,15 @@ public final class SyncEngine {
             JSONObject c = counts(restoreDone[0], restoreTotal, result.pulledNotebooks);
             try {
                 c.put("pushed", result.pushed);
+                if (result.restoredFromCloud) {
+                    c.put("notebooks", result.restoreNotebooks);
+                    c.put("pages", result.restorePages);
+                    c.put("completed_at", clock.getAsLong());
+                }
             } catch (JSONException ignored) {
             }
-            diag.done(result.restoredFromCloud ? "restore_done" : "sync_done", c, null);
+            // restore_complete is the durable completion event Elton queries server-side.
+            diag.done(result.restoredFromCloud ? "restore_complete" : "sync_done", c, null);
         } catch (IOException e) {
             diag.fail("sync_failed", e, null);
             throw e;

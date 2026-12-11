@@ -17,7 +17,7 @@ device. Tip bakes `https://zetteldraw-sync.eltonlin1998.workers.dev`.
 | Field | Meaning |
 | --- | --- |
 | `device_id` / `app_version` / `launch_id` | Device + build + launch |
-| `phase` | `restore_*`, `sync_*`, `launch_log`, `crash`, … |
+| `phase` | `restore_*`, `restore_complete`, `sync_*`, `launch_log`, `crash`, … |
 | `last_error` | Optional `{host,path,status,hash,message}` |
 | `counts` | Ints incl. `mem_max` / `mem_total` / `mem_free` |
 | `body` | Launch log or crash text (≤ 48 KiB), when phase is `launch_log` / `crash` |
@@ -38,12 +38,17 @@ SOURCE=/cursor/stores/self/internal/supabase.env ./scripts/query-sync-diag.sh
 LIMIT=50 USER_ID=<google-sub> ./scripts/query-sync-diag.sh
 ```
 
-## Restore freeze
+## Restore freeze + completion
 
 One DB flag (`sync_state.restoring`): from Google sign-in until the first full
 cloud seed finishes, the app shows a loading shell (pen off, no Create / Move /
 Reorder / Link / Prepare / push). Crash mid-restore resumes frozen. Writer claim
-and local push only after the flag clears. Sticky progress + Retry stay.
+and local push only after the flag clears.
+
+Same bottom chip: **Restoring X of Y** → red fail + Retry → persistent
+**Restore complete: N notebooks, M pages…** (Dismiss). Settings shows
+**Last restore: complete at …**. Diag phase `restore_complete` carries
+`notebooks` / `pages` / `completed_at`.
 
 ## Restore heap harness
 

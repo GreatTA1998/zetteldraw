@@ -111,6 +111,19 @@ public interface SyncStore {
     default void setRestoring(boolean restoring) {
     }
 
+    /** Live (non-deleted) notebooks after a restore pull — for completion copy. */
+    default int liveNotebookCount() {
+        return 0;
+    }
+
+    /**
+     * Sum of Ready slice counts from on-disk .zdl headers (no full replay).
+     * Includes Scratchpad when present.
+     */
+    default int livePageCountPeek() {
+        return 0;
+    }
+
     /**
      * Defensive: queue never-pushed NOTEBOOK / LOG / LINK ({@code rev == 0}) missing
      * from the outbox. Ready {@code .zdl} is ink push SoT. Used on Sign-In / SyncWorker.
