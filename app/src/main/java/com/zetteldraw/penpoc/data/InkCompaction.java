@@ -95,7 +95,7 @@ public final class InkCompaction {
 
     private void compactOne(String sheetId, String label, String prefix, Report report)
             throws IOException, JSONException {
-        progress.accept("Compacting " + label + "…");
+        progress.accept(compacting(label));
         InkSheetStore.CompactStaging staged = sheets.stageCompacted(sheetId);
         if (staged == null) {
             report.problems.add(label + ": busy (Move or delete in flight)");
@@ -104,7 +104,7 @@ public final class InkCompaction {
         File sidecar = staged.staged();
         try {
             NotebookPaper check = proveFixedPoint(sidecar, staged);
-            progress.accept("Uploading " + label + " (" + mb(staged.length()) + ")…");
+            progress.accept(uploading(label, staged.length()));
             uploader.uploadFile(prefix + "/" + sheetId + "-" + staged.sha256() + ".zdl",
                     sidecar, staged.sha256());
             if (!staged.sha256().equals(InkFileStore.sha256File(sidecar))) {
@@ -146,6 +146,16 @@ public final class InkCompaction {
             throw new IllegalStateException(e);
         }
         return check;
+    }
+
+    /** Shared Settings progress line — Compact and Prepare upload the same way. */
+    public static String compacting(String label) {
+        return "Compacting " + label + "…";
+    }
+
+    /** Shared Settings progress line — names the notebook, not "ink N of M". */
+    public static String uploading(String label, long bytes) {
+        return "Uploading " + label + " (" + mb(bytes) + ")…";
     }
 
     public static String mb(long bytes) {

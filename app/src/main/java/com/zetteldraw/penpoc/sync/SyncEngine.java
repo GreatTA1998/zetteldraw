@@ -4,6 +4,7 @@ import android.os.Build;
 import android.util.Log;
 
 import com.zetteldraw.penpoc.LaunchLog;
+import com.zetteldraw.penpoc.data.InkCompaction;
 import com.zetteldraw.penpoc.data.SyncStore;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 
@@ -174,15 +175,12 @@ public final class SyncEngine {
 
     /** Idempotent PUT of each on-disk Ready log; server skips hashes it already has. */
     private void uploadLocalInkBlobs(Consumer<String> onProgress) throws IOException {
-        Map<String, File> files = store.localInkBlobFiles();
-        int n = files.size();
-        int i = 0;
-        for (Map.Entry<String, File> e : files.entrySet()) {
-            i++;
-            emit(onProgress, "Uploading ink " + i + " of " + n);
-            client.putBlob(e.getKey(), e.getValue(), config.deviceId());
+        List<SyncStore.LocalInkBlob> blobs = store.localInkBlobs();
+        for (SyncStore.LocalInkBlob blob : blobs) {
+            emit(onProgress, InkCompaction.uploading(blob.label(), blob.file().length()));
+            client.putBlob(blob.hash(), blob.file(), config.deviceId());
         }
-        LaunchLog.mark("prepare blob re-upload " + n + " local Ready log(s)");
+        LaunchLog.mark("prepare blob re-upload " + blobs.size() + " local Ready log(s)");
     }
 
     private static void emit(Consumer<String> onProgress, String message) {

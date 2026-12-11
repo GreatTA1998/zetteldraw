@@ -50,13 +50,15 @@ public interface SyncStore {
     }
 
     /**
-     * On-disk Ready {@code .zdl} files keyed by content sha256.
-     * Prepare transfer PUTs these so cloud object storage matches the live Boox
-     * even when prior cloud blobs are missing or unreadable (e.g. Storage 402).
+     * On-disk Ready {@code .zdl} files for Prepare blob PUTs (sha256 + notebook label).
+     * Labels match Compact &amp; back-up progress copy.
      */
-    default Map<String, File> localInkBlobFiles() {
-        return Map.of();
+    default List<LocalInkBlob> localInkBlobs() {
+        return List.of();
     }
+
+    /** One local Ready log Prepare will PUT (and name in the progress chip). */
+    record LocalInkBlob(String hash, File file, String label) {}
 
     /**
      * Queue every live Ready log for upsert so Prepare can push current
