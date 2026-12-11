@@ -66,10 +66,11 @@ import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
 import com.zetteldraw.penpoc.nav.CollectionNav;
 import com.zetteldraw.penpoc.nav.CollectionOpen;
+import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
+import com.zetteldraw.penpoc.sync.PrepareOutcome;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
-import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 import com.zetteldraw.penpoc.sync.SyncUserCopy;
@@ -2941,6 +2942,16 @@ public final class CanvasActivity extends Activity {
         if (sessionExpired) {
             statusLine.setVisibility(View.VISIBLE);
             statusLine.setText(R.string.settings_sign_in_expired);
+        } else {
+            // Same status line as Prepare progress; quiet like last back-up.
+            String prepareLine = PrepareOutcome.line(this,
+                    ZettelData.repository(this).maxOutboxQueuedAt(),
+                    writerBlock.isEmpty());
+            if (prepareLine != null) {
+                statusLine.setVisibility(View.VISIBLE);
+                statusLine.setTextColor(0xFF666666);
+                statusLine.setText(prepareLine);
+            }
         }
 
         LinearLayout footer = new LinearLayout(this);
@@ -2955,6 +2966,7 @@ public final class CanvasActivity extends Activity {
             accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_out), 0);
             onTap(accountBtn, v -> {
                 SyncConfig.signOut(this);
+                PrepareOutcome.clear(this);
                 dismissOverlay();
                 showFeedback(getString(R.string.settings_not_signed_in));
             });
@@ -3484,13 +3496,26 @@ public final class CanvasActivity extends Activity {
                             () -> startPrepareTransfer(prepare, statusLine));
                     return;
                 }
+                long now = System.currentTimeMillis();
+                if (message == null) {
+                    PrepareOutcome.markSuccess(CanvasActivity.this, now,
+                            ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt());
+                } else {
+                    PrepareOutcome.markFailure(CanvasActivity.this, now, message);
+                }
                 String shown = message == null
-                        ? getString(R.string.settings_prepare_transfer_done) : message;
+                        ? PrepareOutcome.line(CanvasActivity.this,
+                        ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt(), true)
+                        : message;
+                if (shown == null) {
+                    shown = getString(R.string.settings_prepare_transfer_done);
+                }
                 boolean errUi = message != null;
                 if (isDestroyed() || generation != settingsGeneration) {
                     showFeedback(shown);
                     return;
                 }
+                statusLine.setTextColor(0xFF666666);
                 statusLine.setText(shown);
                 showFeedback(shown, errUi ? 8000 : 5000);
                 prepare.setEnabled(errUi && !wasBlocked);

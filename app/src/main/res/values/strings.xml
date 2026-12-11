@@ -106,6 +106,7 @@
     <string name="settings_prepare_transfer">Prepare transfer</string>
     <string name="settings_prepare_transfer_working">Preparing transfer — syncing until caught up…</string>
     <string name="settings_prepare_transfer_done">Backup complete. Ready to hand off on the web.</string>
+    <string name="settings_prepare_ready">Ready to hand off, synced %1$s</string>
     <string name="settings_prepare_transfer_failed">Couldn\'t prepare transfer. Try again.</string>
     <string name="settings_prepare_unreachable">Couldn\'t reach the server. Try again.</string>
     <string name="settings_prepare_server_error">Server error. Open Launch log for details, then try again.</string>

@@ -1380,6 +1380,13 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    /** Newest outbox {@code queued_at}, or 0 when empty — Prepare outcome watermark only. */
+    public long maxOutboxQueuedAt() {
+        synchronized (lock) {
+            return dao.maxQueuedAt();
+        }
+    }
+
     @Override
     public long lastSyncedAt() {
         synchronized (lock) {
