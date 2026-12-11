@@ -8,13 +8,9 @@ import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
-import com.zetteldraw.penpoc.BuildConfig;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
-
-import org.json.JSONException;
-import org.json.JSONObject;
 
 import java.io.IOException;
 
@@ -58,21 +54,25 @@ public final class SyncWorker extends Worker {
                     + (r.restoredFromCloud ? " (cloud seed)" : "");
             Log.i(TAG, "sync ok: " + detail);
             LaunchLog.mark("sync ok in " + (SystemClock.uptimeMillis() - started) + " ms: " + detail);
-            uploadLaunchLog(client, config);
+            DiagnosticsUploader.schedule(getApplicationContext());
             return Result.success();
         } catch (SyncClient.SchemaMismatch e) {
+            DiagnosticsUploader.schedule(getApplicationContext());
             return halt("schema mismatch: app " + ZettelDatabase.SCHEMA_VERSION + ", server " + e.serverVersion,
                     "sync stopped: schema mismatch, server " + e.serverVersion, Result.failure());
         } catch (SyncClient.SessionExpired e) {
             SyncConfig.markSessionExpired(getApplicationContext());
+            DiagnosticsUploader.schedule(getApplicationContext());
             return halt(e.getMessage(), "sync stopped: sign-in expired", Result.failure());
         } catch (SyncClient.NotLiveWriter e) {
             SyncConfig.setWriterBlockMessage(getApplicationContext(), e.serverMessage);
+            DiagnosticsUploader.schedule(getApplicationContext());
             return halt("not live writer: " + e.serverMessage,
                     "sync stopped: not live writer — " + e.serverMessage, Result.success());
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "sync failed, will retry", e);
             LaunchLog.mark("sync failed after " + (SystemClock.uptimeMillis() - started) + " ms, will retry: " + e);
+            DiagnosticsUploader.schedule(getApplicationContext());
             return Result.retry();
         }
     }
@@ -81,25 +81,5 @@ public final class SyncWorker extends Worker {
         Log.w(TAG, log);
         LaunchLog.mark(mark);
         return result;
-    }
-
-    /** Best effort: a server without the endpoint, or any failure, only costs a log line. */
-    private static void uploadLaunchLog(SyncClient client, SyncConfig config) {
-        if (!LaunchLog.hasUnsent()) {
-            return;
-        }
-        int launch = LaunchLog.launchNumber();
-        int lines = LaunchLog.lineCount();
-        try {
-            client.uploadDeviceLog(new JSONObject()
-                    .put("device_id", config.deviceId())
-                    .put("app_version", BuildConfig.VERSION_CODE)
-                    .put("launch", launch)
-                    .put("text", LaunchLog.all()));
-            LaunchLog.markSent(launch, lines);
-        } catch (IOException | JSONException | RuntimeException e) {
-            Log.w(TAG, "launch log upload failed", e);
-            LaunchLog.mark("launch log upload failed: " + e.getMessage());
-        }
     }
 }

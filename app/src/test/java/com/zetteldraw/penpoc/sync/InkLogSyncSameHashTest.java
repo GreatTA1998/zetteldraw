@@ -28,13 +28,16 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -74,7 +77,7 @@ public class InkLogSyncSameHashTest {
 
     @Test
     public void lengthSyncSkipsWhenHashMatchesEvenIfRemoteBytesLookLonger() throws Exception {
-        byte[] body = "short-ink".getBytes(StandardCharsets.UTF_8);
+        byte[] body = NotebookPaper.empty(800).bytes();
         String hash = InkFileStore.sha256(body);
         String logId = NotebookPaper.SCRATCHPAD_ID;
 
@@ -83,8 +86,10 @@ public class InkLogSyncSameHashTest {
         local.notebookId = null;
         local.inkHash = hash;
         local.inkBytes = body.length;
+        local.sliceHeight = 800;
         local.rev = 1;
         local.updatedAt = 1;
+        local.createdAt = 1;
         SyncStore.PullPage page = new SyncStore.PullPage();
         page.logs.add(local);
         page.blobs.put(hash, body);
@@ -100,8 +105,12 @@ public class InkLogSyncSameHashTest {
                         .put("notebook_id", JSONObject.NULL)
                         .put("ink_hash", hash)
                         .put("ink_bytes", 6_788_512)
+                        .put("slice_height", 800)
+                        .put("conflict_of", JSONObject.NULL)
+                        .put("created_at", 1)
                         .put("rev", 2)
-                        .put("updated_at", 2);
+                        .put("updated_at", 2)
+                        .put("deleted_at", JSONObject.NULL);
                 return new JSONObject().put("logs", new JSONArray().put(row)).toString();
             }
             if (path.startsWith("/sync/blob/")) {
@@ -136,9 +145,19 @@ public class InkLogSyncSameHashTest {
             thread = new Thread(() -> {
                 while (!closed) {
                     try (Socket client = socket.accept()) {
-                        byte[] req = client.getInputStream().readNBytes(4096);
-                        String head = new String(req, StandardCharsets.UTF_8);
-                        String path = head.split("\\s+")[1];
+                        BufferedInputStream in = new BufferedInputStream(client.getInputStream());
+                        String requestLine = readLine(in);
+                        int length = 0;
+                        String line;
+                        while (!(line = readLine(in)).isEmpty()) {
+                            if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) {
+                                length = Integer.parseInt(line.substring(15).trim());
+                            }
+                        }
+                        for (int i = 0; i < length; i++) {
+                            in.read();
+                        }
+                        String path = requestLine.split("\\s+")[1];
                         Object body = handler.handle(path);
                         byte[] bytes = body instanceof byte[] b ? b
                                 : body.toString().getBytes(StandardCharsets.UTF_8);
@@ -163,6 +182,17 @@ public class InkLogSyncSameHashTest {
 
         int port() {
             return socket.getLocalPort();
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            StringBuilder line = new StringBuilder();
+            int c;
+            while ((c = in.read()) != -1 && c != '\n') {
+                if (c != '\r') {
+                    line.append((char) c);
+                }
+            }
+            return line.toString();
         }
 
         @Override

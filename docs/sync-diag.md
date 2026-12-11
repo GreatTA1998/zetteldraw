@@ -1,32 +1,45 @@
-# Sync restore diagnostics (`POST /sync/diag`)
+# Sync / crash diagnostics (`POST /sync/diag`)
 
-Tip/Play clients POST small structured breadcrumbs during restore/sync so the
-coordinator can read them server-side without photographing Launch log.
+Clients upload structured restore breadcrumbs, the Settings Launch log, and
+crash/kill records so the coordinator can read them without photographing the
+device. Tip bakes `https://zetteldraw-sync.eltonlin1998.workers.dev`.
 
-## Payload (bounded ≤ 8 KiB)
+## When the app uploads
+
+- Signed in (Google access token) and **Send diagnostics** on (Settings; default on)
+- Automatic: unmetered Wi‑Fi, after app start and after sync (success or failure)
+- Settings → **Send now** forces an upload (ignores metered)
+- Deduped by launch id; offline failures retry later
+- Never includes ink bytes, tokens, or notebook titles (ids only)
+
+## Payload (≤ 64 KiB JSON)
 
 | Field | Meaning |
 | --- | --- |
-| `device_id` | Local device id |
-| `app_version` | `versionCode` |
-| `launch_id` | On-device launch number |
-| `phase` | e.g. `restore_start`, `restore_pull`, `push`, `length_sync`, `restore_done`, `sync_failed` |
-| `last_error` | Optional `{host,path,status,hash,message}` — no ink, no tokens |
-| `counts` | Optional ints (`logs_done`, `logs_total`, `notebooks`, `pushed`) |
-| `bytes` / `elapsed_ms` | Optional size / age of this sync pass |
+| `device_id` / `app_version` / `launch_id` | Device + build + launch |
+| `phase` | `restore_*`, `sync_*`, `launch_log`, `crash`, … |
+| `last_error` | Optional `{host,path,status,hash,message}` |
+| `counts` | Ints incl. `mem_max` / `mem_total` / `mem_free` |
+| `body` | Launch log or crash text (≤ 48 KiB), when phase is `launch_log` / `crash` |
 
-Writes are **best-effort**: auth required, schema check skipped, always `{ok:true}`,
-never fails or blocks sync. Stored in Postgres `sync_diag` (Render account-migration
-`0005_sync_diag.sql`; Worker also `CREATE TABLE IF NOT EXISTS`).
+Writes are best-effort: auth required, schema check skipped, always `{ok:true}`.
+Postgres table `sync_diag` (account-migrations `0005` + `0006 body`).
 
-## Query recent rows
+## Crashes
+
+`CrashArchive` + `UncaughtExceptionHandler` persist stack + launch-log tail to
+`files/crash-pending.txt` (OOM uses a tiny pre-sized write). Next launch uploads
+it. API 30+ also records `ApplicationExitInfo` for native/ANR/LMK kills.
+
+## Query
 
 ```bash
-SOURCE=/path/to/internal/supabase.env ./scripts/query-sync-diag.sh
+SOURCE=/cursor/stores/self/internal/supabase.env ./scripts/query-sync-diag.sh
 LIMIT=50 USER_ID=<google-sub> ./scripts/query-sync-diag.sh
 ```
 
-## Tip default sync door
+## Restore heap harness
 
-Debug tip bakes `https://zetteldraw-sync.eltonlin1998.workers.dev` (see
-`app/build.gradle.kts`). Settings → Launch log is unchanged.
+```bash
+ZD_TEST_HEAP=256m ./gradlew :app:testDebugUnitTest --tests com.zetteldraw.penpoc.sync.RestorePullHeapTest
+```

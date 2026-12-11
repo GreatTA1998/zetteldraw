@@ -798,10 +798,23 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         if (notebookId == null) {
             return true;
         }
+        NotebookEntity local = dao.notebook(notebookId);
+        // Empty install / already-deleted cloud tombstone: no local sheet to Move.
+        if (local == null || local.deletedAt != null) {
+            LaunchLog.mark("returnReady skipped (no local sheet) for deleted notebook " + notebookId);
+            return true;
+        }
         int height = knownPageHeight > 0 ? knownPageHeight : 800;
         if (!ensureSheet(notebookId, knownPageWidth, height)) {
-            // Ensure failed (corrupt leave-intact, etc.) — do not tombstone.
-            LaunchLog.mark("returnReady refused: ensure failed " + notebookId);
+            // Genuine ensure failure (OOM, corrupt leave-intact, …) — keep cause.
+            Throwable cause = openFailure();
+            String why = cause == null
+                    ? "unknown"
+                    : cause.getClass().getSimpleName()
+                            + (cause.getMessage() == null || cause.getMessage().isEmpty()
+                                    ? ""
+                                    : ": " + cause.getMessage());
+            LaunchLog.mark("returnReady refused: ensure failed " + notebookId + " (" + why + ")");
             return false;
         }
         ensureSheet(null, knownPageWidth, height);
@@ -1165,15 +1178,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      */
     @Override
     public void applyPull(PullPage page) throws IOException {
-        HashMap<String, InkSheetStore.StagedLog> stagedLogs = new HashMap<>();
-        for (NotebookLogEntity remote : page.logs) {
-            byte[] bytes = verifiedPullBytes(page, remote.inkHash, remote.deletedAt, remote.id, "ink log");
-            if (bytes == null) {
-                continue;
-            }
-            // Replay once before the lock so a torn log never becomes the notebook.
-            stagedLogs.put(remote.id, new InkSheetStore.StagedLog(bytes, NotebookPaper.replay(bytes)));
-        }
         // Same Ready return as local deleteNotebook — before tombstone so
         // pages() still sees the sheet.
         for (NotebookEntity remote : page.notebooks) {
@@ -1181,8 +1185,34 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 returnReadyPagesToScratchpad(remote.id);
             }
         }
-        applyPullLocked(page, stagedLogs);
-        if (!page.isEmpty()) {
+        // One log at a time: replay + apply + drop refs. Staging a full pull
+        // page of papers OOMs a 256MB Boox restore. Defer cursor until logs land.
+        ArrayList<NotebookLogEntity> logs = new ArrayList<>(page.logs);
+        long cursor = page.cursor;
+        page.logs.clear();
+        page.cursor = 0;
+        applyPullLocked(page, java.util.Collections.emptyMap());
+        for (int i = 0; i < logs.size(); i++) {
+            NotebookLogEntity remote = logs.get(i);
+            byte[] bytes = verifiedPullBytes(page, remote.inkHash, remote.deletedAt, remote.id, "ink log");
+            if (bytes != null) {
+                page.blobs.remove(remote.inkHash);
+            }
+            HashMap<String, InkSheetStore.StagedLog> one = new HashMap<>(1);
+            if (bytes != null) {
+                one.put(remote.id, new InkSheetStore.StagedLog(bytes, NotebookPaper.replay(bytes)));
+            }
+            PullPage single = new PullPage();
+            single.logs.add(remote);
+            single.cursor = i == logs.size() - 1 ? cursor : 0;
+            applyPullLocked(single, one);
+            one.clear();
+        }
+        if (logs.isEmpty() && cursor > 0) {
+            page.cursor = cursor;
+            applyPullLocked(page, java.util.Collections.emptyMap());
+        }
+        if (!page.isEmpty() || !logs.isEmpty()) {
             boolean post;
             synchronized (refreshLock) {
                 refreshChanged = true;

@@ -1,10 +1,11 @@
 /** Client restore/sync diagnostics (POST /sync/diag). No ink/tokens. */
 
-export const SYNC_DIAG_MAX_BYTES = 8 * 1024;
+export const SYNC_DIAG_MAX_BYTES = 64 * 1024;
 
 const PHASE_MAX = 64;
 const DEVICE_MAX = 128;
 const MSG_MAX = 240;
+const BODY_MAX = 48 * 1024;
 
 export interface SyncDiagRow {
   userId: string;
@@ -17,6 +18,7 @@ export interface SyncDiagRow {
   bytes: number | null;
   elapsedMs: number | null;
   door: "worker";
+  body: string | null;
 }
 
 type Sql = ReturnType<typeof import("postgres")>;
@@ -69,6 +71,7 @@ export function parseSyncDiagBody(body: unknown, userId: string): SyncDiagRow | 
   if (!phase) return null;
   const deviceId =
     typeof o.device_id === "string" ? clip(o.device_id.trim(), DEVICE_MAX) : "";
+  const bodyRaw = typeof o.body === "string" ? o.body : null;
   return {
     userId,
     deviceId,
@@ -80,6 +83,7 @@ export function parseSyncDiagBody(body: unknown, userId: string): SyncDiagRow | 
     bytes: asInt(o.bytes),
     elapsedMs: asInt(o.elapsed_ms),
     door: "worker",
+    body: bodyRaw == null ? null : clip(bodyRaw, BODY_MAX),
   };
 }
 
@@ -97,16 +101,18 @@ export async function insertSyncDiag(sql: Sql, row: SyncDiagRow): Promise<void> 
       counts       jsonb,
       bytes        bigint,
       elapsed_ms   integer,
-      door         text NOT NULL DEFAULT ''
+      door         text NOT NULL DEFAULT '',
+      body         text
     );
     CREATE INDEX IF NOT EXISTS sync_diag_user_created ON sync_diag (user_id, created_at DESC);
+    ALTER TABLE sync_diag ADD COLUMN IF NOT EXISTS body text;
   `);
   const lastError = row.lastError == null ? null : JSON.stringify(row.lastError);
   const counts = row.counts == null ? null : JSON.stringify(row.counts);
   await sql`
     INSERT INTO sync_diag
-      (user_id, device_id, app_version, launch_id, phase, last_error, counts, bytes, elapsed_ms, door)
+      (user_id, device_id, app_version, launch_id, phase, last_error, counts, bytes, elapsed_ms, door, body)
     VALUES
       (${row.userId}, ${row.deviceId}, ${row.appVersion}, ${row.launchId}, ${row.phase},
-       ${lastError}::jsonb, ${counts}::jsonb, ${row.bytes}, ${row.elapsedMs}, ${row.door})`;
+       ${lastError}::jsonb, ${counts}::jsonb, ${row.bytes}, ${row.elapsedMs}, ${row.door}, ${row.body})`;
 }

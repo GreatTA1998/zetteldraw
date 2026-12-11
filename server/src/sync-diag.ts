@@ -1,7 +1,7 @@
 import type pg from "pg";
 
-/** Max JSON body accepted for POST /sync/diag (bytes). */
-export const SYNC_DIAG_MAX_BYTES = 8 * 1024;
+/** Max JSON body accepted for POST /sync/diag (bytes). Launch log / crash need headroom. */
+export const SYNC_DIAG_MAX_BYTES = 64 * 1024;
 
 const PHASE_MAX = 64;
 const DEVICE_MAX = 128;
@@ -20,6 +20,8 @@ export interface SyncDiagRow {
   bytes: number | null;
   elapsedMs: number | null;
   door: SyncDiagDoor;
+  /** Launch log / crash text — never ink or tokens. */
+  body: string | null;
 }
 
 function clip(s: string, max: number): string {
@@ -79,6 +81,8 @@ export function parseSyncDiagBody(
   if (!phase) return null;
   const deviceId =
     typeof o.device_id === "string" ? clip(o.device_id.trim(), DEVICE_MAX) : "";
+  const bodyRaw = typeof o.body === "string" ? o.body : null;
+  const body = bodyRaw == null ? null : clip(bodyRaw, 48 * 1024);
   return {
     userId,
     deviceId,
@@ -90,6 +94,7 @@ export function parseSyncDiagBody(
     bytes: asInt(o.bytes),
     elapsedMs: asInt(o.elapsed_ms),
     door,
+    body,
   };
 }
 
@@ -106,9 +111,11 @@ CREATE TABLE IF NOT EXISTS sync_diag (
     counts       jsonb,
     bytes        bigint,
     elapsed_ms   integer,
-    door         text NOT NULL DEFAULT ''
+    door         text NOT NULL DEFAULT '',
+    body         text
 );
 CREATE INDEX IF NOT EXISTS sync_diag_user_created ON sync_diag (user_id, created_at DESC);
+ALTER TABLE sync_diag ADD COLUMN IF NOT EXISTS body text;
 `;
 
 /** Idempotent table ensure (Worker has no account-migrations runner). */
@@ -123,8 +130,8 @@ export async function insertSyncDiag(
   await ensureSyncDiagTable(pool);
   await pool.query(
     `INSERT INTO sync_diag
-      (user_id, device_id, app_version, launch_id, phase, last_error, counts, bytes, elapsed_ms, door)
-     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10)`,
+      (user_id, device_id, app_version, launch_id, phase, last_error, counts, bytes, elapsed_ms, door, body)
+     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11)`,
     [
       row.userId,
       row.deviceId,
@@ -136,6 +143,7 @@ export async function insertSyncDiag(
       row.bytes,
       row.elapsedMs,
       row.door,
+      row.body,
     ],
   );
 }

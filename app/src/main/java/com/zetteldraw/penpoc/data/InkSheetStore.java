@@ -478,6 +478,11 @@ public final class InkSheetStore {
         }
         deps.ink().writeLog(remote.id, bytes);
         mirrorOps.add(() -> deps.mirrorLog(remote.id, bytes));
+        // Catch-up / restore: disk is SoT. Update an already-open sheet; do not
+        // pin every adopted notebook in RAM (50+ papers OOMs a 256MB Boox).
+        if (deps.allowRemoteInkAdopt() && open == null) {
+            return;
+        }
         if (open == null) {
             open = new OpenSheet(remote.id, remote.notebookId, paper, bytes.length);
             sheets.put(remote.id, open);

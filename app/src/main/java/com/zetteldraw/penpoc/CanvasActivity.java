@@ -2890,6 +2890,26 @@ public final class CanvasActivity extends Activity {
         pageRecordToggle.setOnCheckedChangeListener((v, on) -> PageRecordPrefs.setEnabled(this, on));
         addSettingsAction(box, pageRecordToggle, dp(8));
 
+        CheckBox diagToggle = inkCheck(R.string.settings_send_diagnostics);
+        diagToggle.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
+        diagToggle.setOnCheckedChangeListener((v, on) ->
+                com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on));
+        addSettingsAction(box, diagToggle, dp(8));
+        long diagAt = com.zetteldraw.penpoc.sync.DiagnosticsPrefs.lastUploadAt(this);
+        String diagLast = diagAt <= 0
+                ? getString(R.string.settings_diagnostics_never)
+                : getString(R.string.settings_diagnostics_last,
+                        new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                                .format(new java.util.Date(diagAt)));
+        addSettingsAction(box, panelText(diagLast, 11), dp(2));
+        Button sendDiag = tinyButton(getString(R.string.settings_send_diagnostics_now), 13);
+        styleButton(sendDiag, false);
+        onTap(sendDiag, v -> {
+            com.zetteldraw.penpoc.sync.DiagnosticsUploader.sendNow(this);
+            showFeedback(getString(R.string.settings_send_diagnostics_now));
+        });
+        addSettingsAction(box, sendDiag, dp(6));
+
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 

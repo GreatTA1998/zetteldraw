@@ -6,6 +6,7 @@ import android.util.Log;
 import com.zetteldraw.penpoc.BuildConfig;
 import com.zetteldraw.penpoc.LaunchLog;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.net.URI;
@@ -71,9 +72,15 @@ public final class SyncDiag {
                         .put("launch_id", LaunchLog.launchNumber())
                         .put("phase", p)
                         .put("elapsed_ms", SystemClock.uptimeMillis() - startedAt);
-                if (counts != null) {
-                    body.put("counts", counts);
+                JSONObject c = counts != null ? counts : new JSONObject();
+                try {
+                    Runtime rt = Runtime.getRuntime();
+                    c.put("mem_max", rt.maxMemory());
+                    c.put("mem_total", rt.totalMemory());
+                    c.put("mem_free", rt.freeMemory());
+                } catch (JSONException ignored) {
                 }
+                body.put("counts", c);
                 if (bytes != null) {
                     body.put("bytes", bytes);
                 }
@@ -82,7 +89,7 @@ public final class SyncDiag {
                     body.put("last_error", last);
                 }
                 client.postDiagBestEffort(body);
-            } catch (RuntimeException e) {
+            } catch (JSONException | RuntimeException e) {
                 Log.w(TAG, "diag skipped", e);
             }
         });
@@ -123,7 +130,11 @@ public final class SyncDiag {
             }
             return out;
         } catch (Exception e) {
-            return null;
+            try {
+                return new JSONObject().put("message", msg);
+            } catch (JSONException ignored) {
+                return null;
+            }
         }
     }
 }

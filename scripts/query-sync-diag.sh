@@ -35,7 +35,8 @@ escape() { printf %s "$1" | sed "s/'/''/g"; }
 
 SQL="SELECT id, created_at AT TIME ZONE 'UTC' AS created_utc,
             user_id, device_id, app_version, launch_id, phase,
-            last_error, counts, bytes, elapsed_ms, door
+            last_error, counts, bytes, elapsed_ms, door,
+            left(coalesce(body,''), 200) AS body_head
      FROM sync_diag"
 WHERE=""
 if [[ -n "$USER_FILTER" ]]; then

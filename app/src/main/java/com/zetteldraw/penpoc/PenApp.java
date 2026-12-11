@@ -6,6 +6,8 @@ import android.os.Build;
 import android.os.StrictMode;
 import android.util.Log;
 
+import com.zetteldraw.penpoc.sync.CrashArchive;
+import com.zetteldraw.penpoc.sync.DiagnosticsUploader;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
@@ -48,15 +50,18 @@ public final class PenApp extends Application {
                     .build());
             MainThreadWatchdog.start();
         }
-        // The Boox gives Elton no logcat: keep the stack that killed us for Settings → Launch log.
-        Thread.UncaughtExceptionHandler crash = Thread.getDefaultUncaughtExceptionHandler();
+        // Persist crash for next-launch upload; also keep Launch log FATAL line.
+        Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {
+            CrashArchive.recordThrowable(this, thread, e);
             LaunchLog.fatal("process crash on " + thread.getName() + "\n" + Log.getStackTraceString(e));
-            if (crash != null) {
-                crash.uncaughtException(thread, e);
+            if (prev != null) {
+                prev.uncaughtException(thread, e);
             }
         });
+        CrashArchive.captureExitInfo(this);
         SyncScheduler.install(this);
+        DiagnosticsUploader.schedule(this);
         LaunchLog.mark("app created");
     }
 }

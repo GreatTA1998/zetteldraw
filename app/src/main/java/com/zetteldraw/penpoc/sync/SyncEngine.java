@@ -28,7 +28,10 @@ import java.util.function.LongSupplier;
 public final class SyncEngine {
     private static final String TAG = "SyncEngine";
     static final int PUSH_BATCH = 50;
-    static final int PULL_LIMIT = 200;
+    /** Steady-state pull page size. */
+    static final int PULL_LIMIT = 40;
+    /** Restore: smaller pages so one blob+replay fits a 256MB heap. */
+    static final int RESTORE_PULL_LIMIT = 12;
     private static final int MAX_ROUNDS = 1000;
     /**
      * One sync/prepare at a time across WorkManager + Settings Prepare transfer.
@@ -313,15 +316,17 @@ public final class SyncEngine {
 
     private void pull(Result result, Consumer<String> onProgress, int[] restoreDone, int restoreTotal)
             throws IOException {
+        boolean restoring = onProgress != null;
+        int limit = restoring ? RESTORE_PULL_LIMIT : PULL_LIMIT;
         for (int round = 0; round < MAX_ROUNDS; round++) {
             SyncStore.PullPage page;
             try {
-                page = SyncProtocol.pullPage(client.pull(store.pullCursor(), PULL_LIMIT));
+                page = SyncProtocol.pullPage(client.pull(store.pullCursor(), limit));
             } catch (JSONException e) {
                 throw new IOException("bad pull response", e);
             }
-            fetchMissingBlobs(page, onProgress, restoreDone, restoreTotal);
-            store.applyPull(page);
+            // One blob in flight: fetch → apply that log → release (restore OOM fix).
+            fetchAndApplyLogs(page, onProgress, restoreDone, restoreTotal);
             result.pulledNotebooks += page.notebooks.size();
             if (!page.hasMore) {
                 return;
@@ -330,28 +335,42 @@ public final class SyncEngine {
     }
 
     /**
-     * Pull JSON omits large Base64 blobs. Skip getBlob when local log hash
-     * already matches (applyPull meta-only omit). BOARD blobs are not fetched —
-     * Hand-off requires Ready-cover; catch-up ink is LOG-only.
+     * Pull JSON omits large Base64 blobs. Fetch at most one missing blob at a
+     * time, apply immediately, clear {@code page.blobs}. BOARD blobs are not
+     * fetched — Hand-off requires Ready-cover; catch-up ink is LOG-only.
      */
-    private void fetchMissingBlobs(SyncStore.PullPage page, Consumer<String> onProgress,
+    private void fetchAndApplyLogs(SyncStore.PullPage page, Consumer<String> onProgress,
                                    int[] restoreDone, int restoreTotal) throws IOException {
-        for (NotebookLogEntity log : page.logs) {
+        java.util.ArrayList<NotebookLogEntity> logs = new java.util.ArrayList<>(page.logs);
+        long cursor = page.cursor;
+        page.logs.clear();
+        // Defer cursor until logs land — mid-page crash must resume these logs.
+        page.cursor = 0;
+        store.applyPull(page);
+        for (int i = 0; i < logs.size(); i++) {
+            NotebookLogEntity log = logs.get(i);
             if (onProgress != null && restoreDone != null && log.deletedAt == null) {
                 restoreDone[0]++;
                 emit(onProgress, restoreTotal > 0
                         ? "Restoring " + Math.min(restoreDone[0], restoreTotal) + " of " + restoreTotal
                         : "Restoring " + restoreDone[0] + "…");
             }
-            ensureBlob(page.blobs, log.inkHash, log.deletedAt, store.localInkLogHash(log.id));
+            SyncStore.PullPage one = new SyncStore.PullPage();
+            one.logs.add(log);
+            // Advance cursor only on the last log of this server page.
+            one.cursor = i == logs.size() - 1 ? cursor : 0;
+            String hash = log.inkHash;
+            if (hash != null && log.deletedAt == null && !hash.equals(store.localInkLogHash(log.id))) {
+                byte[] inline = page.blobs.remove(hash);
+                one.blobs.put(hash, inline != null ? inline : client.getBlob(hash));
+            }
+            store.applyPull(one);
+            one.blobs.clear();
         }
-    }
-
-    private void ensureBlob(Map<String, byte[]> blobs, String hash, Long deletedAt, String localHash)
-            throws IOException {
-        if (hash == null || deletedAt != null || blobs.containsKey(hash) || hash.equals(localHash)) {
-            return;
+        if (logs.isEmpty() && cursor > 0) {
+            SyncStore.PullPage tail = new SyncStore.PullPage();
+            tail.cursor = cursor;
+            store.applyPull(tail);
         }
-        blobs.put(hash, client.getBlob(hash));
     }
 }

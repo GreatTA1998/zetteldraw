@@ -320,7 +320,7 @@ public final class SyncClient {
     }
 
     /**
-     * Best-effort restore/sync diag. Never throws. Caps body at 8 KiB.
+     * Best-effort restore/sync / launch-log diag. Never throws. Caps body at 64 KiB.
      * Uses a short timeout so a hung diag never stalls WorkManager.
      */
     public void postDiagBestEffort(JSONObject body) {
@@ -329,7 +329,7 @@ public final class SyncClient {
         }
         try {
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            if (bytes.length > 8 * 1024) {
+            if (bytes.length > 64 * 1024) {
                 return;
             }
             HttpURLConnection conn = open("POST", "/sync/diag", 8_000);
