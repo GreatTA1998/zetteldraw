@@ -20,7 +20,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -2887,6 +2886,7 @@ public final class CanvasActivity extends Activity {
         // Experimental page video — off by default; does not alter ink/sync paths.
         CheckBox pageRecordToggle = new CheckBox(this);
         pageRecordToggle.setText(R.string.settings_page_record);
+        pageRecordToggle.setTextColor(Color.BLACK);
         pageRecordToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         pageRecordToggle.setChecked(PageRecordPrefs.enabled(this));
         pageRecordToggle.setOnCheckedChangeListener((v, on) -> PageRecordPrefs.setEnabled(this, on));
@@ -3084,28 +3084,15 @@ public final class CanvasActivity extends Activity {
         CheckBox bold = new CheckBox(this);
         bold.setText(R.string.settings_ui_bold);
         bold.setTextColor(Color.BLACK);
-        bold.setButtonDrawable(inkCheck());
+        bold.setButtonTintList(ColorStateList.valueOf(Color.BLACK));
         bold.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bold.setIncludeFontPadding(false);
+        bold.setGravity(Gravity.CENTER_VERTICAL);
         bold.setChecked(UiScale.bold(this));
         bold.setMinHeight(dp(44));
-        bold.setPadding(0, dp(2), 0, 0);
         bold.setOnCheckedChangeListener((b, on) -> applyUiChrome(UiScale.load(this), on));
         section.addView(bold, matchWrap());
         return section;
-    }
-
-    /** 3 dp black box — same visual weight as Bold text on e-ink. */
-    private Drawable inkCheck() {
-        GradientDrawable off = inkBox(2, 3, Color.TRANSPARENT);
-        off.setSize(dp(18), dp(18));
-        GradientDrawable on = new GradientDrawable();
-        on.setCornerRadius(dp(2));
-        on.setColor(Color.BLACK);
-        on.setSize(dp(18), dp(18));
-        StateListDrawable states = new StateListDrawable();
-        states.addState(new int[] { android.R.attr.state_checked }, on);
-        states.addState(new int[] {}, off);
-        return states;
     }
 
     /** Persist size and/or bold, recreate so {@link UiScale#wrap} reapplies. */
