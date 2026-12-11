@@ -191,26 +191,26 @@ public class InkNavigationTest {
         Board scratch = repo.scratchpadPages().get(0);
 
         main.post(() -> ink.addStroke(points(120f, 140f)));
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         idle();
 
         assertEquals("the stroke belongs to the Scratchpad page it was drawn on", 1, scratch.paper.strokes().size());
         assertEquals(140f, scratch.paper.strokes().get(0).points.get(0).y, 0f);
         assertEquals("ink does not mint a Create-new-page blank", 1, repo.scratchpadPages().size());
-        List<Board> comedyPages = repo.notebookPages(Notebook.COMEDY.uuid);
+        List<Board> comedyPages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertTrue("empty notebook stays empty until Create new page", comedyPages.isEmpty());
 
         // Seed an inkable comedy page (Create new page), then stroke there.
         assertEquals(1, byDescription(root, "Create new page").size());
         assertTrue(byDescription(root, "Create new page").get(0).performClick());
         idle();
-        comedyPages = repo.notebookPages(Notebook.COMEDY.uuid);
+        comedyPages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertEquals(1, comedyPages.size());
         PageInkView comedyInk = findInk(root);
         comedyInk.addStroke(points(120f, 140f));
         idle();
         assertEquals("new strokes go to the notebook now shown", 1,
-                repo.notebookPages(Notebook.COMEDY.uuid).get(0).paper.strokes().size());
+                repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0).paper.strokes().size());
         controller.pause().stop().destroy();
     }
 
@@ -270,8 +270,8 @@ public class InkNavigationTest {
     @Test
     public void quickTabTapsNeverWaitForStorageAndInkFollowsWhatIsShown() throws Exception {
         BoardRepository repo = ZettelData.repository(context);
-        seed(repo, Notebook.COMEDY.uuid);
-        seed(repo, Notebook.JOURNAL.uuid);
+        seed(repo, Notebook.NOTEBOOK_1.uuid);
+        seed(repo, Notebook.NOTEBOOK_2.uuid);
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         settle();
@@ -283,7 +283,7 @@ public class InkNavigationTest {
         // repo lock across taps is no longer the right probe — that blocked the snappy
         // path for 20s. Probe that rapid taps stay snappy and the last tab wins.
         long slowest = 0;
-        for (String tab : new String[]{"comedy", "journal", "comedy", "journal", "comedy"}) {
+        for (String tab : new String[]{"Notebook 1", "Notebook 2", "Notebook 1", "Notebook 2", "Notebook 1"}) {
             long before = System.nanoTime();
             NavClicks.openNotebook(root, tab);
             idle();
@@ -299,7 +299,7 @@ public class InkNavigationTest {
         assertEquals("only the last tap's list is shown", 40, labels.size());
         assertEquals("40/40", labels.get(39));
         assertTrue(ink.inkEnabled());
-        Board firstComedy = repo.notebookPages(Notebook.COMEDY.uuid).get(0);
+        Board firstComedy = repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0);
         int before = firstComedy.paper.strokes().size();
         ink.addStroke(points(120f, 200f));
         idle();

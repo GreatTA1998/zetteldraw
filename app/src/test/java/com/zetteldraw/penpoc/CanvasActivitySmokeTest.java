@@ -63,7 +63,7 @@ public class CanvasActivitySmokeTest {
         assertNull("never show the label Notebooks as chip text", find(root, "Notebooks"));
         View chip = byDescription(root, "Switch notebook").get(0);
         // Chip may show a seed name (MRU) — that is not a strip tab.
-        assertNull("other seeds stay off the bar", find(root, "journal"));
+        assertNull("other seeds stay off the bar", find(root, "Notebook 2"));
         String chipText = ((android.widget.TextView) chip).getText().toString();
         assertFalse("no ▾ on notebook chip", chipText.contains("▾"));
         assertFalse("chip shows a real notebook name on Scratchpad", chipText.isEmpty());
@@ -92,13 +92,13 @@ public class CanvasActivitySmokeTest {
         assertFalse(byDescription(root, "Scratchpad").get(0).isSelected());
         clickDesc(root, "Scratchpad");
         idle();
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         View comedyChip = byDescription(root, "Switch notebook").get(0);
         assertTrue("open notebook chip is marked", comedyChip.isSelected());
-        assertEquals("comedy", ((android.widget.TextView) comedyChip).getText().toString());
+        assertEquals("Notebook 1", ((android.widget.TextView) comedyChip).getText().toString());
         assertTrue("open chip is underlined, not filled", comedyChip.getBackground() != null
                 && !(comedyChip.getBackground() instanceof android.graphics.drawable.GradientDrawable));
-        assertNull("other notebooks stay off the bar", find(root, "journal"));
+        assertNull("other notebooks stay off the bar", find(root, "Notebook 2"));
         assertFalse("notebook active → Scratchpad not underlined",
                 byDescription(root, "Scratchpad").get(0).isSelected());
         assertTrue("still no tab options glyph once a notebook is open", tabMenus(root).isEmpty());
@@ -112,8 +112,8 @@ public class CanvasActivitySmokeTest {
         name.setText("sketches");
         click(root, "Create");
         assertNull("form closed", findEdit(root));
-        // 4 seeds + sketches
-        assertEquals(5, repo.notebooks().size());
+        // 3 seeds + sketches
+        assertEquals(4, repo.notebooks().size());
         assertEquals("sketches", ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
         assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
 
@@ -124,7 +124,7 @@ public class CanvasActivitySmokeTest {
         assertEquals("sketches", name.getText().toString());
         name.setText("drawings");
         click(root, "Save");
-        assertEquals("drawings", repo.notebooks().get(4).title());
+        assertEquals("drawings", repo.notebooks().get(3).title());
         assertEquals("drawings", ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
 
         assertTrue(byDescription(root, "Switch notebook").get(0).performLongClick());
@@ -132,13 +132,13 @@ public class CanvasActivitySmokeTest {
         click(root, "Delete");
         assertNotNull("confirmation shown", find(root, "Delete “drawings”?"));
         click(root, "Cancel");
-        assertEquals(5, repo.notebooks().size());
+        assertEquals(4, repo.notebooks().size());
 
         assertTrue(byDescription(root, "Switch notebook").get(0).performLongClick());
         idle();
         click(root, "Delete");
         clickLast(root, "Delete");
-        assertEquals(4, repo.notebooks().size());
+        assertEquals(3, repo.notebooks().size());
         assertNull(find(root, "drawings"));
 
         controller.pause().stop().destroy();
@@ -150,7 +150,7 @@ public class CanvasActivitySmokeTest {
         View root = controller.get().getWindow().getDecorView();
         idle();
 
-        NavClicks.longPressOpenNotebook(root, "journal");
+        NavClicks.longPressOpenNotebook(root, "Notebook 2");
         View chip = byDescription(root, "Switch notebook").get(0);
         assertTrue("long-press keeps the notebook selected", chip.isSelected());
         TextView rename = find(root, "Rename");
@@ -163,11 +163,11 @@ public class CanvasActivitySmokeTest {
 
         click(root, "Rename");
         EditText name = findEdit(root);
-        assertEquals("journal", name.getText().toString());
+        assertEquals("Notebook 2", name.getText().toString());
         name.setText("diary");
         click(root, "Save");
         assertEquals("diary", ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
-        assertNull(find(root, "journal"));
+        assertNull(find(root, "Notebook 2"));
 
         clickDesc(root, "Scratchpad");
         assertTrue(byDescription(root, "Scratchpad").get(0).isSelected());
@@ -252,7 +252,7 @@ public class CanvasActivitySmokeTest {
     public void deleteNeverOpensOtherNotebooksAndInkEndsTheWindow() {
         Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
         com.zetteldraw.penpoc.data.RoomBoardRepository repo = ZettelData.repository(app);
-        for (Notebook other : List.of(Notebook.COMEDY, Notebook.JOURNAL)) {
+        for (Notebook other : List.of(Notebook.NOTEBOOK_1, Notebook.NOTEBOOK_2)) {
             assertTrue(repo.ensureSheet(other.uuid, 800));
             Board page = repo.createPage(other.uuid);
             TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(30f, page.paperOrigin + 30f), page.id);
@@ -298,8 +298,8 @@ public class CanvasActivitySmokeTest {
 
         assertEquals("no ink log replayed on the main thread", replays,
                 com.zetteldraw.penpoc.data.RoomBoardRepository.logReplays.get());
-        assertFalse(repo.isSheetReady(Notebook.COMEDY.uuid));
-        assertFalse(repo.isSheetReady(Notebook.JOURNAL.uuid));
+        assertFalse(repo.isSheetReady(Notebook.NOTEBOOK_1.uuid));
+        assertFalse(repo.isSheetReady(Notebook.NOTEBOOK_2.uuid));
         controller.pause().stop().destroy();
     }
 
@@ -311,7 +311,7 @@ public class CanvasActivitySmokeTest {
         View root = controller.get().getWindow().getDecorView();
         idle();
 
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         assertEquals("empty notebook shows Create new page", 1, byDescription(root, "Create new page").size());
         assertTrue(pageLabels(root).isEmpty());
         assertNull("no empty-notebook hint any more", find(root, "No notebooks yet. Tap + to add one."));
@@ -329,7 +329,7 @@ public class CanvasActivitySmokeTest {
         stroke.add(new TouchPoint(160f, 140f, 0.5f, 1f, 0, 0, 2L));
         ink.addStroke(stroke);
         idle();
-        List<Board> pages = repo.notebookPages(Notebook.COMEDY.uuid);
+        List<Board> pages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertEquals(1, pages.size());
         assertFalse(pages.get(0).isBlank());
         List<View> menus = byDescription(root, "Page options");
@@ -340,7 +340,7 @@ public class CanvasActivitySmokeTest {
         byDescription(root, "Page options").get(0).performClick();
         idle();
         click(root, "Delete page");
-        pages = repo.notebookPages(Notebook.COMEDY.uuid);
+        pages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertTrue("empty Ready notebook is valid", pages.isEmpty());
         assertTrue(pageLabels(root).isEmpty());
         assertEquals("Create new page remains", 1, byDescription(root, "Create new page").size());
@@ -400,7 +400,7 @@ public class CanvasActivitySmokeTest {
         idle();
         assertFalse("a new edit clears redo", byDescription(root, "Redo").get(0).isEnabled());
 
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         assertFalse("history is per page list", byDescription(root, "Undo").get(0).isEnabled());
         controller.pause().stop().destroy();
     }
@@ -445,7 +445,7 @@ public class CanvasActivitySmokeTest {
         TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
         repo.saveInk(second);
         // Leave and return: Scratchpad re-tap while active toggles the menu, not a reload.
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         clickDesc(root, "Scratchpad");
         idle();
 
@@ -455,9 +455,9 @@ public class CanvasActivitySmokeTest {
         assertNull("Move opens notebook menu", find(root, "Moving Scratchpad 1"));
         assertNull(find(root, "Reordering Scratchpad 1"));
         // Overlay menu item is last; tab bars match earlier in DFS.
-        clickLast(root, "journal");
-        assertEquals(1, repo.notebookPages(Notebook.JOURNAL.uuid).size());
-        assertEquals(movedFirst, repo.notebookPages(Notebook.JOURNAL.uuid).get(0).id);
+        clickLast(root, "Notebook 2");
+        assertEquals(1, repo.notebookPages(Notebook.NOTEBOOK_2.uuid).size());
+        assertEquals(movedFirst, repo.notebookPages(Notebook.NOTEBOOK_2.uuid).get(0).id);
         assertEquals("moving a page away updates the count", java.util.Arrays.asList("1/1"), pageLabels(root));
 
         // Still on Scratchpad: first chip tap selects MRU; second opens the menu.

@@ -54,13 +54,13 @@ public class NotebookManagementTest {
         assertEquals("ideas for later", ideas.title());
         BoardRepository.NotebookInfo last = repo.createNotebook("zzz");
         List<BoardRepository.NotebookInfo> all = repo.notebooks();
-        // 4 seeds + ideas + zzz
-        assertEquals(6, all.size());
-        assertEquals(ideas.id(), all.get(4).id());
-        assertEquals(last.id(), all.get(5).id());
+        // 3 seeds + ideas + zzz
+        assertEquals(5, all.size());
+        assertEquals(ideas.id(), all.get(3).id());
+        assertEquals(last.id(), all.get(4).id());
         NotebookEntity row = device.db.dao().notebook(ideas.id());
         assertTrue(row.position.compareTo(
-                device.db.dao().notebook(Notebook.MISCELLANEOUS.uuid).position) > 0);
+                device.db.dao().notebook(Notebook.NOTEBOOK_3.uuid).position) > 0);
         assertEquals(0, row.rev);
         assertNotNull(device.db.dao().outbox(OutboxEntry.NOTEBOOK, ideas.id()));
         assertNull("blank titles are rejected", repo.createNotebook("   "));
@@ -103,8 +103,8 @@ public class NotebookManagementTest {
         assertEquals(0, repo.outboxSize());
 
         long now = device.tick();
-        repo.renameNotebook(Notebook.COMEDY.uuid, "stand-up");
-        NotebookEntity row = device.db.dao().notebook(Notebook.COMEDY.uuid);
+        repo.renameNotebook(Notebook.NOTEBOOK_1.uuid, "stand-up");
+        NotebookEntity row = device.db.dao().notebook(Notebook.NOTEBOOK_1.uuid);
         assertEquals("stand-up", row.title);
         assertEquals(now, row.updatedAt);
         assertEquals("base rev stays the last synced rev", 4, row.rev);
@@ -117,18 +117,18 @@ public class NotebookManagementTest {
         Board keep = inked(5f);
         Board a = inked(10f);
         Board b = inked(20f);
-        repo.movePageToNotebook(a.id, Notebook.JOURNAL.uuid);
-        repo.movePageToNotebook(b.id, Notebook.JOURNAL.uuid);
+        repo.movePageToNotebook(a.id, Notebook.NOTEBOOK_2.uuid);
+        repo.movePageToNotebook(b.id, Notebook.NOTEBOOK_2.uuid);
 
         device.tick();
-        repo.deleteNotebook(Notebook.JOURNAL.uuid);
+        repo.deleteNotebook(Notebook.NOTEBOOK_2.uuid);
 
-        NotebookEntity row = device.db.dao().notebook(Notebook.JOURNAL.uuid);
+        NotebookEntity row = device.db.dao().notebook(Notebook.NOTEBOOK_2.uuid);
         assertNotNull(row.deletedAt);
         assertEquals(OutboxEntry.DELETE, device.db.dao().outbox(OutboxEntry.NOTEBOOK, row.id).op);
-        // comedy + actions.life + miscellaneous
-        assertEquals(3, repo.notebooks().size());
-        assertTrue(repo.notebookPages(Notebook.JOURNAL.uuid).isEmpty());
+        // Notebook 1 + Notebook 3
+        assertEquals(2, repo.notebooks().size());
+        assertTrue(repo.notebookPages(Notebook.NOTEBOOK_2.uuid).isEmpty());
 
         List<Board> scratch = repo.scratchpadPages();
         assertEquals(RoomBoardRepositoryTest.ids(keep, a, b), RoomBoardRepositoryTest.ids(scratch).subList(0, 3));
@@ -136,7 +136,7 @@ public class NotebookManagementTest {
         assertEquals(1, TestInk.strokesOf(scratch.get(1)).size());
 
         device.reopen();
-        assertEquals("seed is not re-created after delete", 3, device.repo.notebooks().size());
+        assertEquals("seed is not re-created after delete", 2, device.repo.notebooks().size());
     }
 
     @Test
@@ -155,7 +155,7 @@ public class NotebookManagementTest {
 
     @Test
     public void seedsLoseToAnyRealEditFromAnotherDevice() throws Exception {
-        NotebookEntity seed = device.db.dao().notebook(Notebook.COMEDY.uuid);
+        NotebookEntity seed = device.db.dao().notebook(Notebook.NOTEBOOK_1.uuid);
         assertEquals(0, seed.updatedAt);
         NotebookEntity remote = seed.copy();
         remote.title = "renamed elsewhere";
@@ -175,11 +175,11 @@ public class NotebookManagementTest {
         // Empty Scratchpad dest is the hard case — filed pages must land as real
         // slices (no soft trailing blank projection).
         device.ensureReady();
-        device.ensureReady(Notebook.ACTIONS_LIFE.uuid);
+        device.ensureReady(Notebook.NOTEBOOK_3.uuid);
         Board a = inked(10f);
-        assertTrue(repo.movePageToNotebook(a.id, Notebook.ACTIONS_LIFE.uuid));
-        assertTrue(RoomBoardRepositoryTest.ids(repo.notebookPages(Notebook.ACTIONS_LIFE.uuid)).contains(a.id));
-        NotebookEntity remote = device.db.dao().notebook(Notebook.ACTIONS_LIFE.uuid).copy();
+        assertTrue(repo.movePageToNotebook(a.id, Notebook.NOTEBOOK_3.uuid));
+        assertTrue(RoomBoardRepositoryTest.ids(repo.notebookPages(Notebook.NOTEBOOK_3.uuid)).contains(a.id));
+        NotebookEntity remote = device.db.dao().notebook(Notebook.NOTEBOOK_3.uuid).copy();
         remote.deletedAt = device.tick();
         remote.updatedAt = remote.deletedAt;
         remote.rev = 8;
@@ -187,10 +187,10 @@ public class NotebookManagementTest {
         page.notebooks.add(remote);
         page.cursor = 8;
         repo.applyPull(page);
-        // comedy + journal + miscellaneous
-        assertEquals(3, repo.notebooks().size());
-        assertTrue(repo.notebookPages(Notebook.ACTIONS_LIFE.uuid).isEmpty());
-        assertFalse(repo.isSheetReady(Notebook.ACTIONS_LIFE.uuid));
+        // Notebook 1 + Notebook 2
+        assertEquals(2, repo.notebooks().size());
+        assertTrue(repo.notebookPages(Notebook.NOTEBOOK_3.uuid).isEmpty());
+        assertFalse(repo.isSheetReady(Notebook.NOTEBOOK_3.uuid));
         List<Board> scratch = repo.scratchpadPages();
         assertTrue(RoomBoardRepositoryTest.ids(scratch).contains(a.id));
         Board landed = scratch.get(RoomBoardRepositoryTest.ids(scratch).indexOf(a.id));
@@ -330,8 +330,8 @@ public class NotebookManagementTest {
         assertFalse("no key between equal positions", repo.placeNotebook(scene.id(), other.id(), secondTwin));
 
         assertEquals(snapshot, treeSnapshot());
-        // 4 seeds + shelf, chapter, scene, other, twinA, twinB
-        assertEquals(10, repo.notebooks().size());
+        // 3 seeds + shelf, chapter, scene, other, twinA, twinB
+        assertEquals(9, repo.notebooks().size());
     }
 
     /**
@@ -359,7 +359,7 @@ public class NotebookManagementTest {
         assertNull("each member of the loop reads as top level", parentOf(ringA.id()));
         assertNull(parentOf(ringB.id()));
         assertEquals("a notebook below the loop stays where its pointer says", ringB.id(), parentOf(under.id()));
-        assertEquals("every live notebook listed once", 9, repo.notebooks().size());
+        assertEquals("every live notebook listed once", 8, repo.notebooks().size());
 
         assertTrue("before a dangling notebook, as shown", repo.placeNotebook(shelf.id(), null, "orphan"));
         List<String> top = childIds(null);
@@ -375,7 +375,7 @@ public class NotebookManagementTest {
         assertEquals(List.of(shelf.id(), ringB.id()), childIds(ringA.id()));
         assertNull(parentOf(ringA.id()));
         assertEquals(ringB.id(), parentOf(under.id()));
-        assertEquals(9, repo.notebooks().size());
+        assertEquals(8, repo.notebooks().size());
     }
 
     private String parentOf(String id) {
@@ -468,8 +468,8 @@ public class NotebookManagementTest {
         if (!repo.isSheetReady(null)) {
             device.ensureReady();
         }
-        if (!repo.isSheetReady(Notebook.JOURNAL.uuid)) {
-            device.ensureReady(Notebook.JOURNAL.uuid);
+        if (!repo.isSheetReady(Notebook.NOTEBOOK_2.uuid)) {
+            device.ensureReady(Notebook.NOTEBOOK_2.uuid);
         }
         List<Board> pages = repo.scratchpadPages();
         Board page = pages.isEmpty() || !pages.get(pages.size() - 1).isBlank()

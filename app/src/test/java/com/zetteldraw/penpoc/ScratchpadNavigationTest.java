@@ -109,7 +109,7 @@ public class ScratchpadNavigationTest {
         idle();
         assertEquals(leftBehind, scroller.getScrollY());
 
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         idle();
         idleForPaint();
         relayout(root);
@@ -142,7 +142,7 @@ public class ScratchpadNavigationTest {
         idle();
         // Do not relayout: pendingScrollY holds first-open last-page target while
         // ScrollView may still read 0. Switching away must not persist Y=0.
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         idle();
 
         int saved = app.getSharedPreferences("canvas", Context.MODE_PRIVATE)
@@ -181,7 +181,7 @@ public class ScratchpadNavigationTest {
         idle();
         assertEquals(midY, scroller.getScrollY());
 
-        NavClicks.openNotebook(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         idle();
         idleForPaint();
         relayout(root);
@@ -229,7 +229,7 @@ public class ScratchpadNavigationTest {
         ShadowLooper.idleMainLooper();
         // Tabs may appear before pages; switch away while Scratchpad load is gated.
         if (NavClicks.byDescription(root, "Switch notebook") != null) {
-            NavClicks.openNotebook(root, "comedy");
+            NavClicks.openNotebook(root, "Notebook 1");
             ShadowLooper.idleMainLooper();
         }
         gate.countDown();

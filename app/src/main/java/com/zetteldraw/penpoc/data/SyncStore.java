@@ -162,9 +162,9 @@ public interface SyncStore {
     }
 
     /**
-     * After a restore pull on a never-synced device, queue untouched seed notebooks
-     * that still have {@code rev == 0} (not present on the server) so a brand-new
-     * account gets starter notebooks. No-op when seeds were already adopted from pull.
+     * After a restore pull on a never-synced device: queue untouched seeds when the
+     * cloud was empty (brand-new account); if pull adopted real notebooks, drop any
+     * leftover local seeds instead of uploading them on top of the restored library.
      */
     default void queuePlaceholderSeedsForUpload() {
     }

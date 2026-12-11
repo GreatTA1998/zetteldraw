@@ -18,7 +18,7 @@ Zetteldraw is a **handwriting-first notebook** for Boox. Live ink uses the Onyx 
 
 A **notebook** is one continuous sheet of paper. A **page** is a slice of that sheet (cut, moved, or deleted). A **stroke** is points on the paper — it has an id and **no page**. Sync is one append-only ink log per notebook. **Only one live-writer Boox** may edit; others are read-only until Hand off. The web companion is **read-only** for ink and library edits (Hand off / lease ceremony only).
 
-Seed top-level notebooks: comedy, journal, actions.life, miscellaneous. Scratchpad is the pinned endless blank sheet outside the tree. There is no built-in Trash; optional recycling is a normal user notebook.
+Seed top-level notebooks: Notebook 1, Notebook 2, Notebook 3 (brand-new installs only; upgrades and restore pulls never rename or re-seed an existing library). Scratchpad is the pinned endless blank sheet outside the tree. There is no built-in Trash; optional recycling is a normal user notebook.
 
 ---
 

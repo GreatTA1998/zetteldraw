@@ -98,7 +98,7 @@ public class WriteBehindTest {
         List<Board> pages = repo.scratchpadPages();
         repo.notebooks();
         // Do not ensure another sheet while held — migration writeLog would block the test thread.
-        assertTrue(repo.pages(Notebook.JOURNAL.uuid).isEmpty());
+        assertTrue(repo.pages(Notebook.NOTEBOOK_2.uuid).isEmpty());
         TestInk.draw(page, 40f);
         repo.saveInk(page);
         long ms = elapsedMs(started);

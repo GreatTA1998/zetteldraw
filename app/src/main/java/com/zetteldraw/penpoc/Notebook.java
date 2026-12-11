@@ -4,16 +4,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
- * Seed notebooks. A notebook is an ordered sequence of boards.
+ * Install seed notebooks. A notebook is an ordered sequence of boards.
+ *
+ * <p>Id keys stay stable ({@code comedy}/{@code journal}/{@code actions.life}) so
+ * restores adopt the same rows as older tips; only the visible labels are generic.
+ * Existing libraries are never renamed — {@code seedNotebooks} skips any id that
+ * already has a row (including tombstones).
  *
  * <p>Trash is not a seed. Devices that ran v171–v174 may still have a normal
  * notebook row titled Trash (legacy seed id); treat it like any user notebook.
  */
 public enum Notebook {
-    COMEDY("comedy", "comedy"),
-    JOURNAL("journal", "journal"),
-    ACTIONS_LIFE("actions.life", "actions.life"),
-    MISCELLANEOUS("miscellaneous", "miscellaneous");
+    NOTEBOOK_1("comedy", "Notebook 1"),
+    NOTEBOOK_2("journal", "Notebook 2"),
+    NOTEBOOK_3("actions.life", "Notebook 3");
 
     public final String id;
     public final String label;

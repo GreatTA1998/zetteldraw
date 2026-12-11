@@ -219,7 +219,7 @@ export function resolveNotebook(
     return { status: "applied", write: null, restamp: false, copy: null };
   }
   // Untouched install placeholders (updated_at === 0) must never overwrite a
-  // server notebook. Fresh devices seed Comedy/Journal locally and used to
+  // server notebook. Fresh devices seed Notebook 1/2/3 locally and used to
   // push them before pull with base_rev matching a never-edited server seed.
   if (row.updated_at === 0) {
     return { status: "conflict_lost", write: null, restamp: true, copy: null };

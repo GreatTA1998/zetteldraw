@@ -1454,12 +1454,26 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     public void queuePlaceholderSeedsForUpload() {
         synchronized (lock) {
             db.runInTransaction(() -> {
+                // Restore pull adopted cloud rows (rev > 0): drop leftover local
+                // seeds instead of uploading them on top of the library.
+                boolean cloud = false;
+                for (NotebookEntity row : dao.liveNotebooks()) {
+                    if (row.rev > 0) {
+                        cloud = true;
+                        break;
+                    }
+                }
                 for (Notebook notebook : Notebook.values()) {
                     NotebookEntity row = dao.notebook(notebook.uuid);
                     if (row == null || !isUntouchedSeed(row)) {
                         continue;
                     }
-                    queueIfAbsent(OutboxEntry.NOTEBOOK, row.id);
+                    if (cloud) {
+                        dao.deleteOutbox(OutboxEntry.NOTEBOOK, row.id);
+                        dao.deleteNotebookRow(row.id);
+                    } else {
+                        queueIfAbsent(OutboxEntry.NOTEBOOK, row.id);
+                    }
                 }
             });
         }
@@ -1665,6 +1679,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private void seedNotebooks() {
         long now = clock.getAsLong();
         for (Notebook notebook : Notebook.values()) {
+            // Includes tombstones — never resurrect a deleted seed, and never
+            // rename an existing row (upgrade keeps the user's titles).
             if (dao.notebook(notebook.uuid) != null) {
                 continue;
             }

@@ -432,7 +432,7 @@ public class NestedNotebooksTest {
         ArrayList<TextView> notesHitsAfter = new ArrayList<>();
         collectText(root, "notes", notesHitsAfter);
         assertEquals("nested notes omitted from place-under picker", 0, notesHitsAfter.size());
-        assertNotNull("seed notebooks still offered as parents", last(root, "journal"));
+        assertNotNull("seed notebooks still offered as parents", last(root, "Notebook 2"));
 
         controller.pause().stop().destroy();
     }

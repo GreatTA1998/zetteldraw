@@ -11,6 +11,7 @@ import android.app.Application;
 
 import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.Notebook;
+import com.zetteldraw.penpoc.data.db.NotebookEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 import com.zetteldraw.penpoc.data.db.OutboxEntry;
 
@@ -53,14 +54,60 @@ public class RoomBoardRepositoryTest {
     @Test
     public void seedsNotebooksInOrderWithStableIds() {
         List<BoardRepository.NotebookInfo> notebooks = repo.notebooks();
+        assertEquals(3, Notebook.values().length);
         assertEquals(Notebook.values().length, notebooks.size());
         for (int i = 0; i < notebooks.size(); i++) {
             assertEquals(Notebook.values()[i].uuid, notebooks.get(i).id());
             assertEquals(Notebook.values()[i].label, notebooks.get(i).title());
         }
+        assertEquals("Notebook 1", notebooks.get(0).title());
+        assertEquals("Notebook 2", notebooks.get(1).title());
+        assertEquals("Notebook 3", notebooks.get(2).title());
         assertEquals("install seeds are not queued until restore push", 0, device.db.dao().outboxCount());
         device.reopen();
         assertEquals(Notebook.values().length, device.repo.notebooks().size());
+    }
+
+    @Test
+    public void upgradeKeepsExistingSeedTitles() {
+        NotebookEntity row = device.db.dao().notebook(Notebook.NOTEBOOK_1.uuid);
+        row.title = "comedy";
+        row.updatedAt = 1;
+        device.db.dao().upsertNotebook(row);
+        device.reopen();
+        assertEquals("comedy", device.db.dao().notebook(Notebook.NOTEBOOK_1.uuid).title);
+        assertEquals(3, device.repo.notebooks().size());
+    }
+
+    @Test
+    public void restorePullDropsUnadoptedLocalSeeds() throws Exception {
+        NotebookEntity remote = new NotebookEntity();
+        remote.id = "restored-lib-id";
+        remote.title = "restored-lib";
+        remote.position = "a0";
+        remote.createdAt = 1;
+        remote.updatedAt = 5;
+        remote.rev = 9;
+        SyncStore.PullPage page = new SyncStore.PullPage();
+        page.notebooks.add(remote);
+        page.cursor = 9;
+        repo.applyPull(page);
+        assertEquals(4, repo.notebooks().size());
+
+        repo.queuePlaceholderSeedsForUpload();
+        assertEquals(1, repo.notebooks().size());
+        assertEquals("restored-lib", repo.notebooks().get(0).title());
+        assertNull(device.db.dao().notebook(Notebook.NOTEBOOK_1.uuid));
+        assertEquals(0, device.db.dao().outboxCount());
+    }
+
+    @Test
+    public void emptyCloudQueuesInstallSeeds() {
+        repo.queuePlaceholderSeedsForUpload();
+        for (Notebook seed : Notebook.values()) {
+            assertNotNull(device.db.dao().outbox(OutboxEntry.NOTEBOOK, seed.uuid));
+        }
+        assertEquals(Notebook.values().length, device.db.dao().outboxCount());
     }
 
     @Test
@@ -166,12 +213,12 @@ public class RoomBoardRepositoryTest {
     @Test
     public void moveAppendsAsNewestInNotebook() {
         device.ensureReady();
-        device.ensureReady(Notebook.COMEDY.uuid);
-        device.ensureReady(Notebook.JOURNAL.uuid);
+        device.ensureReady(Notebook.NOTEBOOK_1.uuid);
+        device.ensureReady(Notebook.NOTEBOOK_2.uuid);
         Board a = inkedScratchpadPage(10f);
         Board b = inkedScratchpadPage(20f);
         Board c = inkedScratchpadPage(30f);
-        String comedy = Notebook.COMEDY.uuid;
+        String comedy = Notebook.NOTEBOOK_1.uuid;
 
         repo.movePageToNotebook(b.id, comedy);
         repo.movePageToNotebook(a.id, comedy);
@@ -183,8 +230,8 @@ public class RoomBoardRepositoryTest {
         repo.movePageToNotebook(b.id, comedy);
         assertEquals("moving again makes it newest", ids(a, b), ids(repo.notebookPages(comedy)));
 
-        repo.movePageToNotebook(c.id, Notebook.JOURNAL.uuid);
-        assertEquals(ids(c), ids(repo.notebookPages(Notebook.JOURNAL.uuid)));
+        repo.movePageToNotebook(c.id, Notebook.NOTEBOOK_2.uuid);
+        assertEquals(ids(c), ids(repo.notebookPages(Notebook.NOTEBOOK_2.uuid)));
         assertTrue(repo.scratchpadPages().isEmpty());
     }
 
@@ -254,20 +301,20 @@ public class RoomBoardRepositoryTest {
     @Test
     public void wipeInsideNotebookClearsInk() {
         device.ensureReady();
-        device.ensureReady(Notebook.COMEDY.uuid);
+        device.ensureReady(Notebook.NOTEBOOK_1.uuid);
         Board a = inkedScratchpadPage(10f);
-        repo.movePageToNotebook(a.id, Notebook.COMEDY.uuid);
-        assertEquals(ids(a), ids(repo.notebookPages(Notebook.COMEDY.uuid)));
+        repo.movePageToNotebook(a.id, Notebook.NOTEBOOK_1.uuid);
+        assertEquals(ids(a), ids(repo.notebookPages(Notebook.NOTEBOOK_1.uuid)));
         repo.wipePage(a.id);
         // Ready paper trimTail drops a wiped last empty slice.
-        List<Board> comedy = repo.notebookPages(Notebook.COMEDY.uuid);
+        List<Board> comedy = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertTrue(comedy.isEmpty() || comedy.stream().allMatch(Board::isBlank));
     }
 
     @Test
     public void reopenReloadsInkAndOrderFromDisk() {
         device.ensureReady();
-        device.ensureReady(Notebook.ACTIONS_LIFE.uuid);
+        device.ensureReady(Notebook.NOTEBOOK_3.uuid);
         Board a = inkedScratchpadPage(10f);
         List<com.zetteldraw.penpoc.InkRenderer.InkStroke> aInk =
                 new ArrayList<>(TestInk.strokesOf(a));
@@ -275,31 +322,31 @@ public class RoomBoardRepositoryTest {
         List<com.zetteldraw.penpoc.InkRenderer.InkStroke> bInk =
                 new ArrayList<>(TestInk.strokesOf(b));
         Board c = inkedScratchpadPage(30f);
-        repo.movePageToNotebook(c.id, Notebook.ACTIONS_LIFE.uuid);
+        repo.movePageToNotebook(c.id, Notebook.NOTEBOOK_3.uuid);
         // Capture after Move — paper remaps Y onto the dest sheet origin.
         List<com.zetteldraw.penpoc.InkRenderer.InkStroke> cInk =
-                new ArrayList<>(TestInk.strokesOf(repo.notebookPages(Notebook.ACTIONS_LIFE.uuid).get(0)));
+                new ArrayList<>(TestInk.strokesOf(repo.notebookPages(Notebook.NOTEBOOK_3.uuid).get(0)));
 
         device.reopen();
         assertTrue(device.ensureReady());
-        assertTrue(device.ensureReady(Notebook.ACTIONS_LIFE.uuid));
+        assertTrue(device.ensureReady(Notebook.NOTEBOOK_3.uuid));
         RoomBoardRepository reopened = device.repo;
         List<Board> after = reopened.scratchpadPages();
         assertEquals(ids(a, b), ids(after).subList(0, 2));
         TestInk.assertSameInk(aInk, TestInk.strokesOf(after.get(0)));
         TestInk.assertSameInk(bInk, TestInk.strokesOf(after.get(1)));
-        assertEquals(ids(c), ids(reopened.notebookPages(Notebook.ACTIONS_LIFE.uuid)));
+        assertEquals(ids(c), ids(reopened.notebookPages(Notebook.NOTEBOOK_3.uuid)));
         TestInk.assertSameInk(cInk,
-                TestInk.strokesOf(reopened.notebookPages(Notebook.ACTIONS_LIFE.uuid).get(0)));
+                TestInk.strokesOf(reopened.notebookPages(Notebook.NOTEBOOK_3.uuid).get(0)));
     }
 
     @Test
     public void mirrorsLogToDocuments() throws Exception {
         device.ensureReady();
-        device.ensureReady(Notebook.JOURNAL.uuid);
+        device.ensureReady(Notebook.NOTEBOOK_2.uuid);
         Board a = inkedScratchpadPage(10f);
-        repo.movePageToNotebook(a.id, Notebook.JOURNAL.uuid);
-        String sheetId = NotebookPaper.sheetId(Notebook.JOURNAL.uuid);
+        repo.movePageToNotebook(a.id, Notebook.NOTEBOOK_2.uuid);
+        String sheetId = NotebookPaper.sheetId(Notebook.NOTEBOOK_2.uuid);
         File logCopy = new File(device.mirrorDir(), "ink/" + sheetId + ".zdl");
         assertTrue(logCopy.exists());
         assertTrue(logCopy.length() > 0);

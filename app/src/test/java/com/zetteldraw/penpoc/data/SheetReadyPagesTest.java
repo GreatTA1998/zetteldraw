@@ -115,9 +115,9 @@ public class SheetReadyPagesTest {
         int scratchpadCount = repo.scratchpadPages().size();
         assertTrue(scratchpadCount > 30);
 
-        assertTrue(repo.ensureSheet(Notebook.COMEDY.uuid, PAGE));
+        assertTrue(repo.ensureSheet(Notebook.NOTEBOOK_1.uuid, PAGE));
         // Bare ensureSheet leaves empty Ready — no auto blank.
-        assertEquals(0, repo.pages(Notebook.COMEDY.uuid).size());
+        assertEquals(0, repo.pages(Notebook.NOTEBOOK_1.uuid).size());
 
         // Forget Scratchpad sheet (simulates cold return / lost cache), ensure again.
         repo.invalidateOpenSheet(null);

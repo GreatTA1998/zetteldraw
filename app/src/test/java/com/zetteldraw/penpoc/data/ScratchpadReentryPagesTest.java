@@ -79,9 +79,9 @@ public class ScratchpadReentryPagesTest {
         assertEquals(inkedBefore, inked(opened));
         assertFalse(opened.get(0).isBlank());
 
-        repo.ensureSheet(Notebook.COMEDY.uuid, PAGE);
+        repo.ensureSheet(Notebook.NOTEBOOK_1.uuid, PAGE);
         // Bare ensureSheet = empty Ready OK (no auto blank).
-        assertEquals(0, repo.pages(Notebook.COMEDY.uuid).size());
+        assertEquals(0, repo.pages(Notebook.NOTEBOOK_1.uuid).size());
 
         List<Board> back = repo.scratchpadPages();
         assertTrue("return from another notebook keeps multi-page Scratchpad", back.size() > 1);

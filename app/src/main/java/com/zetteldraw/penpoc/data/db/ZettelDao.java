@@ -23,6 +23,10 @@ public interface ZettelDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void upsertNotebook(NotebookEntity notebook);
 
+    /** Local-only drop for unadopted install seeds after a restore pull. */
+    @Query("DELETE FROM notebooks WHERE id = :id")
+    void deleteNotebookRow(String id);
+
     // Notebook ink logs. One live row per notebook; conflict copies stay hidden.
 
     @Query("SELECT * FROM notebook_logs WHERE id = :id")
