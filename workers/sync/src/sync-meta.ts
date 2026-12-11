@@ -5,6 +5,10 @@ export { planPrepareReconcile } from "./prepare-plan";
 
 export const PUSH_LOCK = 42_4242;
 export const INLINE_BLOB_MAX_BYTES = 256 * 1024;
+/** Cap pull rows so Boox 256MB heap can stage+replay logs on a page (v255 OOM). */
+export const PULL_MAX_ROWS = 40;
+/** Soft budget for live log bytes returned on one pull page (one oversized log still alone). */
+export const PULL_LOG_BYTES_BUDGET = 12 * 1024 * 1024;
 
 import type { InkStore } from "./ink";
 export type { InkStore };
@@ -452,19 +456,44 @@ export async function pullMeta(
   const nVis = ownedByUser("notebooks", "n", 2);
   const lVis = ownedByUser("notebook_logs", "l", 2);
   const kVis = ownedByUser("page_links", "k", 2);
-  const changes = await sql.unsafe<{ kind: "notebook" | "log" | "link"; id: string; rev: number }[]>(
-    `SELECT kind, id, rev FROM (
-       SELECT 'notebook'::text AS kind, n.id, n.rev FROM notebooks n WHERE n.rev > $1 AND ${nVis}
+  const rowCap = Math.min(Math.max(1, limit), PULL_MAX_ROWS);
+  // Overscan so a byte-budget trim still fills a useful page; conflict shelves
+  // never enter the stream (restore only needs Ready / tombstones).
+  const overscan = Math.min(500, Math.max(rowCap * 4, rowCap + 1));
+  const changes = await sql.unsafe<
+    { kind: "notebook" | "log" | "link"; id: string; rev: number; ink_bytes: number }[]
+  >(
+    `SELECT kind, id, rev, ink_bytes FROM (
+       SELECT 'notebook'::text AS kind, n.id, n.rev, 0::bigint AS ink_bytes
+         FROM notebooks n WHERE n.rev > $1 AND ${nVis}
        UNION ALL
-       SELECT 'log', l.id, l.rev FROM notebook_logs l WHERE l.rev > $1 AND ${lVis}
+       SELECT 'log', l.id, l.rev, coalesce(l.ink_bytes, 0)
+         FROM notebook_logs l
+         WHERE l.rev > $1 AND l.conflict_of IS NULL AND ${lVis}
        UNION ALL
-       SELECT 'link', k.id, k.rev FROM page_links k WHERE k.rev > $1 AND ${kVis}
+       SELECT 'link', k.id, k.rev, 0::bigint
+         FROM page_links k WHERE k.rev > $1 AND ${kVis}
      ) changes ORDER BY rev LIMIT $3`,
-    [since, userId, limit + 1],
+    [since, userId, overscan + 1],
   );
 
-  const hasMore = changes.length > limit;
-  const page = changes.slice(0, limit);
+  const page: typeof changes = [];
+  let logBytes = 0;
+  let hasMore = changes.length > overscan;
+  for (const c of changes.slice(0, overscan)) {
+    const add = c.kind === "log" ? Number(c.ink_bytes) || 0 : 0;
+    if (
+      page.length > 0 &&
+      (page.length >= rowCap || (add > 0 && logBytes + add > PULL_LOG_BYTES_BUDGET))
+    ) {
+      hasMore = true;
+      break;
+    }
+    page.push(c);
+    logBytes += add;
+  }
+  if (changes.length > overscan) hasMore = true;
+
   const cursor = page.length > 0 ? page[page.length - 1]!.rev : since;
   const maxRev = cursor;
   const notebookIds = page.filter((c) => c.kind === "notebook").map((c) => c.id);
@@ -489,18 +518,13 @@ export async function pullMeta(
     if (bytes.length > INLINE_BLOB_MAX_BYTES) return;
     blobs[hash] = bytesToB64(bytes);
   };
-  // Drop unrehydratable conflict shelves from the page. Skipping only the blob
-  // (v254) still leaves the log in `logs`; large shelves omit inline bytes, so
-  // the client GET /sync/blob 404s and Prepare dies — even with the "missing
-  // ink blob" tolerate path, which does not match that 404 wrapper. Cursor
-  // still advances; restore/Hand-off only needs conflict_of IS NULL Ready.
+  // Conflict shelves are excluded from the change stream; skip any that slip in.
+  // Ready rows missing blobs fail the page with a named BadRequest (not client 404).
   const outLogs: LogRow[] = [];
   for (const row of logs) {
+    if (row.conflict_of != null) continue;
     if (!row.ink_hash || row.deleted_at !== null) {
       outLogs.push(row);
-      continue;
-    }
-    if (row.conflict_of != null && !(await store.has(row.ink_hash))) {
       continue;
     }
     await loadBlob(row.ink_hash, "notebook_log", row.id);

@@ -25,6 +25,10 @@ export const PUSH_LOCK = 42_4242;
  * growth limit during Prepare transfer / sync of large notebook logs.
  */
 export const INLINE_BLOB_MAX_BYTES = 256 * 1024;
+/** Cap pull rows so Boox 256MB heap can stage+replay logs on a page (v255 OOM). */
+export const PULL_MAX_ROWS = 40;
+/** Soft budget for live log bytes returned on one pull page (one oversized log still alone). */
+export const PULL_LOG_BYTES_BUDGET = 12 * 1024 * 1024;
 
 const NOTEBOOK_COLS =
   ["id", "title", "position", "parent_id", "created_at", "updated_at", "deleted_at", "archived"] as const;
@@ -313,25 +317,51 @@ export async function pull(
   const nVis = visibilitySql("notebooks", "n", scope, userParam);
   const lVis = visibilitySql("notebook_logs", "l", scope, userParam);
   const kVis = visibilitySql("page_links", "k", scope, userParam);
-  params.push(limit + 1);
+  const rowCap = Math.min(Math.max(1, limit), PULL_MAX_ROWS);
+  const overscan = Math.min(500, Math.max(rowCap * 4, rowCap + 1));
+  params.push(overscan + 1);
   const limitParam = params.length;
 
-  // Pull SoT is notebooks + logs + links only — no BOARD rows (Ready .zdl ink;
-  // covered BOARD residue must not 400 the page via missing board blobs).
-  const changes = await pool.query<{ kind: "notebook" | "log" | "link"; id: string; rev: number }>(
-    `SELECT kind, id, rev FROM (
-       SELECT 'notebook'::text AS kind, n.id, n.rev FROM notebooks n WHERE n.rev > $1 AND ${nVis}
+  // Pull SoT is notebooks + logs + links only — no BOARD rows. Conflict shelves
+  // stay out of the stream (restore needs Ready / tombstones only).
+  const changes = await pool.query<{
+    kind: "notebook" | "log" | "link";
+    id: string;
+    rev: number;
+    ink_bytes: string | number;
+  }>(
+    `SELECT kind, id, rev, ink_bytes FROM (
+       SELECT 'notebook'::text AS kind, n.id, n.rev, 0::bigint AS ink_bytes
+         FROM notebooks n WHERE n.rev > $1 AND ${nVis}
        UNION ALL
-       SELECT 'log', l.id, l.rev FROM notebook_logs l WHERE l.rev > $1 AND ${lVis}
+       SELECT 'log', l.id, l.rev, coalesce(l.ink_bytes, 0)
+         FROM notebook_logs l
+         WHERE l.rev > $1 AND l.conflict_of IS NULL AND ${lVis}
        UNION ALL
-       SELECT 'link', k.id, k.rev FROM page_links k WHERE k.rev > $1 AND ${kVis}
+       SELECT 'link', k.id, k.rev, 0::bigint
+         FROM page_links k WHERE k.rev > $1 AND ${kVis}
      ) changes
      ORDER BY rev
      LIMIT $${limitParam}`,
     params,
   );
-  const hasMore = changes.rows.length > limit;
-  const page = changes.rows.slice(0, limit);
+  const page: typeof changes.rows = [];
+  let logBytes = 0;
+  let hasMore = changes.rows.length > overscan;
+  for (const c of changes.rows.slice(0, overscan)) {
+    const add = c.kind === "log" ? Number(c.ink_bytes) || 0 : 0;
+    if (
+      page.length > 0 &&
+      (page.length >= rowCap || (add > 0 && logBytes + add > PULL_LOG_BYTES_BUDGET))
+    ) {
+      hasMore = true;
+      break;
+    }
+    page.push(c);
+    logBytes += add;
+  }
+  if (changes.rows.length > overscan) hasMore = true;
+
   const cursor = page.length > 0 ? page[page.length - 1].rev : since;
   const maxRev = cursor;
   const notebookIds = page.filter((c) => c.kind === "notebook").map((c) => c.id);
@@ -363,16 +393,11 @@ export async function pull(
     }
     blobs[hash] = bytes.toString("base64");
   };
-  // Drop unrehydratable conflict shelves from the page (not just their blobs).
-  // Large conflict rows omit inline bytes; leaving the log in `logs` makes the
-  // client GET /sync/blob → 404 and fail Prepare. Cursor still advances.
   const outLogs: LogRow[] = [];
   for (const row of logs) {
+    if (row.conflict_of != null) continue;
     if (!row.ink_hash || row.deleted_at !== null) {
       outLogs.push(row);
-      continue;
-    }
-    if (row.conflict_of != null && !(await storage.has(row.ink_hash))) {
       continue;
     }
     await loadBlob(row.ink_hash, "notebook_log", row.id);

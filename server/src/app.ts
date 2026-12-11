@@ -349,6 +349,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get<{ Querystring: { since?: string; limit?: string } }>("/sync/pull", async (req) => {
     const since = Number(req.query.since ?? 0);
+    // Client may ask for 200; server caps further inside pull() for Boox heap.
     const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 200)));
     if (!Number.isSafeInteger(since) || since < 0 || !Number.isSafeInteger(limit)) {
       throw new BadRequest("since and limit must be non-negative integers");
