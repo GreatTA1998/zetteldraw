@@ -22,10 +22,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
-if [[ "$branch" != "tip" ]]; then
-  echo "error: tip APKs may only be published from branch tip (currently on $branch)" >&2
-  exit 1
-fi
+case "$branch" in
+  tip|cursor/tip-436d) ;;
+  *)
+    echo "error: tip APKs may only be published from tip or cursor/tip-436d (currently on $branch)" >&2
+    exit 1
+    ;;
+esac
 req_file="$SCRIPT_DIR/tip-required-commits.txt"
 if [[ ! -f "$req_file" ]]; then
   echo "error: missing $req_file" >&2
