@@ -48,9 +48,22 @@ public final class PageRecordSmoke {
             File videoSession = stopped.sessionDir != null
                     ? stopped.sessionDir
                     : PageRecordPaths.sessionDir(app, "smoke-video");
+            File mic = stopped.audioAac;
+            long wall0 = stopped.wallStartMs;
+            long wall1 = stopped.wallEndMs;
+            // Host may push files/page-record/inject-narration.m4a (emulator -no-audio).
+            File inject = new File(root, "inject-narration.m4a");
+            if ((mic == null || !mic.isFile()) && inject.isFile() && inject.length() > 0) {
+                PageRecordPaths.ensureUnderRoot(root, inject);
+                mic = inject;
+                if (wall1 <= wall0) {
+                    wall0 = System.currentTimeMillis() - 1000L;
+                    wall1 = System.currentTimeMillis();
+                }
+            }
             PageVideoExporter.Result video = PageVideoExporter.export(
                     new PageVideoExporter.Request(strokes, 800, 600, 0f, videoSession, root,
-                            stopped.audioAac, stopped.wallStartMs, stopped.wallEndMs));
+                            mic, wall0, wall1));
             PageRecordSession.clear();
 
             File animSession = PageRecordPaths.sessionDir(app, "smoke-anim");

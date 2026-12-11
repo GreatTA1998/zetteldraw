@@ -38,10 +38,26 @@ fi
 "$ADB" install -r -t "$APK"
 "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
 
+# Inject a 440 Hz AAC so remux is verifiable even when the AVD was started
+# with -no-audio (MediaRecorder.start fails). Not the old 660 Hz synth path.
+INJECT="$OUT/inject-narration.m4a"
+ffmpeg -y -f lavfi -i "sine=frequency=440:duration=1.2" -c:a aac -b:a 64k -ac 1 -ar 16000 \
+  "$INJECT" >/dev/null 2>&1
+"$ADB" shell "run-as $PKG mkdir -p /data/data/$PKG/files/page-record"
+"$ADB" shell "run-as $PKG sh -c 'cat > /data/data/$PKG/files/page-record/inject-narration.m4a'" <"$INJECT"
+"$ADB" shell "run-as $PKG ls -la /data/data/$PKG/files/page-record/inject-narration.m4a"
+
 "$ADB" shell am force-stop "$PKG"
 "$ADB" shell am start -n "$PKG/.CanvasActivity" --ez zd_page_record_smoke true
-# Encode can take a while on TCG.
-sleep 25
+# Encode is slow under TCG; wait until ≥2 MP4s or timeout.
+for i in $(seq 1 40); do
+  n=$("$ADB" shell "run-as $PKG sh -c 'find /data/data/$PKG/files/page-record -name \"*.mp4\" 2>/dev/null | wc -l'" | tr -d '\r')
+  echo "waiting encode i=$i mp4s=${n:-0}"
+  if [[ "${n:-0}" -ge 2 ]]; then
+    break
+  fi
+  sleep 15
+done
 
 "$ADB" shell "run-as $PKG ls -la /data/data/$PKG/files/page-record" >"$OUT/listing.txt" 2>&1 || true
 "$ADB" shell "run-as $PKG sh -c 'cd /data/data/$PKG/files/page-record && tar cf - .' 2>/dev/null" \
@@ -81,22 +97,26 @@ with wave.open(path, "rb") as w:
 samples = array.array("h"); samples.frombytes(raw)
 if not samples:
     print("rms: empty"); raise SystemExit
-# Goertzel @ 660 Hz (old PageAudioSynth tone) vs broadband RMS.
-target = 660.0
-omega = 2 * math.pi * target / rate
-coeff = 2 * math.cos(omega)
-s_prev = s_prev2 = 0.0
-acc = 0.0
-for s in samples:
-    acc += s * s
-    s_prev2, s_prev = s_prev, s + coeff * s_prev - s_prev2
-power660 = s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2
+
+def goertzel(samples, rate, target):
+    omega = 2 * math.pi * target / rate
+    coeff = 2 * math.cos(omega)
+    s_prev = s_prev2 = 0.0
+    for s in samples:
+        s_prev2, s_prev = s_prev, s + coeff * s_prev - s_prev2
+    power = s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2
+    return math.sqrt(max(0.0, power)) / max(1.0, len(samples))
+
+acc = sum(s * s for s in samples)
 rms = math.sqrt(acc / len(samples))
-norm660 = math.sqrt(max(0.0, power660)) / max(1.0, len(samples))
-print(f"rms={rms:.1f} tone660_norm={norm660:.6f}")
-if norm660 > 500 and rms > 100:
+n660 = goertzel(samples, rate, 660.0)
+n440 = goertzel(samples, rate, 440.0)
+print(f"rms={rms:.1f} tone660_norm={n660:.6f} tone440_norm={n440:.6f}")
+if n660 > 500 and rms > 100 and n660 > n440 * 2:
     print("SYNTH_TONE_SUSPECT")
     sys.exit(3)
+if n440 > 50 and rms > 20:
+    print("INJECT_440_OK")
 PY
     status=$?
     if [[ $status -eq 3 ]]; then
@@ -109,6 +129,10 @@ echo "pulled → $OUT/pulled" | tee -a "$OUT/summary.md"
 echo "audio_ok=$AUDIO_OK synth_hit=$SYNTH_HIT" | tee -a "$OUT/summary.md"
 if [[ "$SYNTH_HIT" -ne 0 ]]; then
   echo "error: synthetic 660 Hz tone detected in MP4" >&2
+  exit 1
+fi
+if [[ "$AUDIO_OK" -eq 0 ]]; then
+  echo "error: expected at least one MP4 with an audio track (inject/mic)" >&2
   exit 1
 fi
 echo "Store docs: $STORE/docs/emulator-debug-setup.md" | tee -a "$OUT/summary.md"
