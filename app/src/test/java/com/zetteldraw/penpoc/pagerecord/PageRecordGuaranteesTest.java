@@ -29,9 +29,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Hard logical guarantees for the page-record PoC:
+ * Hard logical guarantees for page recording:
  * <ol>
- *   <li>Flag defaults off.</li>
  *   <li>Outputs stay under files/page-record/ (path escape rejected).</li>
  *   <li>Exporter API is stroke-snapshot only — no paper/sync types in signature.</li>
  *   <li>Gate swallows throwables into FAILED (never rethrows).</li>
@@ -46,14 +45,6 @@ public final class PageRecordGuaranteesTest {
     @Before
     public void setUp() {
         context = ApplicationProvider.getApplicationContext();
-        PageRecordPrefs.setEnabled(context, false);
-    }
-
-    @Test
-    public void flagDefaultsOff() {
-        Context fresh = ApplicationProvider.getApplicationContext();
-        fresh.getSharedPreferences(PageRecordPrefs.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
-        assertFalse(PageRecordPrefs.enabled(fresh));
     }
 
     @Test

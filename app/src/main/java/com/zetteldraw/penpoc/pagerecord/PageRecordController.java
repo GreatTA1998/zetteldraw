@@ -51,26 +51,4 @@ public final class PageRecordController {
         state.set(next);
         return next;
     }
-
-    /**
-     * DoodleAnimation-style silent stroke-replay MP4 (no mic). Isolated; read-only
-     * stroke snapshot; writes under page-record/ only.
-     */
-    public PageRecordState exportAnimation(Context context, List<InkRenderer.InkStroke> strokes,
-            int pageWidth, int pageHeight, float paperOrigin) {
-        state.set(PageRecordState.exporting());
-        Context app = context.getApplicationContext();
-        PageRecordState next = PageRecordGate.runIsolated(() -> {
-            File root = PageRecordPaths.root(app);
-            if (!root.isDirectory() && !root.mkdirs()) {
-                return PageRecordState.failed("page-record root");
-            }
-            File session = PageRecordPaths.sessionDir(app, "anim-" + UUID.randomUUID());
-            PageAnimationExporter.Result result = PageAnimationExporter.export(
-                    new PageVideoExporter.Request(strokes, pageWidth, pageHeight, paperOrigin, session, root));
-            return PageRecordState.done(result.mp4, true);
-        });
-        state.set(next);
-        return next;
-    }
 }
