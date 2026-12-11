@@ -135,7 +135,7 @@ describe("live writer lease", () => {
 
   it("blocks Hand off until backup is ready even after Prepare transfer", async () => {
     const { pool } = poolWithState(liveRow({ transfer_prepared_at: 100 }));
-    await expect(handOff(pool, "u1", false)).rejects.toThrow(/backup is not ready/i);
+    await expect(handOff(pool, "u1", false)).rejects.toThrow(/backup not ready/i);
   });
 
   it("Prepare transfer unlocks Hand off; new device can claim", async () => {

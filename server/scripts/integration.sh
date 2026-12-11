@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Brings up Postgres + MinIO + the sync service with docker compose, runs the
+# Brings up Postgres + the sync service with docker compose, runs the
 # push/pull round-trip test against it, and optionally the Android client's
 # end-to-end test (WITH_ANDROID=1), then tears the stack down.
 #

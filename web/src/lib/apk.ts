@@ -10,10 +10,17 @@ const ASSET_ALIASES = ["app-debug.apk"];
  * release.json, and a 5‑minute process cache stamped v245 while already
  * streaming the new body (split-brain on /apk).
  */
-const DEFAULT_MIRROR_APK =
-  "https://zetteldraw-tip.eltonlin1998.workers.dev/zetteldraw.apk";
-const DEFAULT_MIRROR_META =
-  "https://zetteldraw-tip.eltonlin1998.workers.dev/release.json";
+/**
+ * Tip Worker base — keep in lockstep with server/src/storage-config.ts DEFAULT_TIP_BASE.
+ * Override with ZD_APK_MIRROR_URL / ZD_APK_MIRROR_META_URL or TIP_BASE_URL.
+ */
+const TIP_BASE = (
+  process.env.TIP_BASE_URL ??
+  process.env.ZD_APK_MIRROR_BASE ??
+  "https://zetteldraw-tip.eltonlin1998.workers.dev"
+).replace(/\/$/, "");
+const DEFAULT_MIRROR_APK = `${TIP_BASE}/zetteldraw.apk`;
+const DEFAULT_MIRROR_META = `${TIP_BASE}/release.json`;
 
 const MIRROR_APK = process.env.ZD_APK_MIRROR_URL ?? DEFAULT_MIRROR_APK;
 const MIRROR_META = process.env.ZD_APK_MIRROR_META_URL ?? DEFAULT_MIRROR_META;

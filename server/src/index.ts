@@ -15,7 +15,6 @@ const pool = createPool(config.databaseUrl, config.databaseCaCert);
 const schemaVersion = await migrate(pool, config.migrationsDir);
 await migrateAccounts(pool, config.accountMigrationsDir);
 const storage = inkStorageFromConfig(config);
-await storage.ensureBucket?.();
 
 const auth = new AuthService({
   deviceTokens: config.deviceTokens,

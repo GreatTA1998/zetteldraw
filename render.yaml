@@ -18,8 +18,6 @@ services:
         value: "22"
       - key: DATABASE_CA_CERT
         value: certs/supabase-prod-ca-2021.crt
-      - key: S3_BUCKET
-        value: zetteldraw-ink
       - key: DEVICE_TOKENS
         sync: false
       - key: GOOGLE_CLIENT_IDS
@@ -32,13 +30,10 @@ services:
         value: "false"
       - key: DATABASE_URL
         sync: false
-      - key: S3_ENDPOINT
+      # R2 ink via workers/ink (required). Live secrets stay in the dashboard until cutover.
+      - key: INK_WORKER_URL
         sync: false
-      - key: S3_REGION
-        sync: false
-      - key: S3_ACCESS_KEY_ID
-        sync: false
-      - key: S3_SECRET_ACCESS_KEY
+      - key: INK_TOKEN
         sync: false
 
   # Web overview (Next.js) at zetteldraw.com. Talks to the sync server over its
