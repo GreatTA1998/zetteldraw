@@ -44,7 +44,7 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v256: page video recording PoC (experimental; flag off by default).
+        // Unified tip branch — bump versionCode on every tip ship.
         versionCode = 256
         versionName = "5.35"
         ndk {

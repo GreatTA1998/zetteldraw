@@ -3147,10 +3147,30 @@ public final class CanvasActivity extends Activity {
      * Settings → Prepare transfer: drain outbox then ack so web Hand off unlocks.
      * On-device only — never opens a browser / Custom Tab / WebView.
      */
+    /**
+     * Settings Compact / Prepare progress — same status line (not navbar, not a
+     * second snackbar formatter). Falls back to the bottom chip only if Settings closed.
+     */
+    private void settingsProgress(TextView statusLine, int generation, String message) {
+        if (message == null || message.isEmpty()) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (isDestroyed()) {
+                return;
+            }
+            if (generation == settingsGeneration) {
+                statusLine.setVisibility(View.VISIBLE);
+                statusLine.setText(message);
+            } else {
+                showFeedback(message, 120_000);
+            }
+        });
+    }
+
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
         statusLine.setVisibility(View.VISIBLE);
         statusLine.setText(R.string.settings_prepare_transfer_working);
-        showFeedback(getString(R.string.settings_prepare_transfer_working), 120_000);
         if (!prepareTransferInFlight.compareAndSet(false, true)) return;
         final int generation = settingsGeneration;
         prepare.setEnabled(false);
@@ -3164,20 +3184,8 @@ public final class CanvasActivity extends Activity {
                 store.ensureUnsyncedQueued();
                 SyncEngine.Result r = new SyncEngine(
                         store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis).prepareTransfer(line -> {
-                    if (line == null || line.isEmpty()) {
-                        return;
-                    }
-                    runOnUiThread(() -> {
-                        if (isDestroyed() || generation != settingsGeneration) {
-                            showFeedback(line, 120_000);
-                            return;
-                        }
-                        statusLine.setVisibility(View.VISIBLE);
-                        statusLine.setText(line);
-                        showFeedback(line, 120_000);
-                    });
-                });
+                        cfg, System::currentTimeMillis).prepareTransfer(line ->
+                        settingsProgress(statusLine, generation, line));
                 if (r.blockedAsNonWriter) {
                     blocked = true;
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
@@ -3248,12 +3256,8 @@ public final class CanvasActivity extends Activity {
                     String time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
                             .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
                     InkCompaction.Report r = ZettelData.repository(this).compactAndBackUp(
-                            cloud, deviceId + "/" + time, msg ->
-                            runOnUiThread(() -> {
-                                if (generation == settingsGeneration) {
-                                    statusLine.setText(msg);
-                                }
-                            }));
+                            cloud, deviceId + "/" + time,
+                            msg -> settingsProgress(statusLine, generation, msg));
                     ok = r.backedUp > 0;
                     if (ok) {
                         SyncConfig.markCompactBackupAt(CanvasActivity.this, System.currentTimeMillis());

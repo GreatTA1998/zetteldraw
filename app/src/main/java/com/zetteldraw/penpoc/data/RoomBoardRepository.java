@@ -1045,8 +1045,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public Map<String, File> localInkBlobFiles() {
-        HashMap<String, File> out = new HashMap<>();
+    public List<LocalInkBlob> localInkBlobs() {
+        ArrayList<LocalInkBlob> out = new ArrayList<>();
         synchronized (lock) {
             for (NotebookLogEntity row : dao.liveNotebookLogs()) {
                 if (row.deletedAt != null || row.conflictOf != null) {
@@ -1057,14 +1057,22 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                     continue;
                 }
                 try {
-                    String hash = InkFileStore.sha256File(file);
-                    out.put(hash, file);
+                    out.add(new LocalInkBlob(InkFileStore.sha256File(file), file, notebookLogLabel(row)));
                 } catch (IOException e) {
-                    LaunchLog.mark("localInkBlobFiles hash failed " + row.id + ": " + e.getMessage());
+                    LaunchLog.mark("localInkBlobs hash failed " + row.id + ": " + e.getMessage());
                 }
             }
         }
         return out;
+    }
+
+    /** Same label Compact &amp; Prepare show in Settings progress. */
+    private String notebookLogLabel(NotebookLogEntity row) {
+        if (row.notebookId == null) {
+            return "Scratchpad";
+        }
+        NotebookEntity notebook = dao.notebook(row.notebookId);
+        return notebook == null || notebook.title.isEmpty() ? row.notebookId : notebook.title;
     }
 
     @Override
@@ -1334,9 +1342,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         LinkedHashMap<String, String> labels = new LinkedHashMap<>();
         synchronized (lock) {
             for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                NotebookEntity notebook = row.notebookId == null ? null : dao.notebook(row.notebookId);
-                labels.put(row.id, row.notebookId == null ? "Scratchpad"
-                        : notebook == null || notebook.title.isEmpty() ? row.notebookId : notebook.title);
+                labels.put(row.id, notebookLogLabel(row));
             }
         }
         return new InkCompaction(sheetStore, ink, writer, uploader, progress).run(labels, cloudPrefix);
