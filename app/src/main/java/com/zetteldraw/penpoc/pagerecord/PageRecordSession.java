@@ -70,7 +70,7 @@ public final class PageRecordSession {
         return get().phase == Phase.RECORDING;
     }
 
-    /** Start session dir + best-effort mic. Mic failure → continue without mic. */
+    /** Start session dir + optional mic. Mic failure → continue silent (no fake tones). */
     public static PageRecordSession start(Context context) {
         synchronized (LOCK) {
             if (current.phase == Phase.RECORDING) {
@@ -85,7 +85,7 @@ public final class PageRecordSession {
                 }
                 String id = UUID.randomUUID().toString();
                 File dir = PageRecordPaths.sessionDir(app, id);
-                File aac = new File(dir, "narration.aac");
+                File aac = new File(dir, "narration.m4a");
                 PageRecordPaths.ensureUnderRoot(root, aac);
                 long t0 = System.currentTimeMillis();
                 MediaRecorder recorder = null;
@@ -93,7 +93,7 @@ public final class PageRecordSession {
                 try {
                     recorder = new MediaRecorder();
                     recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-                    recorder.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS);
+                    recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
                     recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
                     recorder.setAudioSamplingRate(16_000);
                     recorder.setAudioEncodingBitRate(64_000);
@@ -102,7 +102,7 @@ public final class PageRecordSession {
                     recorder.start();
                     mic = true;
                 } catch (Exception e) {
-                    Log.i(TAG, "mic unavailable; synthetic audio on export", e);
+                    Log.i(TAG, "mic unavailable; recording silent video", e);
                     releaseRecorder(recorder);
                     recorder = null;
                     if (aac.exists()) {

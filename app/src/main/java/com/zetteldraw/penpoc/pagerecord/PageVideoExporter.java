@@ -19,8 +19,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * DoodleVideo-style stroke-replay → H.264 MP4. Audio is best-effort AAC mux;
- * WAV sidecar is always written. Read-only strokes; writes under page-record/.
+ * DoodleVideo-style stroke-replay → H.264 MP4. Optional mic AAC is remuxed when
+ * present; otherwise the video is silent. Read-only strokes; writes under
+ * page-record/.
  */
 public final class PageVideoExporter {
     private static final String TAG = "zd-page-record";
@@ -36,26 +37,38 @@ public final class PageVideoExporter {
         public final float paperOrigin;
         public final File sessionDir;
         public final File root;
+        public final File micAudio;
+        public final long wallStartMs;
+        public final long wallEndMs;
 
         public Request(List<InkRenderer.InkStroke> strokes, int pageWidth, int pageHeight,
                 float paperOrigin, File sessionDir, File root) {
+            this(strokes, pageWidth, pageHeight, paperOrigin, sessionDir, root, null, 0L, 0L);
+        }
+
+        public Request(List<InkRenderer.InkStroke> strokes, int pageWidth, int pageHeight,
+                float paperOrigin, File sessionDir, File root, File micAudio,
+                long wallStartMs, long wallEndMs) {
             this.strokes = strokes == null ? new ArrayList<>() : new ArrayList<>(strokes);
             this.pageWidth = Math.max(2, pageWidth);
             this.pageHeight = Math.max(2, pageHeight);
             this.paperOrigin = paperOrigin;
             this.sessionDir = sessionDir;
             this.root = root;
+            this.micAudio = micAudio;
+            this.wallStartMs = wallStartMs;
+            this.wallEndMs = wallEndMs;
         }
     }
 
     public static final class Result {
         public final File mp4;
-        public final boolean syntheticAudio;
+        public final boolean micAudio;
         public final long durationMs;
 
-        Result(File mp4, boolean syntheticAudio, long durationMs) {
+        Result(File mp4, boolean micAudio, long durationMs) {
             this.mp4 = mp4;
-            this.syntheticAudio = syntheticAudio;
+            this.micAudio = micAudio;
             this.durationMs = durationMs;
         }
     }
@@ -68,10 +81,10 @@ public final class PageVideoExporter {
         if (!req.sessionDir.isDirectory() && !req.sessionDir.mkdirs()) {
             throw new IOException("session dir");
         }
-        PageStrokeTimeline timeline = PageStrokeTimeline.from(req.strokes);
+        PageStrokeTimeline timeline = req.wallEndMs > req.wallStartMs
+                ? PageStrokeTimeline.fromWallWindow(req.strokes, req.wallStartMs, req.wallEndMs)
+                : PageStrokeTimeline.from(req.strokes);
         long durationMs = Math.min(MAX_DURATION_MS, Math.max(500L, timeline.durationMs));
-        File wav = PageAudioSynth.writeWav(req.sessionDir, "audio.wav", timeline);
-        PageRecordPaths.ensureUnderRoot(req.root, wav);
 
         int width = even(Math.min(640, req.pageWidth));
         int height = even(Math.max(2, (int) (req.pageHeight * (width / (float) req.pageWidth))));
@@ -143,8 +156,6 @@ public final class PageVideoExporter {
                     if (eos) {
                         outputDone = true;
                     }
-                } else if (inputDone && outIx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                    // keep waiting briefly
                 }
             }
         } catch (RuntimeException e) {
@@ -171,11 +182,19 @@ public final class PageVideoExporter {
         if (!mp4.isFile() || mp4.length() < 32) {
             throw new IOException("empty mp4");
         }
-        File withAudio = PageAvMux.remuxOrNull(req.root, req.sessionDir, mp4, wav);
-        File finalMp4 = withAudio != null ? withAudio : mp4;
+        boolean mic = false;
+        File finalMp4 = mp4;
+        if (req.micAudio != null && req.micAudio.isFile() && req.micAudio.length() > 0) {
+            PageRecordPaths.ensureUnderRoot(req.root, req.micAudio);
+            File withAudio = PageAvMux.remuxOrNull(req.root, req.sessionDir, mp4, req.micAudio);
+            if (withAudio != null) {
+                finalMp4 = withAudio;
+                mic = true;
+            }
+        }
         Log.i(TAG, "exported " + finalMp4.getAbsolutePath() + " bytes=" + finalMp4.length()
-                + " wav=" + wav.getAbsolutePath() + " muxed=" + (withAudio != null));
-        return new Result(finalMp4, true, durationMs);
+                + " mic=" + mic);
+        return new Result(finalMp4, mic, durationMs);
     }
 
     private static int pickYuvColorFormat() {

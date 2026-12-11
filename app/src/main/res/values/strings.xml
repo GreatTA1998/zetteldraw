@@ -133,13 +133,22 @@
     <string name="settings_ui_bold">Bold text</string>
     <string name="page_record_start">Record</string>
     <string name="page_record_stop">Stop</string>
+    <string name="page_record_animate">Animate</string>
     <string name="page_record_export">Share page video</string>
     <string name="page_record_recording_mic">Recording… draw, then tap Stop</string>
-    <string name="page_record_recording_synth">Recording (no mic — synthetic audio)… draw, then tap Stop</string>
+    <string name="page_record_recording_silent">Recording (silent — mic denied)… draw, then tap Stop</string>
     <string name="page_record_stopped">Stopped — exporting…</string>
     <string name="page_record_working">Exporting page video…</string>
+    <string name="page_record_anim_working">Exporting page animation…</string>
     <string name="page_record_done">Page video ready</string>
-    <string name="page_record_synthetic_audio">Page video ready (synthetic audio)</string>
+    <string name="page_record_done_silent">Page video ready (silent — no mic)</string>
+    <string name="page_record_anim_done">Page animation ready</string>
     <string name="page_record_not_ready">Page is still loading — try again in a moment.</string>
     <string name="page_record_failed">Couldn’t export page video: %1$s</string>
+    <string name="page_record_preview_play">Play</string>
+    <string name="page_record_preview_pause">Pause</string>
+    <string name="page_record_preview_share">Share</string>
+    <string name="page_record_preview_delete">Delete</string>
+    <string name="page_record_preview_rerecord">Re-record</string>
+    <string name="page_record_preview_close">Close</string>
 </resources>

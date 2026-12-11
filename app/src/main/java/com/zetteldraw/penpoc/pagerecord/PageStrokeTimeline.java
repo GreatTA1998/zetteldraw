@@ -80,6 +80,41 @@ public final class PageStrokeTimeline {
         return new PageStrokeTimeline(copy, t0, start, end, duration);
     }
 
+    /**
+     * Wall-clock window for a live Record session: ink already present before
+     * {@code wallStartMs} is fully visible from t=0; strokes drawn during the
+     * window appear as their absolute timestamps advance — same clock as mic.
+     */
+    public static PageStrokeTimeline fromWallWindow(List<InkRenderer.InkStroke> strokes,
+            long wallStartMs, long wallEndMs) {
+        List<InkRenderer.InkStroke> copy = strokes == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(strokes));
+        long duration = Math.max(500L, wallEndMs - wallStartMs);
+        int n = copy.size();
+        long[] start = new long[n];
+        long[] end = new long[n];
+        for (int i = 0; i < n; i++) {
+            InkRenderer.InkStroke s = copy.get(i);
+            if (s.points.isEmpty()) {
+                start[i] = 0L;
+                end[i] = 0L;
+                continue;
+            }
+            long s0 = s.points.get(0).timestamp - wallStartMs;
+            long s1 = s.points.get(s.points.size() - 1).timestamp - wallStartMs;
+            if (s1 < 0L) {
+                // Fully drawn before record started.
+                start[i] = 0L;
+                end[i] = 0L;
+            } else {
+                start[i] = Math.max(0L, s0);
+                end[i] = Math.max(start[i] + 1L, Math.min(duration, Math.max(s1, start[i] + 1L)));
+            }
+        }
+        return new PageStrokeTimeline(copy, wallStartMs, start, end, duration);
+    }
+
     public int strokeCount() {
         return strokes.size();
     }
@@ -93,7 +128,7 @@ public final class PageStrokeTimeline {
         ArrayList<InkRenderer.InkStroke> out = new ArrayList<>();
         for (int i = 0; i < strokes.size(); i++) {
             if (tMs < strokeStartMs[i]) {
-                break;
+                continue;
             }
             InkRenderer.InkStroke full = strokes.get(i);
             if (tMs >= strokeEndMs[i]) {
@@ -106,16 +141,6 @@ public final class PageStrokeTimeline {
             }
         }
         return out;
-    }
-
-    /** True while any stroke is actively drawing at {@code tMs}. */
-    public boolean strokeActiveAt(long tMs) {
-        for (int i = 0; i < strokeStartMs.length; i++) {
-            if (tMs >= strokeStartMs[i] && tMs <= strokeEndMs[i]) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean hasWallSpan(List<InkRenderer.InkStroke> strokes, long t0) {

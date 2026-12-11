@@ -35,6 +35,7 @@ import java.util.List;
  *   <li>Exporter API is stroke-snapshot only — no paper/sync types in signature.</li>
  *   <li>Gate swallows throwables into FAILED (never rethrows).</li>
  *   <li>Timeline is read-only on stroke timestamps (no .zdl writes).</li>
+ *   <li>No synthetic tone fallback (PageAudioSynth deleted).</li>
  * </ol>
  */
 @RunWith(RobolectricTestRunner.class)
@@ -52,8 +53,8 @@ public final class PageRecordGuaranteesTest {
         File root = PageRecordPaths.root(context);
         File session = PageRecordPaths.sessionDir(context, "sess-a");
         assertTrue(PageRecordPaths.isUnderRoot(root, session));
-        File wav = new File(session, "audio.wav");
-        assertTrue(PageRecordPaths.isUnderRoot(root, wav));
+        File mic = new File(session, "narration.m4a");
+        assertTrue(PageRecordPaths.isUnderRoot(root, mic));
 
         File escape = new File(context.getFilesDir(), "ink/evil.zdl");
         assertFalse(PageRecordPaths.isUnderRoot(root, escape));
@@ -90,7 +91,6 @@ public final class PageRecordGuaranteesTest {
                 assertFalse("exporter must not take " + n, n.contains("RoomBoardRepository"));
             }
         }
-        // Request fields are only stroke list + geometry + dirs.
         assertEquals(List.class, PageVideoExporter.Request.class.getField("strokes").getType());
         assertEquals(int.class, PageVideoExporter.Request.class.getField("pageWidth").getType());
         assertEquals(File.class, PageVideoExporter.Request.class.getField("sessionDir").getType());
@@ -117,15 +117,27 @@ public final class PageRecordGuaranteesTest {
         assertTrue(timeline.durationMs >= 40L);
         List<InkRenderer.InkStroke> early = timeline.visibleAt(0L);
         assertTrue(early.size() <= strokes.size());
-        // Original list unchanged (same ids / point counts).
         assertEquals(8, strokes.get(0).points.size());
         assertEquals(5, strokes.get(1).points.size());
     }
 
     @Test
+    public void wallWindowKeepsPreSessionInkVisible() {
+        List<InkRenderer.InkStroke> strokes = new ArrayList<>();
+        strokes.add(timedStroke(10f, 20f, 1_000L, 4));
+        strokes.add(timedStroke(40f, 80f, 5_200L, 4));
+        PageStrokeTimeline timeline = PageStrokeTimeline.fromWallWindow(strokes, 5_000L, 6_000L);
+        assertEquals(1_000L, timeline.durationMs);
+        List<InkRenderer.InkStroke> atStart = timeline.visibleAt(0L);
+        assertEquals(1, atStart.size());
+        assertEquals(4, atStart.get(0).points.size());
+        List<InkRenderer.InkStroke> mid = timeline.visibleAt(250L);
+        assertTrue(mid.size() >= 1);
+    }
+
+    @Test
     public void controllerFailureDoesNotThrow() {
         PageRecordController controller = new PageRecordController();
-        // Impossible geometry still must return FAILED, not throw.
         PageRecordState state = PageRecordGate.runIsolated(() -> {
             throw new IOException("forced");
         });
@@ -134,15 +146,13 @@ public final class PageRecordGuaranteesTest {
     }
 
     @Test
-    public void syntheticWavLivesUnderSessionDir() throws Exception {
-        File root = PageRecordPaths.root(context);
-        File session = PageRecordPaths.sessionDir(context, "wav-sess");
-        PageStrokeTimeline timeline = PageStrokeTimeline.from(
-                java.util.Collections.singletonList(TestInk.stroke(1f, 1f, 4)));
-        File wav = PageAudioSynth.writeWav(session, "audio.wav", timeline);
-        assertTrue(wav.isFile());
-        assertTrue(PageRecordPaths.isUnderRoot(root, wav));
-        assertTrue(wav.length() > 44);
+    public void syntheticToneClassRemoved() {
+        try {
+            Class.forName("com.zetteldraw.penpoc.pagerecord.PageAudioSynth");
+            fail("PageAudioSynth must stay deleted");
+        } catch (ClassNotFoundException expected) {
+            assertNotNull(expected);
+        }
     }
 
     @Test

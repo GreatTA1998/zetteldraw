@@ -17,14 +17,14 @@ public final class PageRecordState {
     public final Phase phase;
     public final File outputMp4;
     public final String message;
-    /** True when video used a generated tone track instead of a mic capture. */
-    public final boolean syntheticAudio;
+    /** True when the MP4 includes a real mic narration track. */
+    public final boolean micAudio;
 
-    private PageRecordState(Phase phase, File outputMp4, String message, boolean syntheticAudio) {
+    private PageRecordState(Phase phase, File outputMp4, String message, boolean micAudio) {
         this.phase = phase;
         this.outputMp4 = outputMp4;
         this.message = message;
-        this.syntheticAudio = syntheticAudio;
+        this.micAudio = micAudio;
     }
 
     public static PageRecordState idle() {
@@ -35,8 +35,8 @@ public final class PageRecordState {
         return new PageRecordState(Phase.EXPORTING, null, null, false);
     }
 
-    public static PageRecordState done(File mp4, boolean syntheticAudio) {
-        return new PageRecordState(Phase.DONE, mp4, null, syntheticAudio);
+    public static PageRecordState done(File mp4, boolean micAudio) {
+        return new PageRecordState(Phase.DONE, mp4, null, micAudio);
     }
 
     public static PageRecordState failed(String message) {

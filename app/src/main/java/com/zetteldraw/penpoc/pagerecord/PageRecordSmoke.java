@@ -15,6 +15,9 @@ import java.util.List;
  * Debug-only end-to-end smoke: synthetic strokes (never written to .zdl) →
  * DoodleVideo MP4 + DoodleAnimation MP4 under page-record/. Invoked via
  * {@code am start … --ez zd_page_record_smoke true}.
+ *
+ * <p>When RECORD_AUDIO is granted, briefly opens a live mic session so the
+ * video path remuxes a real AAC track (may be silence on emulator).
  */
 public final class PageRecordSmoke {
     private static final String TAG = "zd-page-record-smoke";
@@ -33,19 +36,33 @@ public final class PageRecordSmoke {
             if (!root.isDirectory() && !root.mkdirs()) {
                 return PageRecordState.failed("root");
             }
-            File videoSession = PageRecordPaths.sessionDir(app, "smoke-video");
+
+            PageRecordSession.clear();
+            PageRecordSession.start(app);
+            try {
+                Thread.sleep(700L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            PageRecordSession stopped = PageRecordSession.stop();
+            File videoSession = stopped.sessionDir != null
+                    ? stopped.sessionDir
+                    : PageRecordPaths.sessionDir(app, "smoke-video");
             PageVideoExporter.Result video = PageVideoExporter.export(
-                    new PageVideoExporter.Request(strokes, 800, 600, 0f, videoSession, root));
+                    new PageVideoExporter.Request(strokes, 800, 600, 0f, videoSession, root,
+                            stopped.audioAac, stopped.wallStartMs, stopped.wallEndMs));
+            PageRecordSession.clear();
+
             File animSession = PageRecordPaths.sessionDir(app, "smoke-anim");
             PageAnimationExporter.Result anim = PageAnimationExporter.export(
                     new PageVideoExporter.Request(strokes, 800, 600, 0f, animSession, root));
             String msg = "video=" + video.mp4.getAbsolutePath()
                     + " bytes=" + video.mp4.length()
-                    + " synthAudio=" + video.syntheticAudio
+                    + " micAudio=" + video.micAudio
                     + " anim=" + anim.mp4.getAbsolutePath()
                     + " bytes=" + anim.mp4.length();
             Log.i(TAG, msg);
-            return PageRecordState.done(video.mp4, true);
+            return PageRecordState.done(video.mp4, video.micAudio);
         }).phase == PageRecordState.Phase.DONE
                 ? "ok"
                 : "failed";
@@ -54,9 +71,10 @@ public final class PageRecordSmoke {
     /** In-memory strokes only — never appended to NotebookPaper. */
     static List<InkRenderer.InkStroke> sampleStrokes() {
         ArrayList<InkRenderer.InkStroke> out = new ArrayList<>();
-        out.add(line(40f, 80f, 1_000L, 12));
-        out.add(line(60f, 200f, 1_400L, 16));
-        out.add(line(120f, 320f, 2_000L, 10));
+        long t0 = System.currentTimeMillis();
+        out.add(line(40f, 80f, t0, 12));
+        out.add(line(60f, 200f, t0 + 400L, 16));
+        out.add(line(120f, 320f, t0 + 900L, 10));
         return out;
     }
 

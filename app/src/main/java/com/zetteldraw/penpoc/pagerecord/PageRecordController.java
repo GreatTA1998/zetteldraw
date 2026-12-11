@@ -22,9 +22,8 @@ public final class PageRecordController {
     }
 
     /**
-     * Export stroke-replay MP4 with synthetic audio sidecar muxed in. Safe to
-     * call off the main thread. Isolates all failures. Reuses a STOPPED live
-     * session dir when present so narration sidecar stays beside the MP4.
+     * Export stroke-replay MP4; muxes live-session mic when present. Safe off
+     * the main thread. Isolates all failures.
      */
     public PageRecordState exportPage(Context context, List<InkRenderer.InkStroke> strokes,
             int pageWidth, int pageHeight, float paperOrigin) {
@@ -37,16 +36,43 @@ public final class PageRecordController {
             }
             PageRecordSession live = PageRecordSession.get();
             File session;
+            File mic = null;
+            long wall0 = 0L;
+            long wall1 = 0L;
             if (live.phase == PageRecordSession.Phase.STOPPED && live.sessionDir != null) {
                 session = live.sessionDir;
                 PageRecordPaths.ensureUnderRoot(root, session);
+                mic = live.audioAac;
+                wall0 = live.wallStartMs;
+                wall1 = live.wallEndMs;
             } else {
                 session = PageRecordPaths.sessionDir(app, UUID.randomUUID().toString());
             }
             PageVideoExporter.Result result = PageVideoExporter.export(
-                    new PageVideoExporter.Request(strokes, pageWidth, pageHeight, paperOrigin, session, root));
+                    new PageVideoExporter.Request(strokes, pageWidth, pageHeight, paperOrigin,
+                            session, root, mic, wall0, wall1));
             PageRecordSession.clear();
-            return PageRecordState.done(result.mp4, result.syntheticAudio);
+            return PageRecordState.done(result.mp4, result.micAudio);
+        });
+        state.set(next);
+        return next;
+    }
+
+    /** Silent stroke-by-stroke animation MP4 (DoodleAnimation-style). */
+    public PageRecordState exportAnimation(Context context, List<InkRenderer.InkStroke> strokes,
+            int pageWidth, int pageHeight, float paperOrigin) {
+        state.set(PageRecordState.exporting());
+        Context app = context.getApplicationContext();
+        PageRecordState next = PageRecordGate.runIsolated(() -> {
+            File root = PageRecordPaths.root(app);
+            if (!root.isDirectory() && !root.mkdirs()) {
+                return PageRecordState.failed("page-record root");
+            }
+            File session = PageRecordPaths.sessionDir(app, UUID.randomUUID().toString());
+            PageAnimationExporter.Result result = PageAnimationExporter.export(
+                    new PageVideoExporter.Request(strokes, pageWidth, pageHeight, paperOrigin,
+                            session, root));
+            return PageRecordState.done(result.mp4, false);
         });
         state.set(next);
         return next;
