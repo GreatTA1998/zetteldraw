@@ -2884,9 +2884,7 @@ public final class CanvasActivity extends Activity {
         addSettingsAction(box, buildUiSizeSection(), dp(8));
 
         // Experimental page video — off by default; does not alter ink/sync paths.
-        CheckBox pageRecordToggle = new CheckBox(this);
-        pageRecordToggle.setText(R.string.settings_page_record);
-        pageRecordToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        CheckBox pageRecordToggle = inkCheck(R.string.settings_page_record);
         pageRecordToggle.setChecked(PageRecordPrefs.enabled(this));
         pageRecordToggle.setOnCheckedChangeListener((v, on) -> PageRecordPrefs.setEnabled(this, on));
         addSettingsAction(box, pageRecordToggle, dp(8));
@@ -3080,16 +3078,24 @@ public final class CanvasActivity extends Activity {
         rowLp.topMargin = dp(2);
         section.addView(row, rowLp);
 
-        CheckBox bold = new CheckBox(this);
-        bold.setText(R.string.settings_ui_bold);
-        bold.setTextColor(Color.BLACK);
-        bold.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        CheckBox bold = inkCheck(R.string.settings_ui_bold);
         bold.setChecked(UiScale.bold(this));
-        bold.setMinHeight(dp(44));
-        bold.setPadding(0, dp(2), 0, 0);
         bold.setOnCheckedChangeListener((b, on) -> applyUiChrome(UiScale.load(this), on));
         section.addView(bold, matchWrap());
         return section;
+    }
+
+    /** Shared e-ink CheckBox style for every toggle. */
+    private CheckBox inkCheck(int labelRes) {
+        CheckBox box = new CheckBox(this);
+        box.setText(labelRes);
+        box.setTextColor(Color.BLACK);
+        box.setButtonTintList(ColorStateList.valueOf(Color.BLACK));
+        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.setIncludeFontPadding(false);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setMinHeight(dp(44));
+        return box;
     }
 
     /** Persist size and/or bold, recreate so {@link UiScale#wrap} reapplies. */
