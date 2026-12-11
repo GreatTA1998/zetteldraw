@@ -1,0 +1,16 @@
+# Commits that must be ancestors of tip HEAD before publish-tip-apk.sh runs.
+# One SHA (or SHA + comment) per line. # comments and blank lines ignored.
+e232e11c7452859315dc3906818186cc4e1be118  # v255 Prepare held_logs / zombie tombstone (Render)
+9c505ad5d04681274ea71108f4c9ea85bac34ee9  # v254 conflict missing-blob skip + upload progress
+06639eac545ea1ff5e1a4c8627cc0d4e87fd71e9  # #83 Sync Worker
+f7a6bb823e9950af4558d0924576072b8679891e  # #84 tip SYNC_URL → Worker
+ee279ce2b16cce5e97019af59333bbfc085ceb93  # #85 settings dialog height
+79b37de83692f917a35e9e1ff4e6d0569b306144  # #86 install-tip.sh
+71de166147f5812c38c0a5de6e9104d64271c5da  # #91 page video PoC
+2c4376f4044bec55e342384d8878e16292a83c3f  # #82 tip: web Ready .zdl paint
+dfd07ae641410bf62e7f13cbcda85e98e82f13c8  # #87 BlobStore iface
+f4ee69fe8041d6dcd1860cbf9bb841af837f57a9  # #88 BlobStore wire
+dc2498b5c138147e0968a45592d5260ff7f04e0b  # #89 BlobStore delete S3
+eeb2d98884ff80fa08b57bf7e43d262f4f49d1f0  # #90 ZDL single source
+3e92425dd9efb23707a721f56c951b8fe404f526  # #92 Prepare progress naming
+7e5afc9d44bf42bd6a7079c9ab608c41973b065e  # #54 RLS page_links / account_migrations

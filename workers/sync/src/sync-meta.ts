@@ -1,10 +1,13 @@
 // @ts-nocheck — postgres.js pool/tx generics; behavior matches server sync.ts.
 import type postgres from "postgres";
+import { planPrepareReconcile } from "./prepare-plan";
+export { planPrepareReconcile } from "./prepare-plan";
 
 export const PUSH_LOCK = 42_4242;
 export const INLINE_BLOB_MAX_BYTES = 256 * 1024;
 
-export type { InkStore } from "./ink";
+import type { InkStore } from "./ink";
+export type { InkStore };
 
 type Sql = ReturnType<typeof postgres>;
 type Tx = Parameters<Parameters<Sql["begin"]>[0]>[0];
@@ -487,7 +490,14 @@ export async function pullMeta(
     blobs[hash] = bytesToB64(bytes);
   };
   for (const row of logs) {
-    if (row.ink_hash && row.deleted_at === null) await loadBlob(row.ink_hash, "notebook_log", row.id);
+    if (!row.ink_hash || row.deleted_at !== null) continue;
+    // Conflict shelves are history. After storage cutover their bytes may be gone;
+    // never block live pull / Prepare on them. Restore-critical paths only use
+    // conflict_of IS NULL (backup-status / Ready cover).
+    if (row.conflict_of != null) {
+      if (!(await store.has(row.ink_hash))) continue;
+    }
+    await loadBlob(row.ink_hash, "notebook_log", row.id);
   }
 
   return {
@@ -500,4 +510,146 @@ export async function pullMeta(
     links,
     blobs,
   };
+}
+
+/** Live Ready log the Boox still holds on disk (Prepare SoT). */
+export interface HeldLiveLog {
+  id: string;
+  ink_hash: string;
+}
+
+type LiveOwnedLog = {
+  id: string;
+  ink_hash: string;
+  ink_bytes: number | null;
+  notebook_id: string | null;
+  slice_height: number | null;
+  conflict_of: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+async function loadLiveOwnedLogs(sql: Sql, scope: SyncScope): Promise<LiveOwnedLog[]> {
+  const logOwn = ownedByUser("notebook_logs", "l", 1);
+  return sql.unsafe<LiveOwnedLog[]>(
+    `SELECT l.id, l.ink_hash, l.ink_bytes, l.notebook_id, l.slice_height, l.conflict_of,
+            l.created_at, l.updated_at
+     FROM notebook_logs l
+     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL
+       AND ${logOwn}`,
+    [scope.userId],
+  );
+}
+
+/**
+ * Tombstone live Ready rows whose ink bytes are gone from object storage.
+ * Older tip without held_logs.
+ */
+export async function tombstoneUnreadableLiveLogs(
+  sql: Sql,
+  store: InkStore,
+  scope: SyncScope,
+  now = Date.now(),
+): Promise<number> {
+  let tombstoned = 0;
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(${PUSH_LOCK})`;
+    const live = await loadLiveOwnedLogs(tx as unknown as Sql, scope);
+    for (const row of live) {
+      if (await store.has(row.ink_hash)) continue;
+      await upsert(tx, "notebook_logs", LOG_COLS, {
+        id: row.id,
+        notebook_id: row.notebook_id,
+        ink_hash: row.ink_hash,
+        ink_bytes: row.ink_bytes,
+        slice_height: row.slice_height,
+        conflict_of: row.conflict_of,
+        created_at: row.created_at,
+        updated_at: now,
+        deleted_at: now,
+      });
+      tombstoned++;
+    }
+  });
+  return tombstoned;
+}
+
+/**
+ * Align cloud live Ready cover to what the live Boox holds after R2 cutover.
+ * Device files remain SoT; cloud rows the device does not hold never block Prepare.
+ */
+export async function reconcilePrepareLiveLogs(
+  sql: Sql,
+  store: InkStore,
+  scope: SyncScope,
+  held: HeldLiveLog[],
+  now = Date.now(),
+): Promise<{ held: number; aligned: number; tombstoned: number }> {
+  if (!Array.isArray(held) || held.length === 0) {
+    throw new BadRequest(
+      "No Ready notebooks on this device to hand off. Open a notebook, then Prepare transfer again.",
+    );
+  }
+  const heldById = new Map<string, string>();
+  for (const row of held) {
+    const id = typeof row?.id === "string" ? row.id.trim().toLowerCase() : "";
+    const hash = typeof row?.ink_hash === "string" ? row.ink_hash.trim().toLowerCase() : "";
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ||
+      !/^[0-9a-f]{64}$/.test(hash)
+    ) {
+      throw new BadRequest("held_logs entries need id (uuid) and ink_hash (sha256)");
+    }
+    heldById.set(id, hash);
+  }
+  for (const hash of new Set(heldById.values())) {
+    if (!(await store.has(hash))) {
+      throw new BadRequest(
+        `Held ink not in cloud yet (${hash.slice(0, 12)}…). Keep Wi‑Fi on and try Prepare transfer again.`,
+      );
+    }
+  }
+
+  let aligned = 0;
+  let tombstoned = 0;
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(${PUSH_LOCK})`;
+    const live = await loadLiveOwnedLogs(tx as unknown as Sql, scope);
+    const plan = planPrepareReconcile(
+      live.map((r) => ({ id: r.id, ink_hash: r.ink_hash })),
+      heldById,
+    );
+    const byId = new Map(live.map((r) => [r.id, r]));
+    for (const a of plan.align) {
+      const row = byId.get(a.id)!;
+      await upsert(tx, "notebook_logs", LOG_COLS, {
+        id: row.id,
+        notebook_id: row.notebook_id,
+        ink_hash: a.ink_hash,
+        ink_bytes: row.ink_bytes,
+        slice_height: row.slice_height,
+        conflict_of: null,
+        created_at: row.created_at,
+        updated_at: now,
+        deleted_at: null,
+      });
+      aligned++;
+    }
+    for (const id of plan.tombstone) {
+      const row = byId.get(id)!;
+      await upsert(tx, "notebook_logs", LOG_COLS, {
+        id: row.id,
+        notebook_id: row.notebook_id,
+        ink_hash: row.ink_hash,
+        ink_bytes: row.ink_bytes,
+        slice_height: row.slice_height,
+        conflict_of: row.conflict_of,
+        created_at: row.created_at,
+        updated_at: now,
+        deleted_at: now,
+      });
+      tombstoned++;
+    }
+  });
+  return { held: heldById.size, aligned, tombstoned };
 }

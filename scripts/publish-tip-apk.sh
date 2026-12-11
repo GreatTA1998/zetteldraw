@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Publish the tip APK to the durable R2 tip mirror (required) and optionally GitHub.
 #
+# Tips are ONLY built/published from the `tip` branch. Other PRs merge into tip;
+# never tip a feature branch alone. See docs/tip-branch.md and
+# scripts/tip-required-commits.txt (ancestors checked below).
+#
 # Required:
 #   TIP_TAG          e.g. v195
 #   TIP_APK          path to debug-signed zetteldraw.apk (assembleDebug / app/debug.keystore)
@@ -13,6 +17,28 @@
 #   https://zetteldraw-tip.eltonlin1998.workers.dev/{zetteldraw.apk,release.json}
 # Intended after NS cutover: https://tip.zetteldraw.com/…
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+if [[ "$branch" != "tip" ]]; then
+  echo "error: tip APKs may only be published from branch tip (currently on $branch)" >&2
+  exit 1
+fi
+req_file="$SCRIPT_DIR/tip-required-commits.txt"
+if [[ ! -f "$req_file" ]]; then
+  echo "error: missing $req_file" >&2
+  exit 1
+fi
+while read -r sha _rest; do
+  [[ -z "${sha:-}" || "$sha" == \#* ]] && continue
+  if ! git -C "$REPO_ROOT" merge-base --is-ancestor "$sha" HEAD; then
+    echo "error: required tip commit $sha is not an ancestor of HEAD" >&2
+    exit 1
+  fi
+done < "$req_file"
+echo "tip branch + required commits ok"
 
 TIP_TAG="${TIP_TAG:?TIP_TAG required (e.g. v195)}"
 TIP_APK="${TIP_APK:?TIP_APK required}"

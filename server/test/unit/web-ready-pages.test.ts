@@ -220,7 +220,8 @@ describe("web Ready page list", () => {
 
   it("does not swallow storage get failures as empty pages", async () => {
     const notebookId = "11111111-1111-1111-1111-111111111111";
-    const hash = "cd".repeat(32);
+    // Unique hash — process-local sliceIndexByHash must not hit an earlier Ready fixture.
+    const hash = "11".repeat(32);
     const pool = {
       query: async (sql: string) => {
         if (sql.includes("FROM notebooks n WHERE n.id")) {

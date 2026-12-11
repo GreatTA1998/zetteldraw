@@ -8,7 +8,16 @@ import {
 import { backupStatus } from "./backup";
 import { handoffHtml } from "./handoff-page";
 import { R2InkStore, SHA256, sha256Hex } from "./ink";
-import { logHeads, pullMeta, pushMeta, type PushBody } from "./sync-meta";
+import {
+  BadRequest,
+  logHeads,
+  pullMeta,
+  pushMeta,
+  reconcilePrepareLiveLogs,
+  tombstoneUnreadableLiveLogs,
+  type HeldLiveLog,
+  type PushBody,
+} from "./sync-meta";
 import {
   SCHEMA_VERSION,
   NotLiveWriter,
@@ -58,6 +67,21 @@ function userId(p: Principal | undefined): string | null {
 
 async function readJson(req: Request): Promise<unknown> {
   return req.json();
+}
+
+/** Optional Prepare SoT list from tip v255+. Null = older tip (tombstone unreadable only). */
+function parseHeldLogs(raw: unknown): HeldLiveLog[] | null {
+  if (raw == null) return null;
+  if (!Array.isArray(raw)) throw new BadRequest("held_logs must be an array");
+  return raw.map((row, i) => {
+    if (!row || typeof row !== "object") throw new BadRequest(`held_logs[${i}] must be an object`);
+    const id = typeof (row as { id?: unknown }).id === "string" ? (row as { id: string }).id.trim() : "";
+    const ink_hash =
+      typeof (row as { ink_hash?: unknown }).ink_hash === "string"
+        ? (row as { ink_hash: string }).ink_hash.trim()
+        : "";
+    return { id, ink_hash };
+  });
 }
 
 export default {
@@ -149,14 +173,39 @@ export default {
 
       if (request.method === "POST" && path === "/sync/prepare-transfer") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const body = (await readJson(request)) as { device_id?: unknown; device_label?: unknown };
+        const body = (await readJson(request)) as {
+          device_id?: unknown;
+          device_label?: unknown;
+          held_logs?: unknown;
+        };
         const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
         const deviceLabel = typeof body.device_label === "string" ? body.device_label.trim() : "";
         if (!deviceId) return finish(json({ error: "bad_request", message: "device_id is required" }, 400));
-        const backup = await backupStatus(sql, ink, uid);
         try {
-          const status = await prepareTransfer(sql, uid, deviceId, deviceLabel, backup.ready_for_device_restore);
-          return finish(json({ ok: true, ...status }));
+          const held = parseHeldLogs(body.held_logs);
+          // Boox SoT: drop cloud live Ready rows whose bytes are gone, or fully
+          // align to held_logs when the tip sends them. Cloud rows the device
+          // does not hold must never block Prepare.
+          const reconcile = held
+            ? await reconcilePrepareLiveLogs(sql, ink, { kind: "user", userId: uid }, held)
+            : {
+                held: 0,
+                aligned: 0,
+                tombstoned: await tombstoneUnreadableLiveLogs(sql, ink, { kind: "user", userId: uid }),
+              };
+          const backup = await backupStatus(sql, ink, uid);
+          if (!backup.ready_for_device_restore) {
+            const missing = backup.missing.length;
+            throw new BadRequest(
+              missing > 0
+                ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
+                : backup.boards_with_ink > 0
+                  ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
+                  : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
+            );
+          }
+          const status = await prepareTransfer(sql, uid, deviceId, deviceLabel, true);
+          return finish(json({ ok: true, ...status, backup, reconcile }));
         } catch (e) {
           if (e instanceof NotLiveWriter) {
             return finish(json({ error: "not_live_writer", message: e.message }, 403));
