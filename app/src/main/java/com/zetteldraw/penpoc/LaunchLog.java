@@ -20,13 +20,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Always-on launch timeline: what happened, in ms since the process started,
  * kept in a small ring-buffer file ({@code files/launch-log.txt}, the last
  * {@link #MAX_LINES} lines across launches). Callers never wait for disk:
- * lines are appended on one background thread. Long-press the Scratchpad
- * icon to read it; sync uploads it.
+ * lines are appended on one background thread. Open it from Settings →
+ * Launch log; sync uploads it.
  */
 public final class LaunchLog {
     private static final String TAG = "zd-launch";
@@ -102,6 +104,25 @@ public final class LaunchLog {
         }
     }
 
+    /** The process is dying: past the per-launch cap, and on disk with every earlier line before this returns. */
+    public static void fatal(String event) {
+        String line = "+" + sinceStart() + " ms" + thread() + " FATAL " + event;
+        Log.e(TAG, line);
+        Future<?> flushed;
+        synchronized (lock) {
+            current.add(line);
+            if (io == null) {
+                return;
+            }
+            flushed = io.submit(LaunchLog::appendNew);
+        }
+        try {
+            flushed.get(2, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "fatal line not flushed", e);
+        }
+    }
+
     /** Records {@code event} the first time {@code key} is seen in this launch. */
     public static void once(String key, String event) {
         synchronized (lock) {
@@ -119,16 +140,10 @@ public final class LaunchLog {
     /** This launch, then the earlier ones, newest first; for the on-device viewer. */
     public static String forViewer(int earlierLaunches) {
         synchronized (lock) {
-            StringBuilder out = new StringBuilder();
-            for (String line : current) {
-                out.append(line).append('\n');
-            }
+            StringBuilder out = new StringBuilder(join(current));
             List<List<String>> launches = splitLaunches(earlier);
             for (int i = launches.size() - 1, shown = 0; i >= 0 && shown < earlierLaunches; i--, shown++) {
-                out.append('\n');
-                for (String line : launches.get(i)) {
-                    out.append(line).append('\n');
-                }
+                out.append('\n').append(join(launches.get(i)));
             }
             return out.toString();
         }
@@ -137,15 +152,16 @@ public final class LaunchLog {
     /** The whole ring buffer (earlier launches, then this one), oldest first; for upload. */
     public static String all() {
         synchronized (lock) {
-            StringBuilder out = new StringBuilder();
-            for (String line : earlier) {
-                out.append(line).append('\n');
-            }
-            for (String line : current) {
-                out.append(line).append('\n');
-            }
-            return out.toString();
+            return join(earlier) + join(current);
         }
+    }
+
+    private static String join(List<String> lines) {
+        StringBuilder out = new StringBuilder();
+        for (String line : lines) {
+            out.append(line).append('\n');
+        }
+        return out.toString();
     }
 
     /** Number of lines logged in this launch; with {@link #launchNumber} marks what was uploaded. */

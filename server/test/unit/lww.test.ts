@@ -89,6 +89,7 @@ describe("resolveNotebook", () => {
     created_at: 1,
     updated_at: 100,
     deleted_at: null,
+    archived: false,
     rev: 3,
   };
   it("LWW without copies", () => {

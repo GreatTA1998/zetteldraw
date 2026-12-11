@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -36,7 +37,7 @@ import java.util.List;
 
 /** Drives the notebook UI without a Boox: create, rename, delete via the in-window forms. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class CanvasActivitySmokeTest {
     @Before
@@ -59,86 +60,121 @@ public class CanvasActivitySmokeTest {
         BoardRepository repo = ZettelData.repository(activity);
         idle();
 
-        assertNotNull("seed tabs share the top bar with Scratchpad", find(root, "comedy"));
+        assertNull("never show the label Notebooks as chip text", find(root, "Notebooks"));
+        View chip = byDescription(root, "Switch notebook").get(0);
+        // Chip may show a seed name (MRU) — that is not a strip tab.
+        assertNull("other seeds stay off the bar", find(root, "Notebook 2"));
+        String chipText = ((android.widget.TextView) chip).getText().toString();
+        assertFalse("no ▾ on notebook chip", chipText.contains("▾"));
+        assertFalse("chip shows a real notebook name on Scratchpad", chipText.isEmpty());
+        assertFalse("Scratchpad active → chip not selected/underlined", chip.isSelected());
+        assertTrue("Scratchpad active → Scratchpad underlined",
+                byDescription(root, "Scratchpad").get(0).isSelected());
         assertTrue("no options glyph in the top bar", tabMenus(root).isEmpty());
-        assertNull("no separate Notebooks row", find(root, "Notebooks"));
-        click(root, "comedy");
-        View comedyTab = (View) find(root, "comedy").getParent();
-        assertTrue("open tab is marked", comedyTab.isSelected());
-        assertTrue("open tab is underlined, not filled", comedyTab.getBackground() != null
-                && !(comedyTab.getBackground() instanceof android.graphics.drawable.GradientDrawable));
-        assertNull("other tabs have no background", ((View) find(root, "journal").getParent()).getBackground());
+        assertTrue("no Trash icon on the bar", byDescription(root, "Trash").isEmpty());
+        // Scratchpad re-tap while active toggles the same hierarchy menu as the chip.
+        View scratch = byDescription(root, "Scratchpad").get(0);
+        assertTrue(scratch.performClick());
+        idle();
+        assertNotNull("Scratchpad re-tap opens hierarchy menu", find(root, "+ New notebook"));
+        assertTrue(scratch.isSelected());
+        assertFalse("chip stays unselected while Scratchpad menu is open", chip.isSelected());
+        assertTrue(scratch.performClick());
+        idle();
+        assertNull("second Scratchpad tap closes hierarchy menu", find(root, "+ New notebook"));
+        // Scratchpad: first chip tap selects the named notebook — no menu.
+        String mru = chipText;
+        assertTrue(chip.performClick());
+        idle();
+        assertTrue("chip tap from Scratchpad selects named notebook", chip.isSelected());
+        assertEquals(mru, ((android.widget.TextView) chip).getText().toString());
+        assertNull("no hierarchy menu on select tap", find(root, "+ New notebook"));
         assertFalse(byDescription(root, "Scratchpad").get(0).isSelected());
+        clickDesc(root, "Scratchpad");
+        idle();
+        NavClicks.openNotebook(root, "Notebook 1");
+        View comedyChip = byDescription(root, "Switch notebook").get(0);
+        assertTrue("open notebook chip is marked", comedyChip.isSelected());
+        assertEquals("Notebook 1", ((android.widget.TextView) comedyChip).getText().toString());
+        assertTrue("open chip is underlined, not filled", comedyChip.getBackground() != null
+                && !(comedyChip.getBackground() instanceof android.graphics.drawable.GradientDrawable));
+        assertNull("other notebooks stay off the bar", find(root, "Notebook 2"));
+        assertFalse("notebook active → Scratchpad not underlined",
+                byDescription(root, "Scratchpad").get(0).isSelected());
         assertTrue("still no tab options glyph once a notebook is open", tabMenus(root).isEmpty());
-        View plus = find(root, "+");
-        assertSame("+ scrolls with the tabs", find(root, "comedy").getParent().getParent(), plus.getParent());
-        ViewGroup strip = (ViewGroup) plus.getParent();
-        assertSame("+ comes after the last notebook", plus, strip.getChildAt(strip.getChildCount() - 1));
+        assertNull("bar + is gone — create lives in the switcher menu", barPlus(root, comedyChip));
 
-        click(root, "+");
+        assertTrue(comedyChip.performClick());
+        idle();
+        click(root, "+ New notebook");
         EditText name = findEdit(root);
         assertNotNull("name form shown in-window", name);
         name.setText("sketches");
         click(root, "Create");
         assertNull("form closed", findEdit(root));
-        assertEquals(5, repo.notebooks().size());
-        assertNotNull("new tab shown", find(root, "sketches"));
-        assertTrue("new notebook opens", ((View) find(root, "sketches").getParent()).isSelected());
-        assertSame("+ moves after the new tab", plus, strip.getChildAt(strip.getChildCount() - 1));
-        assertSame(find(root, "sketches").getParent(), strip.getChildAt(strip.getChildCount() - 2));
+        // 3 seeds + sketches
+        assertEquals(4, repo.notebooks().size());
+        assertEquals("sketches", ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
 
-        longPress(root, "sketches");
+        assertTrue(byDescription(root, "Switch notebook").get(0).performLongClick());
+        idle();
         click(root, "Rename");
         name = findEdit(root);
         assertEquals("sketches", name.getText().toString());
         name.setText("drawings");
         click(root, "Save");
-        assertEquals("drawings", repo.notebooks().get(4).title());
-        assertNotNull(find(root, "drawings"));
+        assertEquals("drawings", repo.notebooks().get(3).title());
+        assertEquals("drawings", ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
 
-        longPress(root, "drawings");
+        assertTrue(byDescription(root, "Switch notebook").get(0).performLongClick());
+        idle();
         click(root, "Delete");
         assertNotNull("confirmation shown", find(root, "Delete “drawings”?"));
         click(root, "Cancel");
-        assertEquals(5, repo.notebooks().size());
+        assertEquals(4, repo.notebooks().size());
 
-        longPress(root, "drawings");
+        assertTrue(byDescription(root, "Switch notebook").get(0).performLongClick());
+        idle();
         click(root, "Delete");
         clickLast(root, "Delete");
-        assertEquals(4, repo.notebooks().size());
+        assertEquals(3, repo.notebooks().size());
         assertNull(find(root, "drawings"));
 
         controller.pause().stop().destroy();
     }
 
     @Test
-    public void longPressAnyTabOpensItsMenuUnderThatTab() {
+    public void longPressActiveNotebookOpensItsMenu() {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         idle();
 
-        TextView journal = find(root, "journal");
-        assertTrue(journal.performLongClick());
-        idle();
-        assertTrue("long-press selects the tab", ((View) journal.getParent()).isSelected());
+        NavClicks.longPressOpenNotebook(root, "Notebook 2");
+        View chip = byDescription(root, "Switch notebook").get(0);
+        assertTrue("long-press keeps the notebook selected", chip.isSelected());
         TextView rename = find(root, "Rename");
         assertNotNull("menu shown in-window", rename);
         int[] tab = new int[2];
         int[] item = new int[2];
-        ((View) journal.getParent()).getLocationInWindow(tab);
+        chip.getLocationInWindow(tab);
         ((View) rename.getParent()).getLocationInWindow(item);
-        assertTrue("menu hangs below the tab", item[1] > tab[1]);
+        assertTrue("menu hangs below the chip", item[1] > tab[1]);
 
         click(root, "Rename");
         EditText name = findEdit(root);
-        assertEquals("journal", name.getText().toString());
+        assertEquals("Notebook 2", name.getText().toString());
         name.setText("diary");
         click(root, "Save");
-        assertNotNull(find(root, "diary"));
-        assertNull(find(root, "journal"));
+        assertEquals("diary", ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertNull(find(root, "Notebook 2"));
 
         clickDesc(root, "Scratchpad");
         assertTrue(byDescription(root, "Scratchpad").get(0).isSelected());
+        assertEquals("MRU notebook name on Scratchpad",
+                "diary",
+                ((android.widget.TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertFalse(byDescription(root, "Switch notebook").get(0).isSelected());
         controller.pause().stop().destroy();
     }
 
@@ -184,12 +220,15 @@ public class CanvasActivitySmokeTest {
         idle();
         // Blank Ready pages keep full ⋮ (Wipe is a no-op on empty ink).
         assertNotNull("Wipe stays on blank Ready pages", find(root, "Wipe"));
+        // Real delete immediately (no confirm) + Undo snackbar; page is gone.
         click(root, "Delete page");
-        assertNotNull(find(root, "Delete this page?"));
-        clickLast(root, "Delete");
+        assertNull("no delete confirm dialog", find(root, "Delete this page?"));
+        assertNotNull(find(root, "Page deleted"));
+        assertNotNull(find(root, "Undo"));
         List<Board> pages = repo.scratchpadPages();
         assertEquals(1, pages.size());
         assertEquals(second.id, pages.get(0).id);
+        assertNull(repo.placeOf(first.id));
         menus = byDescription(root, "Page options");
         assertEquals(1, menus.size());
         assertTrue("stored blank keeps enabled ⋮", menus.get(0).isEnabled());
@@ -197,11 +236,70 @@ public class CanvasActivitySmokeTest {
         byDescription(root, "Page options").get(0).performClick();
         idle();
         click(root, "Delete page");
-        clickLast(root, "Delete");
         pages = repo.scratchpadPages();
         assertTrue("empty Ready sheet is valid", pages.isEmpty());
         assertTrue(pageLabels(root).isEmpty());
         assertEquals("Create new page remains", 1, byDescription(root, "Create new page").size());
+        controller.pause().stop().destroy();
+    }
+
+    /**
+     * Delete stays on the open sheet (no other notebook replayed — the
+     * v171–v188 main-thread freeze), new ink ends the Undo window instead of
+     * being lost to it, and the chip is a left pill that leaves + reachable.
+     */
+    @Test
+    public void deleteNeverOpensOtherNotebooksAndInkEndsTheWindow() {
+        Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+        com.zetteldraw.penpoc.data.RoomBoardRepository repo = ZettelData.repository(app);
+        for (Notebook other : List.of(Notebook.NOTEBOOK_1, Notebook.NOTEBOOK_2)) {
+            assertTrue(repo.ensureSheet(other.uuid, 800));
+            Board page = repo.createPage(other.uuid);
+            TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(30f, page.paperOrigin + 30f), page.id);
+            repo.saveInk(page);
+            repo.invalidateOpenSheet(other.uuid);
+        }
+        Board first = repo.scratchpadPages().get(0);
+        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        repo.saveInk(first);
+        Board second = repo.createPage(null);
+        TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
+        repo.saveInk(second);
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        loadScratchpad(root);
+        int replays = com.zetteldraw.penpoc.data.RoomBoardRepository.logReplays.get();
+
+        byDescription(root, "Page options").get(0).performClick();
+        idle();
+        click(root, "Delete page");
+        TextView undo = find(root, "Undo");
+        assertNotNull(undo);
+        View chip = (View) undo.getParent();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) chip.getLayoutParams();
+        assertEquals("content width, not a full-width bar", FrameLayout.LayoutParams.WRAP_CONTENT, lp.width);
+        assertEquals(Gravity.BOTTOM | Gravity.START, lp.gravity);
+        assertTrue("+ on the last page stays reachable", chip.getRight() < root.getWidth() / 2);
+        assertEquals(1, byDescription(root, "Create new page").size());
+
+        PageInkView ink = findInk(root);
+        ArrayList<TouchPoint> stroke = new ArrayList<>();
+        stroke.add(new TouchPoint(100f, 100f, 0.5f, 1f, 0, 0, 1L));
+        stroke.add(new TouchPoint(160f, 140f, 0.5f, 1f, 0, 0, 2L));
+        ink.addStroke(stroke);
+        idle();
+        assertNull("new ink committed the delete — no Undo that would drop it", find(root, "Undo"));
+        assertFalse(repo.undoPendingDelete());
+        List<Board> pages = repo.scratchpadPages();
+        assertEquals(second.id, pages.get(0).id);
+        assertEquals("the new stroke is on the remaining page", 2, TestInk.strokesOf(pages.get(0)).size());
+
+        assertEquals("no ink log replayed on the main thread", replays,
+                com.zetteldraw.penpoc.data.RoomBoardRepository.logReplays.get());
+        assertFalse(repo.isSheetReady(Notebook.NOTEBOOK_1.uuid));
+        assertFalse(repo.isSheetReady(Notebook.NOTEBOOK_2.uuid));
         controller.pause().stop().destroy();
     }
 
@@ -213,7 +311,7 @@ public class CanvasActivitySmokeTest {
         View root = controller.get().getWindow().getDecorView();
         idle();
 
-        click(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         assertEquals("empty notebook shows Create new page", 1, byDescription(root, "Create new page").size());
         assertTrue(pageLabels(root).isEmpty());
         assertNull("no empty-notebook hint any more", find(root, "No notebooks yet. Tap + to add one."));
@@ -231,7 +329,7 @@ public class CanvasActivitySmokeTest {
         stroke.add(new TouchPoint(160f, 140f, 0.5f, 1f, 0, 0, 2L));
         ink.addStroke(stroke);
         idle();
-        List<Board> pages = repo.notebookPages(Notebook.COMEDY.uuid);
+        List<Board> pages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertEquals(1, pages.size());
         assertFalse(pages.get(0).isBlank());
         List<View> menus = byDescription(root, "Page options");
@@ -242,8 +340,7 @@ public class CanvasActivitySmokeTest {
         byDescription(root, "Page options").get(0).performClick();
         idle();
         click(root, "Delete page");
-        clickLast(root, "Delete");
-        pages = repo.notebookPages(Notebook.COMEDY.uuid);
+        pages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertTrue("empty Ready notebook is valid", pages.isEmpty());
         assertTrue(pageLabels(root).isEmpty());
         assertEquals("Create new page remains", 1, byDescription(root, "Create new page").size());
@@ -303,7 +400,7 @@ public class CanvasActivitySmokeTest {
         idle();
         assertFalse("a new edit clears redo", byDescription(root, "Redo").get(0).isEnabled());
 
-        click(root, "comedy");
+        NavClicks.openNotebook(root, "Notebook 1");
         assertFalse("history is per page list", byDescription(root, "Undo").get(0).isEnabled());
         controller.pause().stop().destroy();
     }
@@ -323,9 +420,12 @@ public class CanvasActivitySmokeTest {
         idle();
     }
 
-    /** Ensure Scratchpad is selected (cold start already opens it; re-tap is fine). */
+    /** Ensure Scratchpad is selected (re-tap while active opens the menu — skip if already selected). */
     private static void loadScratchpad(View root) {
-        clickDesc(root, "Scratchpad");
+        View scratch = byDescription(root, "Scratchpad").get(0);
+        if (!scratch.isSelected()) {
+            clickDesc(root, "Scratchpad");
+        }
     }
 
     @Test
@@ -344,6 +444,8 @@ public class CanvasActivitySmokeTest {
         Board second = repo.createPage(null);
         TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
         repo.saveInk(second);
+        // Leave and return: Scratchpad re-tap while active toggles the menu, not a reload.
+        NavClicks.openNotebook(root, "Notebook 1");
         clickDesc(root, "Scratchpad");
         idle();
 
@@ -353,12 +455,20 @@ public class CanvasActivitySmokeTest {
         assertNull("Move opens notebook menu", find(root, "Moving Scratchpad 1"));
         assertNull(find(root, "Reordering Scratchpad 1"));
         // Overlay menu item is last; tab bars match earlier in DFS.
-        clickLast(root, "journal");
-        assertEquals(1, repo.notebookPages(Notebook.JOURNAL.uuid).size());
-        assertEquals(movedFirst, repo.notebookPages(Notebook.JOURNAL.uuid).get(0).id);
+        clickLast(root, "Notebook 2");
+        assertEquals(1, repo.notebookPages(Notebook.NOTEBOOK_2.uuid).size());
+        assertEquals(movedFirst, repo.notebookPages(Notebook.NOTEBOOK_2.uuid).get(0).id);
         assertEquals("moving a page away updates the count", java.util.Arrays.asList("1/1"), pageLabels(root));
 
-        click(root, "+");
+        // Still on Scratchpad: first chip tap selects MRU; second opens the menu.
+        View chip = byDescription(root, "Switch notebook").get(0);
+        assertFalse(chip.isSelected());
+        assertTrue(chip.performClick());
+        idle();
+        assertTrue(chip.isSelected());
+        assertTrue(chip.performClick());
+        idle();
+        click(root, "+ New notebook");
         EditText name = findEdit(root);
         name.setText("fresh");
         click(root, "Create");
@@ -375,8 +485,10 @@ public class CanvasActivitySmokeTest {
         String movedSecond = repo.scratchpadPages().get(0).id;
         clickFirstEnabled(root, "Move");
         clickLast(root, "fresh");
-        assertEquals(1, repo.notebookPages(fresh.id()).size());
-        assertEquals(movedSecond, repo.notebookPages(fresh.id()).get(0).id);
+        // New notebook already has one Create (+) seed page (v227); Move appends.
+        List<Board> freshPages = repo.notebookPages(fresh.id());
+        assertEquals(2, freshPages.size());
+        assertEquals(movedSecond, freshPages.get(freshPages.size() - 1).id);
         assertTrue("Scratchpad may be empty after filing the last page",
                 repo.scratchpadPages().isEmpty());
 
@@ -404,7 +516,7 @@ public class CanvasActivitySmokeTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         idle();
-        click(root, "lasso");
+        NavClicks.openNotebook(root, "lasso");
         PageInkView ink = findInk(root);
         assertNotNull(ink);
 
@@ -415,7 +527,7 @@ public class CanvasActivitySmokeTest {
         clickDesc(root, "Lasso");
         assertTrue("active tool is inverted", byDescription(root, "Lasso").get(0).isSelected());
         assertEquals(PageInkView.Tool.LASSO, ink.tool());
-        assertNotNull(find(root, "Circle ink to select it"));
+        assertNull("no instructional helper when selecting Lasso", find(root, "Circle ink to select it"));
 
         ArrayList<TouchPoint> outline = new ArrayList<>();
         outline.add(new TouchPoint(150f, 150f, 0.5f, 1f, 0, 0, 1L));
@@ -426,7 +538,8 @@ public class CanvasActivitySmokeTest {
         idle();
         assertTrue(ink.hasSelection());
         assertTrue(ink.capturesTouches());
-        assertNotNull(find(root, "1 stroke selected. Drag, or use the menu above"));
+        assertNull("no lasso status text — the selection and its pill are the feedback",
+                find(root, "1 stroke selected. Drag, or use the menu above"));
         assertFloatingLassoPill(root, ink);
 
         touch(ink, MotionEvent.ACTION_DOWN, 210f, 205f);
@@ -515,7 +628,7 @@ public class CanvasActivitySmokeTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         idle();
-        click(root, "longpress-paste");
+        NavClicks.openNotebook(root, "longpress-paste");
         idle();
         clickDesc(root, "Lasso");
         PageInkView ink = findInk(root);
@@ -557,43 +670,78 @@ public class CanvasActivitySmokeTest {
         PageInkView ink = findInk(root);
         List<Rect> holes = ink.penExcludes();
 
-        View toolbar = (View) byDescription(root, "Lasso").get(0).getParent();
         View topBar = (View) byDescription(root, "Scratchpad").get(0).getParent();
-        assertNotNull("toolbar is a hole in the pen reader", cover(ink, toolbar, holes));
-        assertNotNull("tab bar is a hole in the pen reader", cover(ink, topBar, holes));
+        View lasso = byDescription(root, "Lasso").get(0);
+        // Lasso sits in the scrollable tool strip under the same top bar as Scratchpad.
+        assertTrue("Lasso lives under the compact top bar with Scratchpad",
+                under(topBar, lasso));
+        assertNotNull("compact top bar is a hole in the pen reader", cover(ink, topBar, holes));
 
-        TextView move = null;
         Rect hole = null;
         for (TextView candidate : collectAll(root, "Move")) {
-            Rect found = cover(ink, candidate, holes);
-            if (found != null) {
-                move = candidate;
-                hole = found;
+            hole = cover(ink, candidate, holes);
+            if (hole != null) {
                 break;
             }
         }
         assertNotNull("a visible Move is excluded", hole);
-        Rect glyphs = new Rect();
-        String word = move.getText().toString();
-        move.getPaint().getTextBounds(word, 0, word.length(), glyphs);
-        int textWidth = Math.max(glyphs.width(), (int) Math.ceil(move.getPaint().measureText(word)));
-        int textHeight = Math.max(glyphs.height(), move.getLineHeight());
-        assertTrue("Move hole hugs the word width " + hole.width() + " vs text " + textWidth,
-                hole.width() <= textWidth + 16);
-        // Same chrome-row height as ⋮ (48dp stylus target), not the glyph alone.
-        int row = (int) Math.ceil(48f * move.getResources().getDisplayMetrics().density) + 8;
-        assertTrue("Move hole matches the chrome row " + hole.height() + " vs " + row,
-                hole.height() <= row && hole.height() >= textHeight);
-
-        TextView number = pageLabelViews(root).get(0);
-        float sp = number.getTextSize() / number.getResources().getDisplayMetrics().scaledDensity;
-        assertEquals(13f, sp, 0.1f);
-        assertTrue(number.getCurrentTextColor() != android.graphics.Color.BLACK);
-        assertTrue(number.getCurrentTextColor() != android.graphics.Color.GRAY);
-        assertNotNull("page number hole grows with the text", cover(ink, number, holes));
-        assertEquals("Zetteldraw", activity.getString(com.zetteldraw.penpoc.R.string.app_name));
+        assertNotNull("page number is a hole in the pen reader", cover(ink, pageLabelViews(root).get(0), holes));
+        View create = byDescription(root, "Create new page").get(0);
+        assertNotNull("+ Create block is a hole so stylus taps click, not raw dots",
+                cover(ink, create, ink.penExcludes()));
 
         controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void createPageExcludeClearsWhenScrolledOffAndClickStillCreates() {
+        Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+        BoardRepository repo = ZettelData.repository(app);
+        // Tall stack so + can leave the viewport.
+        for (int i = 0; i < 4; i++) {
+            Board page = repo.createPage(null);
+            TestInk.appendCovering(page.paper,
+                    com.zetteldraw.penpoc.data.TestStrokes.stroke(10f + i, page.paperOrigin + 10f), page.id);
+            repo.saveInk(page);
+        }
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        loadScratchpad(root);
+        idle();
+        PageInkView ink = findInk(root);
+        View create = byDescription(root, "Create new page").get(0);
+        assertNotNull(cover(ink, create, ink.penExcludes()));
+
+        PageScroller scroller = findScroller(root);
+        assertNotNull(scroller);
+        scroller.scrollTo(0, 0);
+        ShadowLooper.idleMainLooper();
+        // Settle scroll hold so excludes refresh.
+        ShadowLooper.shadowMainLooper().idleFor(java.time.Duration.ofMillis(400));
+        create = byDescription(root, "Create new page").get(0);
+        Rect visible = new Rect();
+        if (!create.getGlobalVisibleRect(visible)) {
+            assertNull("+ off-screen must not leave a TouchHelper hole",
+                    cover(ink, create, ink.penExcludes()));
+        }
+
+        int before = repo.scratchpadPages().size();
+        assertTrue(byDescription(root, "Create new page").get(0).performClick());
+        idle();
+        assertEquals("finger/click path still creates", before + 1, repo.scratchpadPages().size());
+
+        controller.pause().stop().destroy();
+    }
+
+    private static boolean under(View ancestor, View child) {
+        for (ViewParent p = child.getParent(); p != null; p = p.getParent()) {
+            if (p == ancestor) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The exclude rect that contains {@code view}, in the ink surface's coordinates. */
@@ -629,13 +777,6 @@ public class CanvasActivitySmokeTest {
             }
         }
         return out;
-    }
-
-    private static void longPress(View root, String text) {
-        TextView view = find(root, text);
-        assertNotNull("no view with text " + text, view);
-        assertTrue(view.performLongClick());
-        idle();
     }
 
     private static List<TextView> collectAll(View root, String text) {
@@ -762,6 +903,22 @@ public class CanvasActivitySmokeTest {
         return null;
     }
 
+    private static PageScroller findScroller(View view) {
+        if (view instanceof PageScroller) {
+            return (PageScroller) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                PageScroller found = findScroller(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
     private static void clickFirstEnabled(View root, String text) {
         List<TextView> all = new ArrayList<>();
         collect(root, text, all);
@@ -777,6 +934,18 @@ public class CanvasActivitySmokeTest {
 
     private static void idle() {
         ShadowLooper.idleMainLooper();
+    }
+
+    /** Bar + only — page Create-new-page also uses the glyph "+". */
+    private static View barPlus(View root, View activeChip) {
+        List<TextView> all = new ArrayList<>();
+        collect(root, "+", all);
+        for (TextView view : all) {
+            if (view.getParent() == activeChip.getParent()) {
+                return view;
+            }
+        }
+        return null;
     }
 
     private static void click(View root, String text) {

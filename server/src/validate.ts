@@ -75,6 +75,7 @@ export function parsePushBody(raw: unknown): PushBody {
       created_at: int(o, "created_at", w),
       updated_at: int(o, "updated_at", w),
       deleted_at: intOrNull(o, "deleted_at", w),
+      archived: o.archived === true,
       base_rev: int(o, "base_rev", w),
     };
   });

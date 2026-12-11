@@ -45,7 +45,7 @@ public final class InkLogSync {
         JSONObject body;
         try {
             body = client.logHeads();
-        } catch (SyncClient.Unauthorized | SyncClient.SchemaMismatch e) {
+        } catch (SyncClient.SessionExpired | SyncClient.SchemaMismatch e) {
             throw e;
         } catch (IOException e) {
             String msg = e.getMessage() == null ? "" : e.getMessage();
@@ -78,13 +78,13 @@ public final class InkLogSync {
             }
             long localBytes = store.localInkLogBytes(remote.id);
             String localHash = store.localInkLogHash(remote.id);
-            boolean sameHash = remote.inkHash.equals(localHash);
-            if (remote.inkBytes < localBytes || (remote.inkBytes == localBytes && sameHash)) {
+            // Content-addressed: matching hash means local bytes are already correct
+            // even when Postgres ink_bytes is stale/inflated vs R2.
+            if (remote.inkHash.equals(localHash) || remote.inkBytes <= localBytes) {
                 continue;
             }
             LaunchLog.mark("length sync longer log " + remote.id
-                    + " remoteBytes=" + remote.inkBytes + " localBytes=" + localBytes
-                    + " hashMatch=" + sameHash);
+                    + " remoteBytes=" + remote.inkBytes + " localBytes=" + localBytes);
             // SyncClient.getBlob already hash-checks; empty body is a mismatch too.
             byte[] bytes = client.getBlob(remote.inkHash);
             // log-heads are live primaries only (SQL filters deleted/conflict).

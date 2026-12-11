@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.io.File;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,16 +56,7 @@ import java.util.function.LongSupplier;
  * {@code notebook_logs} only. Documents index catalogs Ready {@code .zdl} only.
  */
 public final class RoomBoardRepository implements BoardRepository, SyncStore {
-    /**
-     * Calls that read a notebook's pages or open its ink log.
-     * Pressing Link must not move this: that work is what froze the screen.
-     */
-    public static final AtomicInteger notebookReads = new AtomicInteger();
-
-    /**
-     * Ink logs actually replayed. A cache hit does not count: the first Link
-     * press used to pay this, and every press after it was cheap.
-     */
+    /** Ink logs actually replayed (a cache hit does not count). Concurrent ensures must share one. */
     public static final AtomicInteger logReplays = new AtomicInteger();
     private static final String TAG = "zd-repo";
 
@@ -94,9 +86,14 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private final InkSheetStore sheetStore;
     /** Notebook / link meta LWW during pull (exception shelf). */
     private final MetaPullApply metaPull;
+    private int knownPageWidth = NotebookPaper.PAGE_WIDTH;
     private int knownPageHeight;
     /** Sync-pass ink policy; default catch-up so unit tests can adopt. */
     private volatile SyncStore.InkPullPolicy inkPullPolicy = SyncStore.InkPullPolicy.CATCH_UP;
+    /** Prepare-gate hashes already PUT to the sync host (meta-only push). */
+    private final HashSet<String> remoteInkHashes = new HashSet<>();
+    /** At most one deferred page delete (Undo snackbar). Null when idle. */
+    private PendingDelete pendingDelete;
 
     public RoomBoardRepository(ZettelDatabase db, InkFileStore ink, InkMirror mirror,
                                Executor background, Executor ui, LongSupplier clock) {
@@ -179,9 +176,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public List<NotebookInfo> notebooks() {
         synchronized (lock) {
+            LinkedHashMap<String, NotebookEntity> live = liveById();
             ArrayList<NotebookInfo> result = new ArrayList<>();
-            for (NotebookEntity row : dao.liveNotebooks()) {
-                result.add(new NotebookInfo(row.id, row.title, row.parentId));
+            for (NotebookEntity row : live.values()) {
+                result.add(new NotebookInfo(row.id, row.title, shownParent(live, row), row.archived));
             }
             return result;
         }
@@ -194,7 +192,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      */
     @Override
     public List<Board> pages(String notebookId) {
-        notebookReads.incrementAndGet();
         synchronized (lock) {
             if (notebookId != null) {
                 NotebookEntity notebook = dao.notebook(notebookId);
@@ -232,11 +229,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         writer.execute(() -> sheetStore.flushSheetOrFalse(page.sheetId));
     }
 
-    /** Always 0 — BoardEntity write-behind queue is gone; Ready flushes are fire-and-forget. */
-    int pendingWrites() {
-        return 0;
-    }
-
     @Override
     public boolean placePageBefore(String boardId, String beforeBoardId) {
         if (beforeBoardId == null) {
@@ -267,9 +259,11 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
         String destSheetId = NotebookPaper.sheetId(destNotebookId);
         if (knownPageHeight > 0) {
-            ensureSheet(destNotebookId, knownPageHeight);
+            ensureSheet(destNotebookId, knownPageWidth, knownPageHeight);
         }
         synchronized (lock) {
+            // A rewrite would persist a held tear; end the Undo window first.
+            commitPendingDeleteLocked();
             InkSheetStore.OpenSheet dest = sheetStore.get(destSheetId);
             int sourceIndex = moving.paper.indexOfSliceId(boardId);
             if (dest == null || !dest.ready || sourceIndex < 0) {
@@ -328,19 +322,23 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             if (!sameNotebook) {
                 syncAllSliceIndices(moving.paper);
             }
-            // One persist spine: hold → dest-first rewrite → release → (cross) flush.
+            // One persist spine: hold → dest rewrite → verify → release → (cross) flush.
             sheetStore.setPairFlushHeld(sourceSheetId, destSheetId, true);
             final String movedId = boardId;
             final String destNb = destNotebookId;
             final String sourceNb = notebookIdOfSheet(sourceSheetId);
             final boolean cross = !sameNotebook;
+            // Sync writers (tests) see verify/restore before this returns; async tips
+            // still return after the memory tear and rely on reload-on-failure.
+            boolean[] persisted = {true};
             writer.execute(() -> {
-                persistPlaceSheets(destSheetId, sourceSheetId);
-                if (cross) {
+                persisted[0] = persistPlaceSheets(destSheetId, sourceSheetId,
+                        cross ? movedId : null);
+                if (persisted[0] && cross) {
                     assertMoveLandedOrLog(movedId, destNb, sourceNb);
                 }
             });
-            return true;
+            return persisted[0];
         }
     }
 
@@ -393,20 +391,48 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /**
      * Writer thread: dest-first rewrite for same-nb reorder and cross-nb Move.
-     * Same-nb passes {@code source == dest} (rewrite is enough; skip flush).
-     * Holds must already be set. Dest failure → reload pair from disk.
+     * Cross-notebook: verify dest on disk before source flush. Dest failure →
+     * restore preimage when possible and reload pair from disk.
+     *
+     * @return false when dest did not land; memory reloaded from disk
      */
-    private void persistPlaceSheets(String destSheetId, String sourceSheetId) {
+    private boolean persistPlaceSheets(String destSheetId, String sourceSheetId, String movedPageId) {
+        byte[] destBackup = null;
+        if (movedPageId != null) {
+            try {
+                destBackup = ink.readLog(destSheetId);
+            } catch (IOException e) {
+                Log.w(TAG, "dest preimage read failed " + destSheetId, e);
+            }
+        }
         if (!sheetStore.rewriteSheetOrFalse(destSheetId)) {
             LaunchLog.mark("place-before dest rewrite failed; source not torn on disk");
             Log.e(TAG, "place-before dest rewrite failed; source not torn on disk");
             reloadPairFromDiskAndRelease(sourceSheetId, destSheetId);
-            return;
+            return false;
+        }
+        if (movedPageId != null && !sheetStore.verifySheetContainsPage(destSheetId, movedPageId)) {
+            Log.e(TAG, "place-before dest verify failed page=" + movedPageId);
+            File parked = null;
+            try {
+                if (destBackup != null) {
+                    ink.writeLog(destSheetId, destBackup);
+                } else {
+                    parked = ink.quarantineLog(destSheetId);
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "dest preimage restore failed " + destSheetId, e);
+            }
+            LaunchLog.mark("place-before dest verify failed page=" + movedPageId + "; source not torn on disk, dest "
+                    + (destBackup != null ? "preimage restored" : "parked → " + parked));
+            reloadPairFromDiskAndRelease(sourceSheetId, destSheetId);
+            return false;
         }
         sheetStore.setPairFlushHeld(sourceSheetId, destSheetId, false);
         if (!Objects.equals(sourceSheetId, destSheetId)) {
             sheetStore.flushSheetOrFalse(sourceSheetId);
         }
+        return true;
     }
 
     /** Pre-tear disk wins; restore memory and drop holdFlush. */
@@ -441,7 +467,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             return false;
         }
         if (knownPageHeight > 0) {
-            ensureSheet(notebookId, knownPageHeight);
+            ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         if (!isSheetReady(notebookId)) {
             LaunchLog.mark("movePageToNotebook refused: dest not Ready " + notebookId);
@@ -453,7 +479,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public Board createPage(String notebookId) {
         if (knownPageHeight > 0) {
-            ensureSheet(notebookId, knownPageHeight);
+            ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         synchronized (lock) {
             String sheetId = NotebookPaper.sheetId(notebookId);
@@ -463,6 +489,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                         + (notebookId == null ? "scratchpad" : notebookId));
                 return null;
             }
+            commitPendingDeleteLocked();
             String id = sheet.paper.appendBlankPage();
             Board board = cache.get(id);
             if (board == null) {
@@ -481,27 +508,116 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public void wipePage(String boardId) {
-        mutateReadyPage(boardId, false);
+    public long readyLogBytes(String notebookId) {
+        String sheetId = NotebookPaper.sheetId(notebookId);
+        synchronized (lock) {
+            InkSheetStore.OpenSheet sheet = sheetStore.get(sheetId);
+            if (sheet != null && sheet.ready && sheet.paper != null) return sheet.paper.logLength();
+        }
+        File file = ink.logFile(sheetId);
+        return file.isFile() ? file.length() : 0L;
     }
 
     @Override
-    public void deletePage(String boardId) {
-        mutateReadyPage(boardId, true);
+    public void wipePage(String boardId) {
+        synchronized (lock) {
+            if (paperWipeLocked(boardId)) {
+                return;
+            }
+            LaunchLog.mark("wipePage refused: not Ready " + boardId);
+        }
     }
 
     /**
-     * Ready wipe/delete only — paper slice tear (same spine as UI). Unmigrated /
-     * paper-null ids refuse; open via {@link #ensureSheet} first so delete never
-     * BoardEntity-tombstones beside Ready. Remote page deletes land via Ready
-     * {@code notebook_logs} pull (Hand-off requires Ready-cover).
+     * Tear-delete with a one-slot undo window: hold flush so disk/outbox stay
+     * pre-delete until {@link #commitPendingDelete}. A new delete commits any
+     * prior pending first. Only the open sheet that holds the page is touched.
      */
-    private void mutateReadyPage(String boardId, boolean delete) {
+    @Override
+    public boolean deletePage(String boardId) {
+        if (boardId == null) {
+            return false;
+        }
         synchronized (lock) {
-            if (paperSliceActionLocked(boardId, delete)) {
-                return;
+            commitPendingDeleteLocked();
+            InkSheetStore.OpenSheet sheet = readySheetHoldingLocked(boardId);
+            if (sheet == null) {
+                LaunchLog.mark("deletePage refused: not Ready " + boardId);
+                return false;
             }
-            LaunchLog.mark((delete ? "deletePage" : "wipePage") + " refused: not Ready " + boardId);
+            NotebookPaper.State before = sheet.paper.snapshot();
+            sheet.paper.tearDelete(sheet.paper.indexOfSliceId(boardId));
+            sheetStore.setSheetFlushHeld(sheet.sheetId, true);
+            syncAllSliceIndices(sheet.paper);
+            pendingDelete = new PendingDelete(boardId, sheet, before);
+            return true;
+        }
+    }
+
+    @Override
+    public boolean undoPendingDelete() {
+        synchronized (lock) {
+            PendingDelete pending = pendingDelete;
+            if (pending == null) {
+                return false;
+            }
+            pendingDelete = null;
+            sheetStore.setSheetFlushHeld(pending.sheet.sheetId, false);
+            InkSheetStore.OpenSheet open = sheetStore.get(pending.sheet.sheetId);
+            if (open != pending.sheet || open.paper != pending.paper) {
+                LaunchLog.mark("undo delete refused: sheet replaced " + pending.pageId);
+                return false;
+            }
+            pending.paper.restore(pending.before);
+            syncAllSliceIndices(pending.paper);
+            return true;
+        }
+    }
+
+    @Override
+    public void commitPendingDelete() {
+        synchronized (lock) {
+            commitPendingDeleteLocked();
+        }
+    }
+
+    private void commitPendingDeleteLocked() {
+        PendingDelete pending = pendingDelete;
+        if (pending == null) {
+            return;
+        }
+        pendingDelete = null;
+        String sheetId = pending.sheet.sheetId;
+        sheetStore.setSheetFlushHeld(sheetId, false);
+        tombstoneLinksTouchingLocked(pending.pageId);
+        writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
+    }
+
+    /** The open Ready sheet whose paper has this slice id, or null. Caller holds {@link #lock}. */
+    private InkSheetStore.OpenSheet readySheetHoldingLocked(String boardId) {
+        for (Map.Entry<String, InkSheetStore.OpenSheet> entry : sheetStore.entrySet()) {
+            InkSheetStore.OpenSheet sheet = entry.getValue();
+            if (sheet.ready && sheet.paper != null && sheet.paper.indexOfSliceId(boardId) >= 0) {
+                return sheet;
+            }
+        }
+        return null;
+    }
+
+    /** A committed delete takes its links with it. */
+    private void tombstoneLinksTouchingLocked(String pageId) {
+        if (pageId == null) {
+            return;
+        }
+        long now = clock.getAsLong();
+        for (PageLinkEntity row : dao.liveLinksTouching(pageId)) {
+            row.deletedAt = now;
+            row.updatedAt = now;
+            PageLinkEntity stored = row;
+            db.runInTransaction(() -> {
+                dao.upsertPageLink(stored);
+                queueLocked(OutboxEntry.LINK, stored.id, OutboxEntry.DELETE);
+            });
         }
     }
 
@@ -545,7 +661,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     @Override
     public PagePlace placeOf(String pageId) {
-        notebookReads.incrementAndGet();
         if (pageId == null) {
             return null;
         }
@@ -562,10 +677,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return null;
     }
 
-    /** Opens the sheet if this screen already knows a page height, then looks the id up. */
+    /**
+     * Looks the id up in this notebook, opening a closed sheet only when its log
+     * names the page: a link to a deleted page must not replay (and keep Ready)
+     * the whole library — that OOM'd every open of a notebook holding such a link.
+     */
     private PagePlace placeIn(String notebookId, String pageId) {
-        if (knownPageHeight > 0) {
-            ensureSheet(notebookId, knownPageHeight);
+        if (knownPageHeight > 0 && !isSheetReady(notebookId)) {
+            try {
+                if (!ink.logMentions(NotebookPaper.sheetId(notebookId), pageId)) {
+                    return null;
+                }
+            } catch (IOException e) {
+                return null;
+            }
+            ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }
         List<Board> list = pages(notebookId);
         for (int i = 0; i < list.size(); i++) {
@@ -603,7 +729,20 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             row.createdAt = now;
             row.updatedAt = now;
             saveNotebookQueued(row);
-            return new NotebookInfo(row.id, row.title, row.parentId);
+            return new NotebookInfo(row.id, row.title, row.parentId, false);
+        }
+    }
+
+    @Override
+    public void setNotebookArchived(String notebookId, boolean archived) {
+        synchronized (lock) {
+            NotebookEntity row = dao.notebook(notebookId);
+            if (row == null || row.deletedAt != null || row.archived == archived) {
+                return;
+            }
+            row.archived = archived;
+            row.updatedAt = clock.getAsLong();
+            saveNotebookQueued(row);
         }
     }
 
@@ -661,13 +800,26 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         if (notebookId == null) {
             return true;
         }
+        NotebookEntity local = dao.notebook(notebookId);
+        // Empty install / already-deleted cloud tombstone: no local sheet to Move.
+        if (local == null || local.deletedAt != null) {
+            LaunchLog.mark("returnReady skipped (no local sheet) for deleted notebook " + notebookId);
+            return true;
+        }
         int height = knownPageHeight > 0 ? knownPageHeight : 800;
-        if (!ensureSheet(notebookId, height)) {
-            // Ensure failed (corrupt leave-intact, etc.) — do not tombstone.
-            LaunchLog.mark("returnReady refused: ensure failed " + notebookId);
+        if (!ensureSheet(notebookId, knownPageWidth, height)) {
+            // Genuine ensure failure (OOM, corrupt leave-intact, …) — keep cause.
+            Throwable cause = openFailure();
+            String why = cause == null
+                    ? "unknown"
+                    : cause.getClass().getSimpleName()
+                            + (cause.getMessage() == null || cause.getMessage().isEmpty()
+                                    ? ""
+                                    : ": " + cause.getMessage());
+            LaunchLog.mark("returnReady refused: ensure failed " + notebookId + " (" + why + ")");
             return false;
         }
-        ensureSheet(null, height);
+        ensureSheet(null, knownPageWidth, height);
         // Every Ready slice is real — blank Create-new-page slices return too.
         ArrayList<String> ids = new ArrayList<>();
         for (Board page : pages(notebookId)) {
@@ -740,14 +892,15 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 }
             }
         }
-        // At most one large on-disk blob per batch (Boox heap).
+        // At most one large on-disk blob per batch (Boox heap) — unless already on host.
         boolean[] haveLarge = {false};
         HashMap<String, byte[]> smallBlobs = new HashMap<>();
         HashMap<String, File> largeBlobs = new HashMap<>();
         ArrayList<NotebookLogEntity> logsKept = new ArrayList<>();
         for (NotebookLogEntity row : logs) {
             if (stagePushBlob(row.id, row.inkHash, row.deletedAt, ink.logFile(row.id),
-                    haveLarge, smallBlobs, largeBlobs, this::readLogQuietly)) {
+                    haveLarge, smallBlobs, largeBlobs, this::readLogQuietly,
+                    this::isRemoteInkHashKnown)) {
                 logsKept.add(row);
             }
         }
@@ -802,12 +955,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return bytes;
     }
 
-    /** False = defer: another large blob already claimed this batch's single large slot. */
+    /**
+     * False = defer: another large blob already claimed this batch's single large slot.
+     * Hashes already on the sync host stay meta-only (no slot, no body) so Prepare
+     * Syncing changes can push dozens of Ready logs in one round.
+     */
     private static boolean stagePushBlob(
             String id, String inkHash, Long deletedAt, File file, boolean[] haveLarge,
             HashMap<String, byte[]> small, HashMap<String, File> large,
-            Function<String, byte[]> reader) {
+            Function<String, byte[]> reader, java.util.function.Predicate<String> remoteKnown) {
         if (inkHash == null || deletedAt != null || !file.exists()) {
+            return true;
+        }
+        if (remoteKnown.test(inkHash)) {
             return true;
         }
         if (file.length() > SyncStore.INLINE_BLOB_MAX_BYTES) {
@@ -907,6 +1067,137 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return sheetStore.localInkLogHash(sheetId);
     }
 
+    @Override
+    public List<LocalInkBlob> localInkBlobs() {
+        ArrayList<LocalInkBlob> out = new ArrayList<>();
+        synchronized (lock) {
+            for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                if (row.deletedAt != null || row.conflictOf != null) {
+                    continue;
+                }
+                File file = ink.logFile(row.id);
+                if (!file.isFile() || file.length() == 0) {
+                    continue;
+                }
+                try {
+                    out.add(new LocalInkBlob(InkFileStore.sha256File(file), file, notebookLogLabel(row)));
+                } catch (IOException e) {
+                    LaunchLog.mark("localInkBlobs hash failed " + row.id + ": " + e.getMessage());
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Same label Compact &amp; Prepare show in Settings progress. */
+    private String notebookLogLabel(NotebookLogEntity row) {
+        if (row.notebookId == null) {
+            return "Scratchpad";
+        }
+        NotebookEntity notebook = dao.notebook(row.notebookId);
+        return notebook == null || notebook.title.isEmpty() ? row.notebookId : notebook.title;
+    }
+
+    @Override
+    public int queueAllLiveLogsForUpload() {
+        synchronized (lock) {
+            int[] added = {0};
+            db.runInTransaction(() -> {
+                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                    if (row.deletedAt != null || row.conflictOf != null || row.inkHash == null) {
+                        continue;
+                    }
+                    if (!ink.logFile(row.id).isFile()) {
+                        continue;
+                    }
+                    if (queueIfAbsent(OutboxEntry.LOG, row.id)) {
+                        added[0]++;
+                    }
+                }
+            });
+            if (added[0] > 0) {
+                LaunchLog.mark("queueAllLiveLogsForUpload added " + added[0] + " outbox rows");
+            }
+            return added[0];
+        }
+    }
+
+    @Override
+    public void rememberRemoteInkHash(String hash) {
+        if (hash != null && !hash.isEmpty()) {
+            remoteInkHashes.add(hash);
+        }
+    }
+
+    @Override
+    public void clearRemoteInkHashes() {
+        remoteInkHashes.clear();
+    }
+
+    @Override
+    public boolean isRemoteInkHashKnown(String hash) {
+        return hash != null && remoteInkHashes.contains(hash);
+    }
+
+    @Override
+    public List<HeldLiveLog> heldLiveLogs() {
+        ArrayList<HeldLiveLog> out = new ArrayList<>();
+        synchronized (lock) {
+            db.runInTransaction(() -> {
+                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                    if (row.deletedAt != null || row.conflictOf != null) {
+                        continue;
+                    }
+                    File file = ink.logFile(row.id);
+                    if (!file.isFile() || file.length() == 0) {
+                        continue;
+                    }
+                    try {
+                        String hash = InkFileStore.sha256File(file);
+                        if (!hash.equals(row.inkHash)) {
+                            row.inkHash = hash;
+                            row.inkBytes = file.length();
+                            row.updatedAt = System.currentTimeMillis();
+                            dao.upsertNotebookLog(row);
+                        }
+                        out.add(new HeldLiveLog(row.id, hash));
+                    } catch (IOException e) {
+                        LaunchLog.mark("heldLiveLogs hash failed " + row.id + ": " + e.getMessage());
+                    }
+                }
+            });
+        }
+        return out;
+    }
+
+    @Override
+    public int tombstoneLiveLogsMissingFiles() {
+        synchronized (lock) {
+            int[] n = {0};
+            long now = System.currentTimeMillis();
+            db.runInTransaction(() -> {
+                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                    if (row.deletedAt != null || row.conflictOf != null) {
+                        continue;
+                    }
+                    File file = ink.logFile(row.id);
+                    if (file.isFile() && file.length() > 0) {
+                        continue;
+                    }
+                    row.deletedAt = now;
+                    row.updatedAt = now;
+                    dao.upsertNotebookLog(row);
+                    queueIfAbsent(OutboxEntry.LOG, row.id);
+                    n[0]++;
+                }
+            });
+            if (n[0] > 0) {
+                LaunchLog.mark("tombstoneLiveLogsMissingFiles " + n[0]);
+            }
+            return n[0];
+        }
+    }
+
     /**
      * Log blobs are verified and staged (fsync'd) before the lock is taken.
      * Remote BOARD ink is ignored — Hand-off requires Ready-cover; catch-up
@@ -914,15 +1205,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      */
     @Override
     public void applyPull(PullPage page) throws IOException {
-        HashMap<String, InkSheetStore.StagedLog> stagedLogs = new HashMap<>();
-        for (NotebookLogEntity remote : page.logs) {
-            byte[] bytes = verifiedPullBytes(page, remote.inkHash, remote.deletedAt, remote.id, "ink log");
-            if (bytes == null) {
-                continue;
-            }
-            // Replay once before the lock so a torn log never becomes the notebook.
-            stagedLogs.put(remote.id, new InkSheetStore.StagedLog(bytes, NotebookPaper.replay(bytes)));
-        }
         // Same Ready return as local deleteNotebook — before tombstone so
         // pages() still sees the sheet.
         for (NotebookEntity remote : page.notebooks) {
@@ -930,8 +1212,34 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 returnReadyPagesToScratchpad(remote.id);
             }
         }
-        applyPullLocked(page, stagedLogs);
-        if (!page.isEmpty()) {
+        // One log at a time: replay + apply + drop refs. Staging a full pull
+        // page of papers OOMs a 256MB Boox restore. Defer cursor until logs land.
+        ArrayList<NotebookLogEntity> logs = new ArrayList<>(page.logs);
+        long cursor = page.cursor;
+        page.logs.clear();
+        page.cursor = 0;
+        applyPullLocked(page, java.util.Collections.emptyMap());
+        for (int i = 0; i < logs.size(); i++) {
+            NotebookLogEntity remote = logs.get(i);
+            byte[] bytes = verifiedPullBytes(page, remote.inkHash, remote.deletedAt, remote.id, "ink log");
+            if (bytes != null) {
+                page.blobs.remove(remote.inkHash);
+            }
+            HashMap<String, InkSheetStore.StagedLog> one = new HashMap<>(1);
+            if (bytes != null) {
+                one.put(remote.id, new InkSheetStore.StagedLog(bytes, NotebookPaper.replay(bytes)));
+            }
+            PullPage single = new PullPage();
+            single.logs.add(remote);
+            single.cursor = i == logs.size() - 1 ? cursor : 0;
+            applyPullLocked(single, one);
+            one.clear();
+        }
+        if (logs.isEmpty() && cursor > 0) {
+            page.cursor = cursor;
+            applyPullLocked(page, java.util.Collections.emptyMap());
+        }
+        if (!page.isEmpty() || !logs.isEmpty()) {
             boolean post;
             synchronized (refreshLock) {
                 refreshChanged = true;
@@ -1072,6 +1380,13 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    /** Newest outbox {@code queued_at}, or 0 when empty — Prepare outcome watermark only. */
+    public long maxOutboxQueuedAt() {
+        synchronized (lock) {
+            return dao.maxQueuedAt();
+        }
+    }
+
     @Override
     public long lastSyncedAt() {
         synchronized (lock) {
@@ -1081,15 +1396,91 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
+    public boolean isRestoring() {
+        synchronized (lock) {
+            SyncState state = dao.syncState();
+            return state != null && state.restoring;
+        }
+    }
+
+    @Override
+    public void setRestoring(boolean restoring) {
+        synchronized (lock) {
+            SyncState state = dao.syncState();
+            if (state == null) {
+                state = new SyncState();
+            }
+            if (state.restoring == restoring) {
+                return;
+            }
+            state.restoring = restoring;
+            dao.upsertSyncState(state);
+            LaunchLog.mark(restoring ? "restore freeze on" : "restore freeze off");
+        }
+    }
+
+    @Override
+    public int liveNotebookCount() {
+        synchronized (lock) {
+            return dao.liveNotebooks().size();
+        }
+    }
+
+    @Override
+    public int livePageCountPeek() {
+        synchronized (lock) {
+            int pages = 0;
+            for (NotebookLogEntity log : dao.liveNotebookLogs()) {
+                if (log.deletedAt != null || log.conflictOf != null) {
+                    continue;
+                }
+                pages += NotebookPaper.peekSliceCount(ink.logFile(log.id));
+            }
+            return pages;
+        }
+    }
+
+    /**
+     * Settings → Compact &amp; back-up over every live ink log. Blocks the
+     * calling background thread for the whole pass; the gate that keeps live
+     * ink safe is {@link InkCompaction}. {@code cloudPrefix} is this run's
+     * folder ({@code <deviceId>/<utc time>}).
+     */
+    public InkCompaction.Report compactAndBackUp(InkCompaction.Uploader uploader, String cloudPrefix,
+                                                 Consumer<String> progress) {
+        LinkedHashMap<String, String> labels = new LinkedHashMap<>();
+        synchronized (lock) {
+            for (NotebookLogEntity row : dao.liveNotebookLogs()) {
+                labels.put(row.id, notebookLogLabel(row));
+            }
+        }
+        return new InkCompaction(sheetStore, ink, writer, uploader, progress).run(labels, cloudPrefix);
+    }
+
+    @Override
     public void queuePlaceholderSeedsForUpload() {
         synchronized (lock) {
             db.runInTransaction(() -> {
+                // Restore pull adopted cloud rows (rev > 0): drop leftover local
+                // seeds instead of uploading them on top of the library.
+                boolean cloud = false;
+                for (NotebookEntity row : dao.liveNotebooks()) {
+                    if (row.rev > 0) {
+                        cloud = true;
+                        break;
+                    }
+                }
                 for (Notebook notebook : Notebook.values()) {
                     NotebookEntity row = dao.notebook(notebook.uuid);
                     if (row == null || !isUntouchedSeed(row)) {
                         continue;
                     }
-                    queueIfAbsent(OutboxEntry.NOTEBOOK, row.id);
+                    if (cloud) {
+                        dao.deleteOutbox(OutboxEntry.NOTEBOOK, row.id);
+                        dao.deleteNotebookRow(row.id);
+                    } else {
+                        queueIfAbsent(OutboxEntry.NOTEBOOK, row.id);
+                    }
                 }
             });
         }
@@ -1187,94 +1578,98 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** False when {@code parentId} is this notebook or a descendant, or the chain is broken. */
-    private boolean wouldCycle(String notebookId, String parentId) {
+    /** Live rows by id in list order (position, id): the one read the tree rules below walk. */
+    private LinkedHashMap<String, NotebookEntity> liveById() {
+        LinkedHashMap<String, NotebookEntity> live = new LinkedHashMap<>();
+        for (NotebookEntity row : dao.liveNotebooks()) {
+            live.put(row.id, row);
+        }
+        return live;
+    }
+
+    /**
+     * True when {@code id} is {@code from} or above it along stored parents.
+     * Only live rows are followed and a repeat ends the walk, so a dangling or
+     * looping chain is just a chain that ends.
+     */
+    private static boolean isAbove(Map<String, NotebookEntity> live, String id, String from) {
         HashSet<String> seen = new HashSet<>();
-        String cursor = parentId;
-        while (cursor != null) {
-            if (!seen.add(cursor) || cursor.equals(notebookId)) {
+        for (NotebookEntity up = live.get(from); up != null && seen.add(up.id); up = live.get(up.parentId)) {
+            if (up.id.equals(id)) {
                 return true;
             }
-            NotebookEntity row = dao.notebook(cursor);
-            if (row == null || row.deletedAt != null) {
-                return true;
-            }
-            cursor = row.parentId;
         }
         return false;
     }
 
-    @Override
-    public boolean placeNotebook(String notebookId, String parentId) {
-        synchronized (lock) {
-            NotebookEntity row = dao.notebook(notebookId);
-            if (row == null || row.deletedAt != null) {
-                return false;
-            }
-            if (parentId != null) {
-                NotebookEntity parent = dao.notebook(parentId);
-                if (parent == null || parent.deletedAt != null || wouldCycle(notebookId, parentId)) {
-                    return false;
-                }
-            }
-            if (Objects.equals(row.parentId, parentId)) {
-                return true;
-            }
-            row.parentId = parentId;
-            row.position = Positions.after(dao.lastNotebookPosition());
-            row.updatedAt = clock.getAsLong();
-            saveNotebookQueued(row);
-            return true;
-        }
+    /**
+     * The one tree rule. A notebook is shown under its stored parent when that
+     * parent is live and the notebook is not above it; otherwise at top level.
+     * Shown parents can hold no loop (a member of one is above its own parent),
+     * so they form a forest with one place per live notebook, however the
+     * stored pointers were left by sync.
+     */
+    private static String shownParent(Map<String, NotebookEntity> live, NotebookEntity row) {
+        return live.containsKey(row.parentId) && !isAbove(live, row.id, row.parentId) ? row.parentId : null;
     }
 
     @Override
-    public boolean reorderNotebook(String notebookId, String beforeSiblingId) {
-        if (notebookId == null || notebookId.equals(beforeSiblingId)) {
-            return false;
-        }
+    public boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId) {
         synchronized (lock) {
-            NotebookEntity row = dao.notebook(notebookId);
-            if (row == null || row.deletedAt != null) {
+            LinkedHashMap<String, NotebookEntity> live = liveById();
+            NotebookEntity row = live.get(notebookId);
+            if (row == null || (parentId != null && !live.containsKey(parentId))) {
                 return false;
             }
+            // The one slot the menu never offers: parentId shown below this notebook.
+            for (NotebookEntity up = live.get(parentId); up != null; up = live.get(shownParent(live, up))) {
+                if (up.id.equals(notebookId)) {
+                    return false;
+                }
+            }
+            // The slot is read from the shown siblings without this notebook,
+            // so one call does a reorder, a nest and an un-nest.
             ArrayList<NotebookEntity> siblings = new ArrayList<>();
-            for (NotebookEntity each : dao.liveNotebooks()) {
-                if (Objects.equals(each.parentId, row.parentId)) {
+            for (NotebookEntity each : live.values()) {
+                if (Objects.equals(shownParent(live, each), parentId) && !each.id.equals(notebookId)) {
                     siblings.add(each);
                 }
             }
-            int from = indexOfNotebook(siblings, notebookId);
-            if (from < 0) {
+            int at = beforeSiblingId == null ? siblings.size() : indexOfNotebook(siblings, beforeSiblingId);
+            if (at < 0) {
                 return false;
             }
-            int insertAt = siblings.size();
-            if (beforeSiblingId != null) {
-                NotebookEntity before = dao.notebook(beforeSiblingId);
-                if (before == null || before.deletedAt != null
-                        || !Objects.equals(before.parentId, row.parentId)) {
-                    return false;
-                }
-                insertAt = indexOfNotebook(siblings, beforeSiblingId);
-                if (insertAt < 0) {
-                    return false;
-                }
+            String left = at > 0 ? siblings.get(at - 1).position : null;
+            String right = at < siblings.size() ? siblings.get(at).position : null;
+            if (left != null && right != null && left.compareTo(right) >= 0) {
+                return false;
             }
-            // Destination index in the list with {@code row} removed.
-            int dest = insertAt > from ? insertAt - 1 : insertAt;
-            if (dest == from) {
+            // Already shown there: nothing to write. A dangling pointer is kept,
+            // so the parent it names still counts when it arrives.
+            if (Objects.equals(shownParent(live, row), parentId)
+                    && (left == null || left.compareTo(row.position) < 0)
+                    && (right == null || row.position.compareTo(right) < 0)) {
                 return true;
             }
-            siblings.remove(from);
-            String left = dest > 0 ? siblings.get(dest - 1).position : null;
-            String right = dest < siblings.size() ? siblings.get(dest).position : null;
-            String next = Positions.between(left, right);
-            if (next.equals(row.position)) {
-                return true;
+            // Stored pointers may still lead from parentId up to this notebook.
+            // The shown walk above did not, so that chain passes a pointer the
+            // tree rule ignores (a loop). Set it to the top level it shows at,
+            // and the written row shows under parentId.
+            ArrayList<NotebookEntity> writes = new ArrayList<>();
+            if (isAbove(live, notebookId, parentId)) {
+                NotebookEntity loop = live.get(parentId);
+                while (shownParent(live, loop) != null) {
+                    loop = live.get(loop.parentId);
+                }
+                loop.parentId = null;
+                loop.updatedAt = clock.getAsLong();
+                writes.add(loop);
             }
-            row.position = next;
+            row.parentId = parentId;
+            row.position = Positions.between(left, right);
             row.updatedAt = clock.getAsLong();
-            saveNotebookQueued(row);
+            writes.add(row);
+            saveNotebooksQueued(writes);
             return true;
         }
     }
@@ -1291,6 +1686,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private void seedNotebooks() {
         long now = clock.getAsLong();
         for (Notebook notebook : Notebook.values()) {
+            // Includes tombstones — never resurrect a deleted seed, and never
+            // rename an existing row (upgrade keeps the user's titles).
             if (dao.notebook(notebook.uuid) != null) {
                 continue;
             }
@@ -1322,52 +1719,16 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return false;
     }
 
-    private List<BoardEntity> rowsLocked(String notebookId) {
-        return notebookId == null ? dao.scratchpadBoards() : dao.notebookBoards(notebookId);
-    }
-
-    /** Paper wipe/delete by page id on a Ready sheet — never trusts cached sliceIndex. */
-    private boolean paperSliceActionLocked(String boardId, boolean delete) {
-        if (boardId == null) {
+    /** Paper wipe by page id on a Ready sheet — never trusts cached sliceIndex. */
+    private boolean paperWipeLocked(String boardId) {
+        InkSheetStore.OpenSheet sheet = boardId == null ? null : readySheetHoldingLocked(boardId);
+        if (sheet == null) {
             return false;
         }
-        for (Map.Entry<String, InkSheetStore.OpenSheet> entry : sheetStore.entrySet()) {
-            InkSheetStore.OpenSheet sheet = entry.getValue();
-            if (!sheet.ready || sheet.paper == null) {
-                continue;
-            }
-            int index = sheet.paper.indexOfSliceId(boardId);
-            if (index < 0) {
-                continue;
-            }
-            if (delete) {
-                sheet.paper.tearDelete(index);
-                tombstoneLinksTouchingLocked(boardId);
-            } else {
-                sheet.paper.tearWipe(index);
-            }
-            String sheetId = entry.getKey();
-            writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
-            return true;
-        }
-        return false;
-    }
-
-    /** A deleted page takes its links with it. The user never sees a missing-page row. */
-    private void tombstoneLinksTouchingLocked(String pageId) {
-        if (pageId == null) {
-            return;
-        }
-        long now = clock.getAsLong();
-        for (PageLinkEntity row : dao.liveLinksTouching(pageId)) {
-            row.deletedAt = now;
-            row.updatedAt = now;
-            PageLinkEntity stored = row;
-            db.runInTransaction(() -> {
-                dao.upsertPageLink(stored);
-                queueLocked(OutboxEntry.LINK, stored.id, OutboxEntry.DELETE);
-            });
-        }
+        commitPendingDeleteLocked();
+        sheet.paper.tearWipe(sheet.paper.indexOfSliceId(boardId));
+        writer.execute(() -> sheetStore.flushSheetOrFalse(sheet.sheetId));
+        return true;
     }
 
     private void queueLocked(String entity, String id, String op) {
@@ -1382,9 +1743,16 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /** Upsert notebook row + outbox UPSERT + Documents index. Caller set fields. */
     private void saveNotebookQueued(NotebookEntity row) {
+        saveNotebooksQueued(List.of(row));
+    }
+
+    /** One transaction for all of them: a crash finds every row written or none. */
+    private void saveNotebooksQueued(List<NotebookEntity> rows) {
         db.runInTransaction(() -> {
-            dao.upsertNotebook(row);
-            queueLocked(OutboxEntry.NOTEBOOK, row.id, OutboxEntry.UPSERT);
+            for (NotebookEntity row : rows) {
+                dao.upsertNotebook(row);
+                queueLocked(OutboxEntry.NOTEBOOK, row.id, OutboxEntry.UPSERT);
+            }
         });
         scheduleIndex();
     }
@@ -1458,7 +1826,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                         .put("id", row.id)
                         .put("title", row.title)
                         .put("position", row.position)
-                        .put("parent_id", row.parentId == null ? JSONObject.NULL : row.parentId));
+                        .put("parent_id", row.parentId == null ? JSONObject.NULL : row.parentId)
+                        .put("archived", row.archived));
             }
             root.put("notebooks", notebooks);
             JSONArray logs = new JSONArray();
@@ -1510,20 +1879,25 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         synchronized (lock) {
             InkSheetStore.OpenSheet open = sheetStore.get(NotebookPaper.sheetId(notebookId));
             if (open != null && open.ready && open.paper != null) {
-                open.flushed = open.paper.bytes().length;
+                open.flushed = open.paper.logLength();
             }
         }
     }
 
     @Override
-    public boolean ensureSheet(String notebookId, int pageHeight) {
-        notebookReads.incrementAndGet();
-        if (pageHeight <= 0) {
+    public boolean ensureSheet(String notebookId, int pageWidth, int pageHeight) {
+        if (pageWidth <= 0 || pageHeight <= 0) {
             return false;
         }
+        knownPageWidth = pageWidth;
         knownPageHeight = pageHeight;
         // One path: full Ready replay only — no slices-before-strokes structure dual.
-        return sheetStore.ensureSheet(notebookId, pageHeight);
+        return sheetStore.ensureSheet(notebookId, pageWidth, pageHeight);
+    }
+
+    /** Why the last {@link #ensureSheet} threw, or null; its ink was left as it is. */
+    public Throwable openFailure() {
+        return sheetStore.openFailure;
     }
 
     @Override
@@ -1567,6 +1941,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private static final class PullFailed extends RuntimeException {
         PullFailed(IOException cause) {
             super(cause);
+        }
+    }
+
+    /** Deferred delete slot: disk stays pre-tear (holdFlush) until commit; Undo restores {@link #before}. */
+    private static final class PendingDelete {
+        final String pageId;
+        final InkSheetStore.OpenSheet sheet;
+        final NotebookPaper paper;
+        final NotebookPaper.State before;
+
+        PendingDelete(String pageId, InkSheetStore.OpenSheet sheet, NotebookPaper.State before) {
+            this.pageId = pageId;
+            this.sheet = sheet;
+            this.paper = sheet.paper;
+            this.before = before;
         }
     }
 

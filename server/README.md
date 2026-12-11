@@ -1,8 +1,8 @@
 # zetteldraw sync server
 
-A small service that the Boox app syncs with. Postgres stores notebook and board metadata. S3-compatible object storage stores the ink files (MinIO for local dev). Postgres is a backup and the future shared library; it is never on the pen-up write path.
+A small service that the Boox app syncs with. Postgres stores notebook and board metadata. Content-addressed ink blobs live on Cloudflare R2 (Worker door / BlobStore). Local docker uses in-memory blobs (`BLOB_STORE=memory`). Postgres is a backup and the future shared library; it is never on the pen-up write path.
 
-Stack: TypeScript, Node 22, Fastify, `pg`, `@aws-sdk/client-s3`. I picked Node over Kotlin/Ktor because the service is mostly JSON and SQL, it starts in about a second in a small image, and the future web library will most likely be TypeScript too. The logic shared with the app (the LWW rule) is about twenty lines. Unit tests on both sides pin it down.
+Stack: TypeScript, Node 22, Fastify, `pg`, BlobStore→R2 Worker. I picked Node over Kotlin/Ktor because the service is mostly JSON and SQL, it starts in about a second in a small image, and the future web library will most likely be TypeScript too. The logic shared with the app (the LWW rule) is about twenty lines. Unit tests on both sides pin it down.
 
 ## Run locally
 
@@ -15,13 +15,10 @@ curl localhost:8787/healthz          # {"ok":true,"schema_version":4}
 | --- | --- | --- |
 | sync | `http://localhost:8787` | device token `dev-device-token` (set `DEVICE_TOKENS=a,b` to change) |
 | Postgres | `localhost:55432` | `zetteldraw` / `zetteldraw` |
-| MinIO console | `http://localhost:59001` | `zetteldraw` / `zetteldraw-secret` |
-
-MinIO no longer publishes community images to Docker Hub, so compose uses `pgsty/minio`, a maintained drop-in build of the same server. Override it with `MINIO_IMAGE=...`.
 
 To point the Boox at your Mac, build the app with `-Pzetteldraw.syncUrl=http://<mac-lan-ip>:8787 -Pzetteldraw.syncToken=dev-device-token`.
 
-Without Docker: `npm ci && DATABASE_URL=... S3_ENDPOINT=... S3_BUCKET=... S3_ACCESS_KEY=... S3_SECRET_KEY=... DEVICE_TOKENS=... npm run dev`. Migrations run on startup, and the bucket is created if it is missing.
+Without Docker: `npm ci && DATABASE_URL=... INK_WORKER_URL=... INK_TOKEN=... DEVICE_TOKENS=... npm run dev` (or `BLOB_STORE=memory` locally). Migrations run on startup.
 
 ## Tests
 

@@ -1,20 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { S3InkStorage } from "../../src/storage.js";
 
 // Runs against a live stack: `npm run test:integration` brings it up with docker compose.
 const URL_BASE = process.env.SYNC_URL ?? "http://127.0.0.1:8787";
 const TOKEN = process.env.SYNC_TOKEN ?? "dev-device-token";
 
-const storage = S3InkStorage.fromConfig({
-  endpoint: process.env.S3_ENDPOINT ?? "http://127.0.0.1:59000",
-  region: "us-east-1",
-  bucket: process.env.S3_BUCKET ?? "zetteldraw-ink",
-  accessKeyId: process.env.S3_ACCESS_KEY ?? "zetteldraw",
-  secretAccessKey: process.env.S3_SECRET_KEY ?? "zetteldraw-secret",
-});
-
 let schema = 0;
+
+async function getBlob(hash: string): Promise<{ status: number; bytes: Buffer }> {
+  const res = await fetch(`${URL_BASE}/sync/blob/${hash}`, {
+    headers: { authorization: `Bearer ${TOKEN}`, "x-zetteldraw-schema": String(schema) },
+  });
+  return { status: res.status, bytes: Buffer.from(await res.arrayBuffer()) };
+}
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const res = await fetch(URL_BASE + path, {
@@ -141,8 +139,9 @@ describe("sync round trip", () => {
     for (const r of res.json.results) expect(r.status).toBe("applied");
     rev1 = res.json.results.find((r: any) => r.entity === "log").rev;
     expect(rev1).toBeGreaterThan(startCursor);
-    expect(await storage.has(v1.hash)).toBe(true);
-    expect((await storage.get(v1.hash)).equals(v1.bytes)).toBe(true);
+    const stored = await getBlob(v1.hash);
+    expect(stored.status).toBe(200);
+    expect(stored.bytes.equals(v1.bytes)).toBe(true);
   });
 
   it("pulls notebook + log (boards always empty on pull)", async () => {

@@ -58,9 +58,6 @@ public class RemoteLogTruncateTest {
             TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
-        for (int i = 0; i < 20 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         String sheetId = NotebookPaper.sheetId(null);
         assertNotNull(device.db.dao().notebookLog(sheetId));
 
@@ -147,9 +144,6 @@ public class RemoteLogTruncateTest {
             TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
-        for (int i = 0; i < 20 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         String sheetId = NotebookPaper.sheetId(null);
         device.db.dao().deleteOutbox(OutboxEntry.LOG, sheetId);
         device.db.dao().deleteNotebookLog(sheetId);
@@ -263,9 +257,6 @@ public class RemoteLogTruncateTest {
             TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
-        for (int i = 0; i < 20 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         String otherId = repo.createNotebook("safe-notes").id();
         assertTrue(TestSheets.ready(repo, otherId, PAGE));
         Board otherBlank = repo.pages(otherId).get(0);
@@ -273,9 +264,6 @@ public class RemoteLogTruncateTest {
             TestInk.appendCovering(otherBlank.paper, TestInk.stroke(12f, i * PAGE + 30f, 6));
         }
         repo.saveInk(otherBlank);
-        for (int i = 0; i < 20 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         int otherPages = repo.pages(otherId).size();
         byte[] otherBytes = new InkFileStore(device.inkDir()).readLog(otherId);
         assertNotNull(otherBytes);
@@ -317,9 +305,6 @@ public class RemoteLogTruncateTest {
             TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
-        for (int i = 0; i < 20 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         int fullCount = repo.scratchpadPages().size();
         assertTrue("expected dense Scratchpad, was " + fullCount, fullCount > inkedSlices / 2);
         return fullCount;

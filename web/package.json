@@ -3,11 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "npm run build --prefix ../shared/zdl",
     "dev": "next dev -p 43917",
+    "prebuild": "npm run build --prefix ../shared/zdl",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p ${PORT:-43917}",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "pretest": "npm run build --prefix ../shared/zdl",
     "test": "vitest run"
   },
   "dependencies": {
@@ -15,6 +18,7 @@
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "@zetteldraw/zdl": "file:../shared/zdl",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.48.0",

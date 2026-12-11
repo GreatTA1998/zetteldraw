@@ -18,6 +18,7 @@ export interface NotebookRow {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
+  archived: boolean;
   rev: number;
 }
 
@@ -103,6 +104,7 @@ function sameNotebook(a: Omit<NotebookRow, "rev">, b: Omit<NotebookRow, "rev">):
     a.position === b.position &&
     a.parent_id === b.parent_id &&
     a.deleted_at === b.deleted_at &&
+    a.archived === b.archived &&
     a.updated_at === b.updated_at
   );
 }
@@ -217,7 +219,7 @@ export function resolveNotebook(
     return { status: "applied", write: null, restamp: false, copy: null };
   }
   // Untouched install placeholders (updated_at === 0) must never overwrite a
-  // server notebook. Fresh devices seed Comedy/Journal locally and used to
+  // server notebook. Fresh devices seed Notebook 1/2/3 locally and used to
   // push them before pull with base_rev matching a never-edited server seed.
   if (row.updated_at === 0) {
     return { status: "conflict_lost", write: null, restamp: true, copy: null };

@@ -35,7 +35,7 @@ public final class Board {
     /**
      * True when this id has no ink on the live paper (or is orphaned). Content
      * helper only — Ready slices are real pages either way; Link / Reorder /
-     * Move / ⋮ do not gate on this.
+     * Share / Move / ⋮ do not gate on this.
      */
     public boolean isBlank() {
         if (paper != null) {

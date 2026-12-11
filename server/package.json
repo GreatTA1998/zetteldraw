@@ -2,22 +2,25 @@
   "name": "zetteldraw-sync",
   "version": "0.1.0",
   "private": true,
-  "description": "Tiny sync service for zetteldraw: Postgres metadata + S3 ink blobs.",
+  "description": "Tiny sync service for zetteldraw: Postgres metadata + object-store ink blobs.",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
+    "prebuild": "npm run build --prefix ../shared/zdl",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "predev": "npm run build --prefix ../shared/zdl",
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build --prefix ../shared/zdl",
     "test": "vitest run test/unit",
     "test:integration": "bash scripts/integration.sh",
     "smoke:prod": "bash scripts/smoke-sync-prod.sh"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1141.0",
+    "@zetteldraw/zdl": "file:../shared/zdl",
     "fastify": "^5.12.5",
     "fractional-indexing": "^4.0.0",
     "google-auth-library": "^10.9.1",

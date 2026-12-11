@@ -21,31 +21,11 @@ public final class CollectionNav {
     public static final String PREF_SCROLL_PAGES_PREFIX = "scrollPages_";
     public static final String PREF_SCROLL_PAGE_PREFIX = "scrollPage_";
 
-    /** Legacy v80 length-trust — purged on construct; not a SoT. */
-    static final String PREF_TRUST_PAGES_PREFIX = "trustPages_";
-
     private final SharedPreferences prefs;
     private final HashMap<String, Integer> scrollByCollection = new HashMap<>();
 
     public CollectionNav(SharedPreferences prefs) {
         this.prefs = prefs;
-        purgeLegacyTrustKeys();
-    }
-
-    /** One-shot: drop any leftover v80 trustPages_* so length cannot come from prefs. */
-    private void purgeLegacyTrustKeys() {
-        SharedPreferences.Editor edit = null;
-        for (String key : prefs.getAll().keySet()) {
-            if (key != null && key.startsWith(PREF_TRUST_PAGES_PREFIX)) {
-                if (edit == null) {
-                    edit = prefs.edit();
-                }
-                edit.remove(key);
-            }
-        }
-        if (edit != null) {
-            edit.apply();
-        }
     }
 
     /** Drop scroll when a notebook is deleted. */
@@ -155,6 +135,19 @@ public final class CollectionNav {
             scroll += layout.heightOf(pages.get(i)) + gap;
         }
         return scroll;
+    }
+
+    /**
+     * After Create (+): prefer the new page top at the viewport top, but never
+     * scroll far enough that the trailing + block's top enters the viewport.
+     * All values are content (page-pixel) coordinates.
+     */
+    public static int createPageScrollY(int pageTop, int plusTop, int viewportHeight) {
+        int ideal = Math.max(0, pageTop);
+        if (viewportHeight <= 0) {
+            return ideal;
+        }
+        return Math.min(ideal, Math.max(0, plusTop - viewportHeight));
     }
 
     public String anchorPageId(List<Board> pages, int scrollY, PageLayout layout) {

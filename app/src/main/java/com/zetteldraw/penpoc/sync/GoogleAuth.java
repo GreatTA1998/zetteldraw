@@ -20,8 +20,6 @@ import com.zetteldraw.penpoc.BuildConfig;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -58,18 +56,15 @@ public final class GoogleAuth {
 
     public static void signIn(Activity activity, Callback callback) {
         if (!webClientConfigured()) {
-            callback.onError("Google client id is not set in this build. Set -Pzetteldraw.googleWebClientId.");
+            callback.onError("Google client id is not set in this build.");
             return;
         }
-        String serverUrl = SyncConfig.load(activity).serverUrl();
-        if (serverUrl.isEmpty()) {
-            serverUrl = BuildConfig.SYNC_URL;
-        }
-        if (serverUrl.isEmpty()) {
+        String loaded = SyncConfig.load(activity).serverUrl();
+        final String url = loaded.isEmpty() ? BuildConfig.SYNC_URL : loaded;
+        if (url.isEmpty()) {
             callback.onError("Sync server URL is not set.");
             return;
         }
-        final String url = serverUrl;
 
         GetGoogleIdOption googleIdOption = new GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
@@ -154,7 +149,7 @@ public final class GoogleAuth {
                 out.write(body);
             }
             int code = conn.getResponseCode();
-            String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            String text = SyncClient.readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             if (code < 200 || code >= 300) {
                 throw new Exception("auth/google -> " + code + ": " + text);
             }
@@ -165,61 +160,19 @@ public final class GoogleAuth {
     }
 
     private static String humanCredentialError(GetCredentialException e) {
-        String msg = e.getMessage() == null ? "" : e.getMessage();
-        String lower = msg.toLowerCase();
-        if (lower.contains("cancel")) {
-            return "Sign-in cancelled.";
-        }
-        // ApiException 10 = DEVELOPER_ERROR. One Tap code 28444 = console SHA-1 / package mismatch.
-        // Play Services answered — this is not "GMS missing".
-        if (lower.contains("28444")
-                || lower.contains("developer console")
-                || lower.contains("developer_error")
-                || lower.contains("apiException: 10")
-                || lower.matches("(?s).*\\b10:\\s*28444\\b.*")
-                || lower.contains(": 10:")) {
-            return "Google rejected this APK’s signing cert (error 10 / 28444). "
-                    + "In Google Cloud Console → Credentials → Android OAuth client for "
-                    + "package com.zetteldraw.penpoc, add SHA-1 "
-                    + SigningCert.TIP_DEBUG_SHA1
-                    + " (tip/debug). Wait ~5 min, then try again. Play upload uses a different SHA.";
-        }
-        if (lower.contains("no credentials available")
-                || lower.contains("cannot find a matching credential")
-                || lower.contains("16:")) {
-            return "No Google account available for Sign-In on this device. "
-                    + "Add a Google account in system settings (needs Play Services), then retry.";
-        }
+        String msg = e.getMessage() == null ? "" : e.getMessage(), lower = msg.toLowerCase();
         String simple = e.getClass().getSimpleName();
-        if (lower.contains("service_invalid")
-                || lower.contains("service_missing")
-                || lower.contains("service_disabled")
-                || lower.contains("service_version_update_required")
-                || simple.contains("NoCreateOption")
-                || simple.contains("NoProvider")) {
-            return "Google Play Services is missing or unusable on this Boox. "
-                    + "Install/update Play Services, or sign in on the web companion and use "
-                    + "Move to a new device → I no longer have the old device if this Boox cannot authenticate.";
-        }
-        // Keep the raw Google message — do not pretend every failure is "Play Services required".
-        if (!msg.isEmpty()) {
-            return "Google Sign-In failed: " + msg;
-        }
-        return "Google Sign-In failed (" + e.getClass().getSimpleName() + ").";
-    }
-
-    private static String readAll(InputStream in) throws Exception {
-        if (in == null) {
-            return "";
-        }
-        try (InputStream stream = in) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8 * 1024];
-            int n;
-            while ((n = stream.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            return out.toString(StandardCharsets.UTF_8.name());
-        }
+        if (lower.contains("cancel")) return "Sign-in cancelled.";
+        if (lower.contains("28444") || lower.contains("developer_error")
+                || lower.contains("developer console") || lower.contains(": 10:"))
+            return "APK cert rejected (10/28444). Add tip SHA-1 99:0A:…C0:73 to OAuth; retry.";
+        if (lower.contains("no credentials available") || lower.contains("16:")
+                || lower.contains("cannot find a matching credential"))
+            return "No Google account on device. Add one in Settings, then retry.";
+        if (lower.contains("service_invalid") || lower.contains("service_missing")
+                || lower.contains("service_disabled") || lower.contains("service_version_update_required")
+                || simple.contains("NoCreateOption") || simple.contains("NoProvider"))
+            return "Play Services missing/unusable. Update, or use web Hand off.";
+        return msg.isEmpty() ? "Google Sign-In failed (" + simple + ")." : "Google Sign-In failed: " + msg;
     }
 }

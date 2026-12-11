@@ -9,11 +9,25 @@ import {
 } from "./accounts.js";
 import { AuthService, issueAccessToken, type AuthPrincipal } from "./auth.js";
 import type { InkStorage } from "./storage.js";
-import { logHeads, pull, push, sha256Hex, type SyncScope } from "./sync.js";
+import {
+  logHeads,
+  pull,
+  push,
+  reconcilePrepareLiveLogs,
+  sha256Hex,
+  tombstoneUnreadableLiveLogs,
+  type HeldLiveLog,
+  type SyncScope,
+} from "./sync.js";
 import { BadRequest, parsePushBody } from "./validate.js";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { backupStatus } from "./web.js";
 import { assertCanPush, claimWriter, NotLiveWriter, prepareTransfer } from "./writer.js";
+import {
+  insertSyncDiag,
+  parseSyncDiagBody,
+  SYNC_DIAG_MAX_BYTES,
+} from "./sync-diag.js";
 
 export const SCHEMA_HEADER = "x-zetteldraw-schema";
 
@@ -43,6 +57,38 @@ function scopeOf(principal: AuthPrincipal | undefined): SyncScope {
     return { kind: "user", userId: principal.user.id };
   }
   return { kind: "unowned" };
+}
+
+function parseDeviceBody(body: { device_id?: unknown; device_label?: unknown } | undefined): {
+  deviceId: string;
+  deviceLabel: string;
+} {
+  const deviceId = typeof body?.device_id === "string" ? body.device_id.trim() : "";
+  const deviceLabel = typeof body?.device_label === "string" ? body.device_label.trim() : "";
+  if (!deviceId) throw new BadRequest("device_id is required");
+  return { deviceId, deviceLabel };
+}
+
+/** Optional Prepare SoT list from tip v255+. Null = older tip (server tombstones unreadable only). */
+function parseHeldLogs(raw: unknown): HeldLiveLog[] | null {
+  if (raw == null) {
+    return null;
+  }
+  if (!Array.isArray(raw)) {
+    throw new BadRequest("held_logs must be an array");
+  }
+  return raw.map((row, i) => {
+    if (!row || typeof row !== "object") {
+      throw new BadRequest(`held_logs[${i}] must be an object`);
+    }
+    const id = typeof (row as { id?: unknown }).id === "string"
+      ? (row as { id: string }).id.trim()
+      : "";
+    const ink_hash = typeof (row as { ink_hash?: unknown }).ink_hash === "string"
+      ? (row as { ink_hash: string }).ink_hash.trim()
+      : "";
+    return { id, ink_hash };
+  });
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -124,7 +170,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
     req.principal = principal;
 
-    if (!url.startsWith("/sync/")) {
+    // /sync/diag stays schema-agnostic so restore hangs still report.
+    if (!url.startsWith("/sync/") || url === "/sync/diag") {
       return;
     }
     const clientSchema = Number(req.headers[SCHEMA_HEADER]);
@@ -156,42 +203,77 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return reply.code(500).send({ error: "internal" });
   });
 
+  /** Best-effort restore/sync breadcrumbs. Always {ok:true}; never blocks sync. */
+  app.post("/sync/diag", async (req, reply) => {
+    try {
+      const len = Number(req.headers["content-length"] || 0);
+      if (len > SYNC_DIAG_MAX_BYTES) return reply.send({ ok: true });
+      if (req.principal?.kind !== "google") return reply.send({ ok: true });
+      const row = parseSyncDiagBody(req.body, req.principal.user.id, "render");
+      if (row) await insertSyncDiag(deps.pool, row);
+    } catch (err) {
+      req.log.warn({ err }, "sync/diag write failed");
+    }
+    return reply.send({ ok: true });
+  });
+
   app.post<{ Body: { device_id?: unknown; device_label?: unknown } }>("/sync/claim-writer", async (req) => {
     if (req.principal?.kind !== "google") {
       throw new Forbidden("Google sign-in required to claim the live writer");
     }
-    const deviceId = typeof req.body?.device_id === "string" ? req.body.device_id.trim() : "";
-    const deviceLabel = typeof req.body?.device_label === "string" ? req.body.device_label.trim() : "";
-    if (!deviceId) {
-      throw new BadRequest("device_id is required");
-    }
+    const { deviceId, deviceLabel } = parseDeviceBody(req.body);
     const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel);
     return { ok: true, ...result };
   });
 
   /** Live Boox: drain outbox on device, then call this to unlock web Hand off. */
-  app.post<{ Body: { device_id?: unknown; device_label?: unknown } }>("/sync/prepare-transfer", async (req) => {
+  app.post<{
+    Body: {
+      device_id?: unknown;
+      device_label?: unknown;
+      held_logs?: unknown;
+    };
+  }>("/sync/prepare-transfer", async (req) => {
     if (req.principal?.kind !== "google") {
       throw new Forbidden("Google sign-in required to Prepare transfer");
     }
-    const deviceId = typeof req.body?.device_id === "string" ? req.body.device_id.trim() : "";
-    const deviceLabel = typeof req.body?.device_label === "string" ? req.body.device_label.trim() : "";
-    if (!deviceId) {
-      throw new BadRequest("device_id is required");
-    }
+    const { deviceId, deviceLabel } = parseDeviceBody(req.body);
     const scope = scopeOf(req.principal);
-    const backup = await backupStatus(deps.pool, deps.storage, scope);
+    const held = parseHeldLogs(req.body?.held_logs);
     try {
+      // Boox SoT: drop cloud live Ready rows whose bytes are gone (post–Storage
+      // cutover zombies), or fully align to held_logs when the tip sends them.
+      const reconcile = held
+        ? await reconcilePrepareLiveLogs(deps.pool, deps.storage, scope, held)
+        : {
+            held: 0,
+            aligned: 0,
+            tombstoned: await tombstoneUnreadableLiveLogs(deps.pool, deps.storage, scope),
+          };
+      const backup = await backupStatus(deps.pool, deps.storage, scope);
+      if (!backup.ready_for_device_restore) {
+        const missing = backup.missing.length;
+        throw new BadRequest(
+          missing > 0
+            ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
+            : backup.boards_with_ink > 0
+              ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
+              : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
+        );
+      }
       const status = await prepareTransfer(
         deps.pool,
         req.principal.user.id,
         deviceId,
         deviceLabel,
-        backup.ready_for_device_restore,
+        true,
       );
-      return { ok: true, ...status };
+      return { ok: true, ...status, backup, reconcile };
     } catch (err) {
       if (err instanceof NotLiveWriter) {
+        throw err;
+      }
+      if (err instanceof BadRequest) {
         throw err;
       }
       throw new BadRequest(err instanceof Error ? err.message : "Prepare transfer failed");
@@ -225,6 +307,22 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return { ok: true, hash, bytes: bytes.length };
     },
   );
+
+  /** Cheap existence probe — Prepare skips re-upload when the host already has the hash. */
+  app.head<{ Params: { hash: string } }>("/sync/blob/:hash", async (req, reply) => {
+    const hash = (req.params.hash || "").toLowerCase();
+    if (!SHA256_HEX.test(hash)) {
+      throw new BadRequest("hash must be a sha256 hex digest");
+    }
+    if (!(await deps.storage.has(hash))) {
+      throw new NotFound(`blob ${hash}`);
+    }
+    return reply
+      .header("Content-Type", "application/octet-stream")
+      .header("X-Zetteldraw-Ink-Hash", hash)
+      .code(200)
+      .send();
+  });
 
   /** Raw ink blob download. Used when pull omits large Base64 blobs. */
   app.get<{ Params: { hash: string } }>("/sync/blob/:hash", async (req, reply) => {
@@ -267,6 +365,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get<{ Querystring: { since?: string; limit?: string } }>("/sync/pull", async (req) => {
     const since = Number(req.query.since ?? 0);
+    // Client may ask for 200; server caps further inside pull() for Boox heap.
     const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 200)));
     if (!Number.isSafeInteger(since) || since < 0 || !Number.isSafeInteger(limit)) {
       throw new BadRequest("since and limit must be non-negative integers");

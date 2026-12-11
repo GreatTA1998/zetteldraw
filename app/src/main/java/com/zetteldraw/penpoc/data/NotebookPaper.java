@@ -5,7 +5,11 @@ import com.zetteldraw.penpoc.InkRenderer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -28,9 +32,17 @@ import java.util.UUID;
 public final class NotebookPaper {
     public static final String SCRATCHPAD_ID = UUID.nameUUIDFromBytes(
             "zetteldraw:sheet:scratchpad".getBytes(StandardCharsets.UTF_8)).toString();
+    /** Go 7 width — default {@link #pageWidth} for v1 logs. */
+    public static final int PAGE_WIDTH = 1264;
+    /**
+     * Paint/layout ceiling for one slice. Corrupt Move/open tails have used
+     * multi‑tens‑of‑millions heights that OOM {@code Bitmap.createBitmap} on open.
+     */
+    public static final int MAX_SLICE_HEIGHT = 32_768;
 
     private static final byte[] MAGIC = {'Z', 'D', 'L'};
-    private static final int VERSION = 1;
+    private static final int VERSION_LEGACY = 1; // sliceHeight + slices
+    private static final int VERSION = 2; // pageWidth + sliceHeight + slices
     private static final int OP_APPEND = 1;
     private static final int OP_DELETE = 2;
     private static final int OP_TRANSLATE = 3;
@@ -39,7 +51,9 @@ public final class NotebookPaper {
     private static final int TEAR_DELETE = 1;
     private static final int TEAR_WIPE = 2;
 
-    /** Height of every slice added after the ones migration measured. Frozen. */
+    /** Creating-device drawing width; stroke x is in {@code [0, pageWidth)}. */
+    public final int pageWidth;
+    /** Height of every slice added after migration-measured ones. Frozen. */
     public final int sliceHeight;
     private final ArrayList<Integer> heights = new ArrayList<>();
     private final ArrayList<String> sliceIds = new ArrayList<>();
@@ -51,11 +65,17 @@ public final class NotebookPaper {
      * and when a stroke moves, so opening a notebook does not walk the pages.
      */
     private int lastInked = -1;
+    /** Open restored parked ink or repaired slices into this paper; the open screen says so once. */
+    public boolean healedOnOpen;
 
-    private NotebookPaper(int sliceHeight, byte[] log) {
+    private NotebookPaper(int pageWidth, int sliceHeight, byte[] log) {
+        if (pageWidth <= 0) {
+            throw new IllegalArgumentException("page width " + pageWidth);
+        }
         if (sliceHeight <= 0) {
             throw new IllegalArgumentException("slice height " + sliceHeight);
         }
+        this.pageWidth = pageWidth;
         this.sliceHeight = sliceHeight;
         this.log = log;
     }
@@ -64,9 +84,14 @@ public final class NotebookPaper {
         return notebookId == null ? SCRATCHPAD_ID : notebookId;
     }
 
-    /** A new notebook: one frozen slice height, no ink. */
+    /** New notebook at the Go 7 legacy width. */
     public static NotebookPaper empty(int sliceHeight) {
-        NotebookPaper paper = new NotebookPaper(sliceHeight, new byte[0]);
+        return empty(PAGE_WIDTH, sliceHeight);
+    }
+
+    /** New notebook at the creating device's page size. */
+    public static NotebookPaper empty(int pageWidth, int sliceHeight) {
+        NotebookPaper paper = new NotebookPaper(pageWidth, sliceHeight, new byte[0]);
         paper.log = paper.headerBytes();
         return paper;
     }
@@ -77,18 +102,26 @@ public final class NotebookPaper {
                 || bytes[0] != MAGIC[0] || bytes[1] != MAGIC[1] || bytes[2] != MAGIC[2]) {
             throw new IOException("not a notebook ink log");
         }
-        if (bytes[3] != VERSION) {
-            throw new IOException("unsupported notebook log " + bytes[3]);
+        int version = bytes[3] & 0xff;
+        if (version != VERSION && version != VERSION_LEGACY) {
+            throw new IOException("unsupported notebook log " + version);
         }
         try {
             ByteBuffer in = ByteBuffer.wrap(bytes);
             in.position(4);
+            int pageWidth = PAGE_WIDTH;
+            if (version == VERSION) {
+                pageWidth = in.getInt();
+                if (pageWidth <= 0) {
+                    throw new IOException("bad page width " + pageWidth);
+                }
+            }
             int sliceHeight = in.getInt();
             int sliceCount = in.getInt();
             if (sliceCount < 0 || sliceCount > 100_000) {
                 throw new IOException("bad slice count " + sliceCount);
             }
-            NotebookPaper paper = new NotebookPaper(sliceHeight, bytes);
+            NotebookPaper paper = new NotebookPaper(pageWidth, sliceHeight, bytes);
             for (int i = 0; i < sliceCount; i++) {
                 int height = in.getInt();
                 if (height <= 0) {
@@ -119,7 +152,9 @@ public final class NotebookPaper {
                 in.position(start + len);
                 good = in.position();
             }
-            paper.log = Arrays.copyOf(bytes, good);
+            // Whole log replayed: keep the caller's array (never edited in place) — a
+            // Scratchpad-sized copy is what pushes a cold open toward OOM.
+            paper.log = good == bytes.length ? bytes : Arrays.copyOf(bytes, good);
             return paper;
         } catch (BufferUnderflowException e) {
             // Header itself is unreadable — caller may quarantine + empty Ready.
@@ -127,8 +162,110 @@ public final class NotebookPaper {
         }
     }
 
+    /**
+     * Open-boundary heal: clamp absurd slice heights (paint/Bitmap killers),
+     * drop empty/duplicate slice ids. Returns human labels for the launch log;
+     * rewrites a compacted log when anything changed. Never deletes the
+     * caller's on-disk bytes — caller may quarantine a copy first.
+     */
+    public ArrayList<String> healDamagedSlices() {
+        ArrayList<String> notes = new ArrayList<>();
+        ArrayList<Integer> keepH = new ArrayList<>(heights.size());
+        ArrayList<String> keepIds = new ArrayList<>(heights.size());
+        for (int i = 0; i < heights.size(); i++) {
+            String id = sliceIds.get(i);
+            int height = heights.get(i);
+            if (id == null || id.isEmpty() || keepIds.contains(id)) {
+                notes.add("quarantined-page:" + (id == null || id.isEmpty() ? ("index-" + i) : id)
+                        + " (duplicate-or-empty-id)");
+                continue;
+            }
+            if (height <= 0 || height > MAX_SLICE_HEIGHT) {
+                // Corrupt Move tails used multi‑tens‑of‑millions; clamp to the
+                // notebook's normal page height (capped), never to MAX alone —
+                // MAX (32k) still OOMs one ARGB slice bitmap on Boox open.
+                height = Math.max(1, Math.min(sliceHeight, MAX_SLICE_HEIGHT));
+                notes.add("clamped-page:" + id + " height " + heights.get(i) + "→" + height);
+            }
+            keepH.add(height);
+            keepIds.add(id);
+        }
+        if (notes.isEmpty()) {
+            return notes;
+        }
+        // A stroke rides with the page of its first point, so later pages keep their
+        // ink and a dropped duplicate's ink lands on the kept page with that id.
+        ArrayList<InkRenderer.InkStroke> kept = new ArrayList<>(strokes.size());
+        for (InkRenderer.InkStroke stroke : strokes) {
+            int was = stroke.points.isEmpty() ? -1 : sliceIndexAt(stroke.points.get(0).y);
+            int now = was < 0 ? -1 : keepIds.indexOf(sliceIds.get(was));
+            if (now >= 0) {
+                float top = 0f;
+                for (int i = 0; i < now; i++) {
+                    top += keepH.get(i);
+                }
+                float shift = top - origin(was);
+                kept.add(shift == 0f ? stroke : shiftY(stroke, shift));
+            }
+        }
+        strokes.clear();
+        strokes.addAll(kept);
+        heights.clear();
+        heights.addAll(keepH);
+        sliceIds.clear();
+        sliceIds.addAll(keepIds);
+        rewriteLogCompacted();
+        refreshLastInked();
+        return notes;
+    }
+
+    /** Defensive copy — tests / callers that retain the array across mutations. */
     public byte[] bytes() {
         return Arrays.copyOf(log, log.length);
+    }
+
+    /**
+     * Live log alias (do not mutate). Flush/rewrite/meta use this so Ready fat
+     * is never mirrored by a second full-file {@code byte[]} — append replaces
+     * the ref, so a captured alias stays a stable snapshot.
+     */
+    byte[] logBytes() {
+        return log;
+    }
+
+    /**
+     * Slice count from the .zdl header only (no stroke replay). 0 when missing
+     * or unreadable — for restore-complete summaries without OOM risk.
+     */
+    public static int peekSliceCount(File log) {
+        if (log == null || !log.isFile() || log.length() < 12) {
+            return 0;
+        }
+        byte[] head = new byte[16];
+        try (InputStream in = new FileInputStream(log)) {
+            int n = in.read(head);
+            if (n < 12 || head[0] != MAGIC[0] || head[1] != MAGIC[1] || head[2] != MAGIC[2]) {
+                return 0;
+            }
+            int version = head[3] & 0xff;
+            ByteBuffer buf = ByteBuffer.wrap(head, 4, n - 4);
+            if (version == VERSION) {
+                if (buf.remaining() < 12) {
+                    return 0;
+                }
+                buf.getInt(); // pageWidth
+            } else if (version != VERSION_LEGACY) {
+                return 0;
+            }
+            if (buf.remaining() < 8) {
+                return 0;
+            }
+            buf.getInt(); // sliceHeight
+            int sliceCount = buf.getInt();
+            return sliceCount < 0 || sliceCount > 100_000 ? 0 : sliceCount;
+        } catch (IOException e) {
+            return 0;
+        }
     }
 
     public int sliceCount() {
@@ -380,6 +517,42 @@ public final class NotebookPaper {
     }
 
     /**
+     * Everything a mutation can change, captured by reference: strokes and the
+     * log are never edited in place, so this is a few list copies, not the ink.
+     * {@link #restore} is the page-delete Undo and the failed-Move rollback.
+     */
+    public static final class State {
+        private final ArrayList<Integer> heights;
+        private final ArrayList<String> sliceIds;
+        private final ArrayList<InkRenderer.InkStroke> strokes;
+        private final byte[] log;
+        private final int lastInked;
+
+        private State(NotebookPaper paper) {
+            heights = new ArrayList<>(paper.heights);
+            sliceIds = new ArrayList<>(paper.sliceIds);
+            strokes = new ArrayList<>(paper.strokes);
+            log = paper.log;
+            lastInked = paper.lastInked;
+        }
+    }
+
+    public State snapshot() {
+        return new State(this);
+    }
+
+    public void restore(State state) {
+        heights.clear();
+        heights.addAll(state.heights);
+        sliceIds.clear();
+        sliceIds.addAll(state.sliceIds);
+        strokes.clear();
+        strokes.addAll(state.strokes);
+        log = state.log;
+        lastInked = state.lastInked;
+    }
+
+    /**
      * Same-notebook reorder must not drop a page or a stroke id. Empty
      * trailing slices are real pages (Create new page) and must stay.
      *
@@ -402,18 +575,62 @@ public final class NotebookPaper {
         }
     }
 
-    /** Rebuild the log as header plus one APPEND per current stroke. */
-    private void rewriteLogFromStrokes() {
+    /** Stream compacted form (header + live APPENDs) — one encode path. */
+    public void writeCompacted(OutputStream out) throws IOException {
+        out.write(headerBytes());
+        for (InkRenderer.InkStroke stroke : strokes) {
+            out.write(record(OP_APPEND, strokePayload(stroke)));
+        }
+        out.flush();
+    }
+
+    /** Drop fat history so it can GC before a compacted rewrite. */
+    void releaseHistory() {
+        log = headerBytes();
+    }
+
+    /** Structural Compact snapshot: shared strokes, header-only log (no fat copy). */
+    NotebookPaper snapshotForCompact() {
+        NotebookPaper copy = new NotebookPaper(pageWidth, sliceHeight, headerBytes());
+        copy.heights.addAll(heights);
+        copy.sliceIds.addAll(sliceIds);
+        copy.strokes.addAll(strokes);
+        copy.lastInked = lastInked;
+        return copy;
+    }
+
+    /** Rewrite {@code log} as compacted; drops fat first so both never share the heap. */
+    private void rewriteLogCompacted() {
+        releaseHistory();
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         try {
-            raw.write(headerBytes());
-            for (InkRenderer.InkStroke stroke : strokes) {
-                raw.write(record(OP_APPEND, strokePayload(stroke)));
-            }
+            writeCompacted(raw);
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
         log = raw.toByteArray();
+    }
+
+    /**
+     * Point this paper at a log that replays to its current ink. Strokes and
+     * slices are untouched; only the history bytes change. The caller
+     * ({@link InkSheetStore}) proved equivalence and swapped the disk file.
+     */
+    void adoptLog(byte[] equivalentLog) {
+        log = equivalentLog;
+    }
+
+    /** True when the log is exactly {@code length} bytes hashing to {@code sha256} — without copying it. */
+    boolean logIs(int length, String sha256) {
+        return log.length == length && InkFileStore.sha256(log).equals(sha256);
+    }
+
+    int logLength() {
+        return log.length;
+    }
+
+    String logSha256() {
+        return InkFileStore.sha256(log);
     }
 
     /** Insert an empty slice at {@code index} and shift ink at/below it down. */
@@ -435,7 +652,7 @@ public final class NotebookPaper {
             strokes.add(moved);
             noteStroke(moved);
         }
-        rewriteLogFromStrokes();
+        rewriteLogCompacted();
         refreshLastInked();
     }
 
@@ -500,33 +717,27 @@ public final class NotebookPaper {
         Set<String> strokeIdsBefore = same ? strokeIdSet() : null;
         int destStrokeCountBefore = destination.strokes.size();
         int destSlicesBefore = destination.heights.size();
-        // Same-paper: one snap is source+dest. Cross: snap dest; source rolls back via taken.
-        byte[] destLogBefore = Arrays.copyOf(destination.log, destination.log.length);
-        ArrayList<Integer> destHeightsBefore = new ArrayList<>(destination.heights);
-        ArrayList<String> destIdsBefore = new ArrayList<>(destination.sliceIds);
-        ArrayList<InkRenderer.InkStroke> destStrokesBefore = new ArrayList<>(destination.strokes);
-        int destLastInkedBefore = destination.lastInked;
-        Set<String> takenIds = new HashSet<>();
-        Tear cut = cut(slice, null);
-        for (InkRenderer.InkStroke piece : cut.taken) {
-            if (piece != null && piece.id != null) {
-                takenIds.add(piece.id);
-            }
-        }
-        if (same) {
-            closeGap(slice);
-            if (insertAt < 0) {
-                insertAt = 0;
-            }
-            if (insertAt > heights.size()) {
-                insertAt = heights.size();
-            }
-        }
+        // Same-paper: one snapshot is source+dest. Cross: both papers roll back whole.
+        State sourceBefore = snapshot();
+        State destBefore = same ? sourceBefore : destination.snapshot();
         try {
-            destination.installTaken(insertAt, height, id, oldOrigin, cut);
+            Set<String> takenIds = new HashSet<>();
+            Tear cut = cut(slice, null);
+            for (InkRenderer.InkStroke piece : cut.taken) {
+                if (piece != null && piece.id != null) {
+                    takenIds.add(piece.id);
+                }
+            }
             if (same) {
+                closeGap(slice);
+                insertAt = Math.max(0, Math.min(insertAt, heights.size()));
+                destination.installTaken(insertAt, height, id, oldOrigin, cut);
                 assertReorderPreserved(slicesBefore, strokeIdsBefore, id);
-            } else if (destination.indexOfSliceId(id) < 0) {
+                // Reorder: no OP_TEAR — history is stroke edits, not slice order.
+                return new Tear();
+            }
+            destination.installTaken(insertAt, height, id, oldOrigin, cut);
+            if (destination.indexOfSliceId(id) < 0) {
                 throw new IllegalStateException("dest rewrite dropped moved page " + id);
             } else if (destination.strokes.size() < destStrokeCountBefore + takenIds.size()) {
                 throw new IllegalStateException("dest rewrite shrank ink unexpectedly");
@@ -535,33 +746,16 @@ public final class NotebookPaper {
             } else if (destination.heights.size() < destSlicesBefore + 1) {
                 throw new IllegalStateException("dest rewrite lost a slice");
             }
-        } catch (Throwable failed) {
-            destination.log = destLogBefore;
-            destination.heights.clear();
-            destination.heights.addAll(destHeightsBefore);
-            destination.sliceIds.clear();
-            destination.sliceIds.addAll(destIdsBefore);
-            destination.strokes.clear();
-            destination.strokes.addAll(destStrokesBefore);
-            destination.lastInked = destLastInkedBefore;
-            if (!same) {
-                // Prefer both notebooks intact over dropping a dense page mid-move.
-                strokes.addAll(cut.taken);
-                refreshLastInked();
-            }
-            if (failed instanceof RuntimeException) {
-                throw (RuntimeException) failed;
-            }
-            throw new IllegalStateException(failed);
-        }
-        if (!same) {
             closeGap(slice);
             rememberTear(slice, TEAR_DELETE, cut);
             refreshLastInked();
             return cut;
+        } catch (Throwable failed) {
+            // Prefer both notebooks intact over dropping a dense page mid-move.
+            restore(sourceBefore);
+            destination.restore(destBefore);
+            throw failed instanceof RuntimeException ? (RuntimeException) failed : new IllegalStateException(failed);
         }
-        // Reorder: no OP_TEAR — history is stroke edits, not slice order.
-        return new Tear();
     }
 
     private Tear tear(int slice, int kind) {
@@ -886,6 +1080,7 @@ public final class NotebookPaper {
             DataOutputStream out = new DataOutputStream(raw);
             out.write(MAGIC);
             out.writeByte(VERSION);
+            out.writeInt(pageWidth);
             out.writeInt(sliceHeight);
             out.writeInt(heights.size());
             for (int i = 0; i < heights.size(); i++) {

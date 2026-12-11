@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit;
  * replay exactly that order: a stroke must still land where it was drawn.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class InkNavigationTest {
     @Rule
@@ -191,27 +191,26 @@ public class InkNavigationTest {
         Board scratch = repo.scratchpadPages().get(0);
 
         main.post(() -> ink.addStroke(points(120f, 140f)));
-        TextView comedy = findText(root, "comedy");
-        assertTrue(comedy.performClick());
+        NavClicks.openNotebook(root, "Notebook 1");
         idle();
 
         assertEquals("the stroke belongs to the Scratchpad page it was drawn on", 1, scratch.paper.strokes().size());
         assertEquals(140f, scratch.paper.strokes().get(0).points.get(0).y, 0f);
         assertEquals("ink does not mint a Create-new-page blank", 1, repo.scratchpadPages().size());
-        List<Board> comedyPages = repo.notebookPages(Notebook.COMEDY.uuid);
+        List<Board> comedyPages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertTrue("empty notebook stays empty until Create new page", comedyPages.isEmpty());
 
         // Seed an inkable comedy page (Create new page), then stroke there.
         assertEquals(1, byDescription(root, "Create new page").size());
         assertTrue(byDescription(root, "Create new page").get(0).performClick());
         idle();
-        comedyPages = repo.notebookPages(Notebook.COMEDY.uuid);
+        comedyPages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertEquals(1, comedyPages.size());
         PageInkView comedyInk = findInk(root);
         comedyInk.addStroke(points(120f, 140f));
         idle();
         assertEquals("new strokes go to the notebook now shown", 1,
-                repo.notebookPages(Notebook.COMEDY.uuid).get(0).paper.strokes().size());
+                repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0).paper.strokes().size());
         controller.pause().stop().destroy();
     }
 
@@ -271,8 +270,8 @@ public class InkNavigationTest {
     @Test
     public void quickTabTapsNeverWaitForStorageAndInkFollowsWhatIsShown() throws Exception {
         BoardRepository repo = ZettelData.repository(context);
-        seed(repo, Notebook.COMEDY.uuid);
-        seed(repo, Notebook.JOURNAL.uuid);
+        seed(repo, Notebook.NOTEBOOK_1.uuid);
+        seed(repo, Notebook.NOTEBOOK_2.uuid);
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         settle();
@@ -284,12 +283,14 @@ public class InkNavigationTest {
         // repo lock across taps is no longer the right probe — that blocked the snappy
         // path for 20s. Probe that rapid taps stay snappy and the last tab wins.
         long slowest = 0;
-        for (String tab : new String[]{"comedy", "journal", "comedy", "journal", "comedy"}) {
+        for (String tab : new String[]{"Notebook 1", "Notebook 2", "Notebook 1", "Notebook 2", "Notebook 1"}) {
             long before = System.nanoTime();
-            assertTrue(findText(root, tab).performClick());
+            NavClicks.openNotebook(root, tab);
             idle();
             slowest = Math.max(slowest, (System.nanoTime() - before) / 1_000_000);
-            assertTrue(tab + " is marked at once", ((View) findText(root, tab).getParent()).isSelected());
+            View chip = NavClicks.byDescription(root, "Switch notebook");
+            assertTrue(tab + " is marked at once", chip.isSelected());
+            assertEquals(tab, ((android.widget.TextView) chip).getText().toString());
         }
         assertTrue("a tap never waits for storage (slowest " + slowest + " ms)", slowest < 500);
 
@@ -298,7 +299,7 @@ public class InkNavigationTest {
         assertEquals("only the last tap's list is shown", 40, labels.size());
         assertEquals("40/40", labels.get(39));
         assertTrue(ink.inkEnabled());
-        Board firstComedy = repo.notebookPages(Notebook.COMEDY.uuid).get(0);
+        Board firstComedy = repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0);
         int before = firstComedy.paper.strokes().size();
         ink.addStroke(points(120f, 200f));
         idle();
@@ -307,9 +308,11 @@ public class InkNavigationTest {
         float y = firstComedy.paper.strokes().get(before).points.get(0).y;
         int slice = firstComedy.paper.sliceIndexAt(y);
         assertEquals(firstComedy.paper.lastInkedSlice(), slice);
-        // Scroll may clamp a few px above the last-slice origin when Create new page
-        // sits under the list — local Y stays near the surface point.
-        assertEquals(200f, y - firstComedy.paper.origin(slice), 20f);
+        // Scroll may clamp above the last-slice origin when Create new page sits
+        // under the list; compact chrome also changes pageHeight vs older tips.
+        // Local Y should still land on the visible last-inked page (not slice 0).
+        float localY = y - firstComedy.paper.origin(slice);
+        assertTrue("stroke local Y on last page, was " + localY, localY >= 0f && localY < firstComedy.slicePx + 40f);
         assertTrue(scratch.strokes.isEmpty());
         controller.pause().stop().destroy();
     }

@@ -3,7 +3,7 @@ import type pg from "pg";
 import { isUnowned, ownedByUser, type OwnerTable } from "./accounts.js";
 import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
-import type { InkStorage } from "./storage.js";
+import { MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handOff } from "./writer.js";
 import { readSliceIndex, ZdlFormatError } from "./zdl.js";
@@ -152,10 +152,11 @@ async function pagesFromReadyLog(
       rev: log.rev,
     }));
   } catch (err) {
+    // Corrupt Ready log → fall back. Storage miss / transport must not look like "no pages".
     if (err instanceof ZdlFormatError) {
       return null;
     }
-    return null;
+    throw err;
   }
 }
 
@@ -600,8 +601,11 @@ async function notebookInkBytes(
   }
   try {
     return await storage.get(log.ink_hash);
-  } catch {
-    throw new NotFound("ink log blob missing");
+  } catch (err) {
+    if (err instanceof MissingBlobError || (err instanceof Error && /missing object/.test(err.message))) {
+      throw new NotFound("ink log blob missing");
+    }
+    throw err;
   }
 }
 

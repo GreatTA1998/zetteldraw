@@ -49,6 +49,63 @@ public interface SyncStore {
         return "";
     }
 
+    /**
+     * On-disk Ready {@code .zdl} files for Prepare blob PUTs (sha256 + notebook label).
+     * Labels match Compact &amp; back-up progress copy.
+     */
+    default List<LocalInkBlob> localInkBlobs() {
+        return List.of();
+    }
+
+    /** One local Ready log Prepare will PUT (and name in the progress chip). */
+    record LocalInkBlob(String hash, File file, String label) {}
+
+    /**
+     * Queue every live Ready log for upsert so Prepare can push current
+     * {@code ink_hash} meta alongside blob PUTs (outbox may be empty after sync).
+     *
+     * @return how many new outbox rows were added
+     */
+    default int queueAllLiveLogsForUpload() {
+        return 0;
+    }
+
+    /**
+     * Ink hashes confirmed present on the sync host during this Prepare gate
+     * (successful {@code PUT /sync/blob}). {@link #pendingPush} treats these as
+     * meta-only so Syncing changes does not re-stream large logs one-per-batch.
+     */
+    default void rememberRemoteInkHash(String hash) {
+    }
+
+    default void clearRemoteInkHashes() {
+    }
+
+    default boolean isRemoteInkHashKnown(String hash) {
+        return false;
+    }
+
+    /**
+     * Live Ready logs still on disk after repairing {@code ink_hash} to the file
+     * sha256 — Prepare reports these as {@code held_logs}.
+     */
+    default List<HeldLiveLog> heldLiveLogs() {
+        return List.of();
+    }
+
+    /**
+     * Tombstone live Ready rows whose {@code .zdl} is gone so cloud zombies are
+     * pushed away during Prepare (Boox SoT).
+     *
+     * @return how many rows were tombstoned
+     */
+    default int tombstoneLiveLogsMissingFiles() {
+        return 0;
+    }
+
+    /** One on-disk Ready log Prepare will keep in the cloud restore set. */
+    record HeldLiveLog(String id, String inkHash) {}
+
     void markSynced(long now);
 
     int outboxSize();
@@ -56,6 +113,30 @@ public interface SyncStore {
     /** Epoch millis of the last sync pass that drained the outbox; 0 if never. */
     default long lastSyncedAt() {
         return 0L;
+    }
+
+    /**
+     * Device-only freeze gate: sign-in restore until first full cloud seed
+     * completes. Survives process death; UI and sync both read this one flag.
+     */
+    default boolean isRestoring() {
+        return false;
+    }
+
+    default void setRestoring(boolean restoring) {
+    }
+
+    /** Live (non-deleted) notebooks after a restore pull — for completion copy. */
+    default int liveNotebookCount() {
+        return 0;
+    }
+
+    /**
+     * Sum of Ready slice counts from on-disk .zdl headers (no full replay).
+     * Includes Scratchpad when present.
+     */
+    default int livePageCountPeek() {
+        return 0;
     }
 
     /**
@@ -81,9 +162,9 @@ public interface SyncStore {
     }
 
     /**
-     * After a restore pull on a never-synced device, queue untouched seed notebooks
-     * that still have {@code rev == 0} (not present on the server) so a brand-new
-     * account gets starter notebooks. No-op when seeds were already adopted from pull.
+     * After a restore pull on a never-synced device: queue untouched seeds when the
+     * cloud was empty (brand-new account); if pull adopted real notebooks, drop any
+     * leftover local seeds instead of uploading them on top of the restored library.
      */
     default void queuePlaceholderSeedsForUpload() {
     }

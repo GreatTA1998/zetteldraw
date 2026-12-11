@@ -44,27 +44,26 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Tip v168: web Ready .zdl canvas preview; orphan ZDI thumbs deleted.
-        versionCode = 168
-        versionName = "4.47"
+        // Unified tip branch — bump versionCode on every tip ship.
+        versionCode = 263
+        versionName = "5.42"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
             abiFilters += if (project.hasProperty("zetteldraw.emulator")) "x86_64" else "arm64-v8a"
         }
-        // Sync URL is baked for production builds; Google Sign-In supplies the bearer at runtime.
-        // Do not bake SYNC_TOKEN into Play/sideload releases once Google auth is live.
+        // Sync URL + Web OAuth client id are public; tip/Play must bake them even when -P is omitted.
+        // Override with -Pzetteldraw.syncUrl / -Pzetteldraw.googleWebClientId for LAN/dev. Never bake SYNC_TOKEN.
         // The release build type overrides SYNC_TOKEN to empty even if -Pzetteldraw.syncToken is set.
-        buildConfigField("String", "SYNC_URL", "\"${project.findProperty("zetteldraw.syncUrl") ?: ""}\"")
+        val syncUrl = (project.findProperty("zetteldraw.syncUrl") as String?)?.trim().orEmpty()
+            .ifEmpty { "https://zetteldraw-sync.eltonlin1998.workers.dev" }
+        val googleWebClientId = (project.findProperty("zetteldraw.googleWebClientId") as String?)?.trim().orEmpty()
+            .ifEmpty { "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com" }
+        buildConfigField("String", "SYNC_URL", "\"$syncUrl\"")
         buildConfigField("String", "SYNC_TOKEN", "\"${project.findProperty("zetteldraw.syncToken") ?: ""}\"")
-        // Web OAuth client ID (serverClientId) for Google ID tokens. The existing Android
-        // OAuth client for com.zetteldraw.penpoc needs the upload-key SHA-1 and the Play
-        // App Signing SHA-1. The ID token audience is this web client.
-        buildConfigField(
-            "String",
-            "GOOGLE_WEB_CLIENT_ID",
-            "\"${project.findProperty("zetteldraw.googleWebClientId") ?: ""}\"",
-        )
+        // Web OAuth client ID (serverClientId) for Google ID tokens. Android OAuth clients are
+        // Console registration only (package + signing SHA-1); the ID token audience is this web client.
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         javaCompileOptions {
             annotationProcessorOptions {
                 arguments["room.schemaLocation"] = "$projectDir/schemas"
@@ -81,6 +80,8 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("zd.repoRoot", rootProject.projectDir.absolutePath)
+                // Device-sized heap for scripts/repro-library-open.sh (Boox: 192m).
+                System.getenv("ZD_TEST_HEAP")?.let { heap -> it.maxHeapSize = heap }
             }
         }
     }
@@ -169,6 +170,7 @@ dependencies {
     implementation("com.onyx.android.sdk:onyxsdk-pen:1.5.5")
     implementation("com.onyx.android.sdk:onyxsdk-device:1.3.6")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.room:room-runtime:2.6.1")
     annotationProcessor("androidx.room:room-compiler:2.6.1")
     implementation("androidx.work:work-runtime:2.9.1")

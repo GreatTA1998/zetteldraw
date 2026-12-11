@@ -32,6 +32,12 @@ public class SyncProtocolTest {
         JSONObject body = SyncProtocol.pushBody(batch, 3, "device-a");
         JSONObject pushed = body.getJSONArray("notebooks").getJSONObject(0);
         assertEquals(notebook.parentId, pushed.getString("parent_id"));
+        assertEquals(false, pushed.getBoolean("archived"));
+
+        notebook.archived = true;
+        body = SyncProtocol.pushBody(batch, 5, "device-a");
+        pushed = body.getJSONArray("notebooks").getJSONObject(0);
+        assertEquals(true, pushed.getBoolean("archived"));
 
         JSONObject row = new JSONObject(pushed.toString());
         row.put("rev", 4);
@@ -41,6 +47,7 @@ public class SyncProtocolTest {
         response.put("notebooks", new JSONArray().put(row));
         SyncStore.PullPage page = SyncProtocol.pullPage(response);
         assertEquals(notebook.parentId, page.notebooks.get(0).parentId);
+        assertEquals(true, page.notebooks.get(0).archived);
 
         row.remove("parent_id");
         response.put("notebooks", new JSONArray().put(row));

@@ -28,6 +28,17 @@ public interface BoardRepository {
      */
     Board createPage(String notebookId);
 
+    /** If Ready and empty, one Create (+) blank. Null when not Ready / create failed. */
+    default Board ensureFirstPage(String notebookId) {
+        List<Board> pages = pages(notebookId);
+        return pages.isEmpty() ? createPage(notebookId) : pages.get(0);
+    }
+
+    /** Ready {@code .zdl} bytes for soft-limit (open paper, else file). 0 if missing. */
+    default long readyLogBytes(String notebookId) {
+        return 0L;
+    }
+
     default List<Board> scratchpadPages() {
         return pages(null);
     }
@@ -45,12 +56,17 @@ public interface BoardRepository {
 
     /**
      * Switches this notebook onto its Ready ink log ({@code .zdl}).
+     * {@code pageWidth}/{@code pageHeight} size a new empty sheet only.
      *
-     * @return true when the sheet is {@linkplain #isSheetReady Ready} afterward.
-     *     False when height is unknown, the notebook is gone, or replay could
-     *     not finish — the UI must not show or remember scroll yet.
+     * @return true when Ready afterward; false if height unknown, notebook gone,
+     *     or replay could not finish — UI must not show or remember scroll yet.
      */
-    boolean ensureSheet(String notebookId, int pageHeight);
+    boolean ensureSheet(String notebookId, int pageWidth, int pageHeight);
+
+    /** {@link #ensureSheet(String, int, int)} at the Go 7 legacy page width. */
+    default boolean ensureSheet(String notebookId, int pageHeight) {
+        return ensureSheet(notebookId, NotebookPaper.PAGE_WIDTH, pageHeight);
+    }
 
     /**
      * True when {@link #pages} for this notebook projects from a fully installed
@@ -60,6 +76,14 @@ public interface BoardRepository {
 
     /** True while an ensure for this notebook is in flight (joiners included). */
     default boolean isSheetEnsuring(String notebookId) {
+        return false;
+    }
+
+    /**
+     * Cloud restore freeze: sign-in until first full seed. UI shows a loading
+     * shell (no pen / Create / Move / push). Survives process death via DB.
+     */
+    default boolean isRestoring() {
         return false;
     }
 
@@ -105,11 +129,27 @@ public interface BoardRepository {
     void wipePage(String boardId);
 
     /**
-     * Delete one Ready page (paper slice tear + log flush). Sync is the notebook
-     * log outbox, not a BoardEntity tombstone. Links naming this page are
-     * tombstoned with it. Paper-null / unmigrated ids refuse — ensure first.
+     * Tear-delete one Ready page in memory, on its own sheet only (no other
+     * notebook is opened). Disk, outbox and link tombstones wait for
+     * {@link #commitPendingDelete} so the UI can offer one Undo. A new delete,
+     * Move, Reorder, Wipe or Create page commits any pending delete first.
+     *
+     * @return false when the page is not on a Ready sheet
      */
-    void deletePage(String boardId);
+    boolean deletePage(String boardId);
+
+    /**
+     * Put the pending deleted page back from its in-memory pre-tear snapshot
+     * (no disk read). False when nothing is pending or the sheet was replaced.
+     */
+    boolean undoPendingDelete();
+
+    /**
+     * Flush the deferred tear to disk/outbox and tombstone links. No-op when
+     * nothing is pending. Call on undo-window timeout, dismiss, next delete,
+     * or any ink edit.
+     */
+    void commitPendingDelete();
 
     /**
      * Stores one link from {@code sourceId} to {@code targetId}. Null when the
@@ -147,20 +187,22 @@ public interface BoardRepository {
     void deleteNotebook(String notebookId);
 
     /**
-     * Files the notebook under {@code parentId}, or makes it top-level when
-     * that is null. False when the parent is missing, or is this notebook or
-     * one of its descendants. Already being there changes nothing.
+     * The one tree/order write. Files the notebook under {@code parentId}
+     * (null = top-level) immediately before {@code beforeSiblingId}, or last
+     * among those siblings when that is null. Parent and sibling are read in
+     * the tree {@link #notebooks()} shows, so a slot the menu lists is a slot
+     * this accepts, and afterwards the notebook is shown in it. One transaction
+     * writes the notebook's row (parent + fractional position) and, when a
+     * stored loop runs through the new parent, the one pointer on it the tree
+     * rule already ignores, so a refused or failed call leaves the tree exactly
+     * as it was. False when the notebook or the parent is gone, the parent is
+     * shown at or below the notebook, or the sibling is not shown under that
+     * parent. Already shown in that slot changes nothing.
      */
-    boolean placeNotebook(String notebookId, String parentId);
+    boolean placeNotebook(String notebookId, String parentId, String beforeSiblingId);
 
-    /**
-     * Reorders {@code notebookId} among its siblings so it sits immediately
-     * before {@code beforeSiblingId}, or last among those siblings when that
-     * is null. Uses one fractional {@code position} write (no sibling rewrite).
-     * False when either id is missing, parents differ, or {@code beforeSiblingId}
-     * is the notebook itself. Already in that slot is a no-op success.
-     */
-    boolean reorderNotebook(String notebookId, String beforeSiblingId);
+    /** Archive view/filter flag only — does not change {@code parentId}. */
+    void setNotebookArchived(String notebookId, boolean archived);
 
     /**
      * Runs on the UI thread after sync pulled changes in, once per sync pass.
@@ -171,8 +213,14 @@ public interface BoardRepository {
 
     void removeRemoteChangeListener(Runnable listener);
 
-    /** Null {@code parentId} when this notebook is top-level. */
-    record NotebookInfo(String id, String title, String parentId) {
+    /**
+     * {@code parentId} is the parent this notebook is shown under; null at top
+     * level. A stored parent that is missing, deleted or below this notebook
+     * reads as null, so the list is always a forest in which every live
+     * notebook has exactly one place. {@code archived} hides the row from the
+     * default hierarchy (Archive view shows it).
+     */
+    record NotebookInfo(String id, String title, String parentId, boolean archived) {
     }
 
     /** One stored link. The label is resolved when the page is shown, not stored here. */

@@ -48,6 +48,25 @@ public class NotebookPaperTest {
     }
 
     @Test
+    public void newSheetsStoreCreatingDevicePageWidth() throws Exception {
+        NotebookPaper air = NotebookPaper.empty(1860, 2200);
+        assertEquals(1860, air.pageWidth);
+        assertEquals(2200, air.sliceHeight);
+        NotebookPaper again = NotebookPaper.replay(air.bytes());
+        assertEquals(1860, again.pageWidth);
+        assertEquals(2200, again.sliceHeight);
+        assertEquals(NotebookPaper.PAGE_WIDTH, NotebookPaper.empty(1521).pageWidth);
+        // v1 on-disk shape (no pageWidth field) still opens at Go 7 width.
+        java.nio.ByteBuffer v1 = java.nio.ByteBuffer.allocate(12);
+        v1.put((byte) 'Z').put((byte) 'D').put((byte) 'L').put((byte) 1);
+        v1.putInt(1521);
+        v1.putInt(0);
+        NotebookPaper fromV1 = NotebookPaper.replay(v1.array());
+        assertEquals(NotebookPaper.PAGE_WIDTH, fromV1.pageWidth);
+        assertEquals(1521, fromV1.sliceHeight);
+    }
+
+    @Test
     public void replaySeesExtendGrownSlicesWithStrokes() throws Exception {
         // Explicit blank pages — appendStroke no longer soft-grows slices.
         NotebookPaper paper = NotebookPaper.empty(100);
@@ -176,6 +195,53 @@ public class NotebookPaperTest {
         assertEquals(1, wipe.newIds.size());
         assertEquals("wipe does not move the page below", belowBefore, wiped.stroke("below").points.get(0).y, 0.01f);
         assertEquals("cross", wiped.stroke("cross").id);
+    }
+
+    @Test
+    public void snapshotRestoreIsExactAfterATear() {
+        NotebookPaper paper = NotebookPaper.empty(1420);
+        TestInk.appendCovering(paper, line("cross", 8f, 1400f, 1600f));
+        TestInk.appendCovering(paper, line("low", 8f, 3000f, 3100f));
+        byte[] log = paper.bytes();
+        List<InkRenderer.InkStroke> strokes = new ArrayList<>(paper.strokes());
+        NotebookPaper.State before = paper.snapshot();
+
+        paper.tearDelete(0);
+        assertEquals(2, paper.sliceCount());
+        assertEquals("tear closed the gap", 3000f - 1420f, paper.stroke("low").points.get(0).y, 0.01f);
+
+        paper.restore(before);
+        assertEquals(3, paper.sliceCount());
+        assertEquals("same stroke objects, same order", strokes, paper.strokes());
+        assertArrayEquals("same log bytes — nothing to flush", log, paper.bytes());
+        assertEquals(2, paper.lastInkedSlice());
+    }
+
+    @Test
+    public void aMoveThatFailsMidwayLeavesBothPapersUntouched() {
+        NotebookPaper paper = NotebookPaper.empty(1420);
+        TestInk.appendCovering(paper, line("above", 8f, 100f, 200f));
+        TestInk.appendCovering(paper, line("poison", 8f, 1500f, 1600f));
+        TestInk.appendCovering(paper, line("low", 8f, 3000f, 3100f));
+        // A null point throws inside cut(), after nothing and before everything.
+        paper.stroke("poison").points.add(null);
+        byte[] log = paper.bytes();
+        List<InkRenderer.InkStroke> strokes = new ArrayList<>(paper.strokes());
+        NotebookPaper dest = NotebookPaper.empty(1420);
+        TestInk.appendCovering(dest, line("already", 1f, 10f, 20f));
+        byte[] destLog = dest.bytes();
+
+        try {
+            paper.tearMoveAfter(1, dest, 0);
+            fail("poisoned stroke must fail the move");
+        } catch (RuntimeException expected) {
+            // both papers intact
+        }
+        assertEquals(3, paper.sliceCount());
+        assertEquals(strokes, paper.strokes());
+        assertArrayEquals(log, paper.bytes());
+        assertArrayEquals(destLog, dest.bytes());
+        assertEquals(1, dest.sliceCount());
     }
 
     @Test

@@ -1,0 +1,16 @@
+name = "zetteldraw-backup"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# Intended production host after GoDaddy→Cloudflare NS cutover:
+#   https://backup.zetteldraw.com  (CloudBackup.BASE after cutover)
+# Live until then (CloudBackup.BASE override):
+#   https://zetteldraw-backup.eltonlin1998.workers.dev
+# Uncomment when NS are on Cloudflare:
+# routes = [{ pattern = "backup.zetteldraw.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "BACKUP"
+bucket_name = "zetteldraw-backup"
+
+# Secret, never in git:  npx wrangler secret put BACKUP_TOKEN   (any long random string; rotate = put again)

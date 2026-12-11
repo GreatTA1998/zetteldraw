@@ -1,12 +1,11 @@
 package com.zetteldraw.penpoc;
 
 import android.app.Activity;
-import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
-import android.net.Uri;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -19,7 +18,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,44 +31,56 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.StyleSpan;
 import android.util.TypedValue;
-import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import com.zetteldraw.penpoc.data.BoardRepository;
+import com.zetteldraw.penpoc.data.InkCompaction;
+import com.zetteldraw.penpoc.data.NotebookPaper;
 import com.zetteldraw.penpoc.data.RoomBoardRepository;
+import com.zetteldraw.penpoc.data.SyncStore;
 import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
 import com.zetteldraw.penpoc.nav.CollectionNav;
 import com.zetteldraw.penpoc.nav.CollectionOpen;
+import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
+import com.zetteldraw.penpoc.sync.PrepareOutcome;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
+import com.zetteldraw.penpoc.sync.SyncUserCopy;
+import com.zetteldraw.penpoc.pagerecord.PageRecordController;
+import com.zetteldraw.penpoc.pagerecord.PageRecordSession;
+import com.zetteldraw.penpoc.pagerecord.PageRecordState;
 
-import java.text.DateFormat;
+import java.io.File;
 import java.util.ArrayList;
-import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -75,17 +88,21 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Top bar: Scratchpad | top-level notebooks | +. A selected notebook with
- * children opens another bar of only those children. Long-press a notebook
- * name then drag to reorder siblings on that strip (one fractional position
- * write); long-press without a drag still opens Rename / Place / Delete.
- * Scratchpad stays pinned. Tab underline is the open notebook only (not
- * ancestors). Each collection is a continuous vertical scroll of its own pages.
+ * One compact top bar: Scratchpad icon | notebook chip | undo/redo |
+ * pen/eraser/lasso | settings. Chip and Scratchpad: select when inactive,
+ * else toggle the shared hierarchy menu (anchor unchanged). Underline is
+ * Scratchpad XOR chip. No strip, child bars, or bar +. Long-press the chip
+ * for Rename / Place / Delete. Link / Reorder keep the bottom Confirm/Cancel
+ * snackbar. Each collection is a continuous vertical scroll of its pages.
  */
 public final class CanvasActivity extends Activity {
     private static final long SCROLL_SETTLE_MS = 160;
     private static final String SCRATCHPAD = "scratchpad";
     private static final String PREFS = "canvas";
+    /** Most recently opened normal notebook — chip label while on Scratchpad. */
+    private static final String PREF_LAST_NOTEBOOK = "lastNotebookId";
+    /** Re-open Settings after {@link #recreate()} when UI size changes. */
+    private static final String PREF_REOPEN_SETTINGS = "reopenSettings";
     /**
      * Scroll intent lives in {@link CollectionNav} (Y only — not page count).
      * Length SoT is Ready ink-log via the repository. Remember via
@@ -102,19 +119,39 @@ public final class CanvasActivity extends Activity {
     private FrameLayout drawingArea;
     /** In-window menu or form (Move, notebook menu, name, delete confirm). */
     private FrameLayout overlay;
-    /** Blocks double-tap Prepare transfer while a pass is already running. */
+    /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean cloudRestoreInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
+    /** Blocks overlapping page-share renders. */
+    private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
+    /** Page-video export; isolated from ink/sync. */
+    private final AtomicBoolean pageRecordInFlight = new AtomicBoolean(false);
+    private final PageRecordController pageRecord = new PageRecordController();
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
     /**
-     * Bottom strip for Link / Reorder. Floated on {@link #root},
-     * not parented into the notebook bars, so it stays separate from the top nav.
-     * Move and Place under use the shared notebook hierarchy menu instead.
+     * Bottom strip for Link / Reorder Confirm/Cancel. Floated on {@link #root},
+     * not folded into the compact top nav. Move and Place under use the shared
+     * notebook hierarchy menu instead.
      */
     private LinearLayout modeBar;
     private TextView modeText;
     private Button modeConfirm;
+    /**
+     * Post-delete undo chip (Material-style). Separate from Link/Reorder
+     * {@link #modeBar} Confirm/Cancel — real delete holds one Undo payload.
+     */
+    private LinearLayout deleteUndoBar;
+    private TextView deleteUndoText;
+    private Button deleteUndoButton;
+    /** Timeout / dismiss commits the deferred tear (does not undo). */
+    private final Runnable clearDeleteUndo = this::commitDeleteUndo;
+    /** Soft Ready-size tip reuses {@link #deleteUndoBar} (text only, no Undo). */
+    private final SoftLimitGate softLimitGate = new SoftLimitGate();
+    private boolean softLimitShowing;
+    private final Runnable clearSoftLimit = this::hideSoftLimitChip;
     /**
      * Notes-like floating pill above the lasso selection (Cut / Copy / Delete,
      * optional Paste). Parent is {@link #root} (same overlay layer as
@@ -134,22 +171,14 @@ public final class CanvasActivity extends Activity {
     private String reorderSourceRef;
     /** Notebook id of the reorder source ({@code null} = Scratchpad). */
     private String reorderSourceNotebookId;
-    /**
-     * Top-strip notebook drag: after long-press starts a drag, show the
-     * Rename/Place/Delete menu on cancel only when the drag never reordered.
-     */
-    private String pendingNotebookMenuId;
-    private boolean notebookDragReordered;
-    private View toolbar;
     private PageInkView inkView;
     private PageScroller scroller;
     private LinearLayout pageColumn;
     /** Full-width control under the last real page (or alone when empty). */
     private Button createPageButton;
-    private HorizontalScrollView notebookScroll;
-    private LinearLayout notebookStrip;
     private ImageButton scratchpadTab;
-    private Button addButton;
+    /** Real notebook name (MRU on Scratchpad); tap toggles hierarchy switcher. */
+    private Button activeNotebookButton;
     private ImageButton penButton;
     private ImageButton eraserButton;
     private ImageButton lassoButton;
@@ -157,17 +186,18 @@ public final class CanvasActivity extends Activity {
     private ImageButton settingsButton;
     private ImageButton undoButton;
     private ImageButton redoButton;
-    private TextView toolHint;
-    private final Runnable clearHint = () -> toolHint.setText("");
-    private final ArrayList<NotebookTab> notebookTabs = new ArrayList<>();
     private final ArrayList<PageSlot> slots = new ArrayList<>();
-    /** Top of each slot, plus the column bottom. Zero stride means the heights differ. */
+    /** Top of each slot in scroller pixels, plus the column bottom. */
     private int[] slotTops = new int[0];
-    private int slotStride;
+    /** Scroller pixels per page pixel for the slots on screen ({@link InkViewport#scaleFor}). */
+    private float pageScale = 1f;
+    /** Open notebook page width; {@link Integer#MAX_VALUE} until a sheet is shown. */
+    private int pageWidthCap = Integer.MAX_VALUE;
+    /** Uncapped content width — creating-device page width for new sheets. */
+    private int hostWidth;
 
-    /** Height of a page: the drawing area minus the gap, so a whole page and its controls fit on screen. */
+    /** The drawing area minus the gap; 0 until the first layout. Pages are as tall as their notebook's slices. */
     private volatile int pageHeight;
-    /** Full-window page height of v4–v9; old pages whose ink reaches below {@link #pageHeight} keep it. */
     /** Last root window height — layout resize gate only (not ink migration). */
     private volatile int legacyPageHeight;
     private int pageGap;
@@ -177,19 +207,16 @@ public final class CanvasActivity extends Activity {
     /** Not-Ready / empty / failed open retries on this interval until shown or superseded. */
     private static final long LOAD_RETRY_MS = 1_000;
     private static final String TAG = "zd-canvas";
-    /** Times a drawing-area resize threw the page list away. Link must not move this. */
-    static final java.util.concurrent.atomic.AtomicInteger pageReflows = new java.util.concurrent.atomic.AtomicInteger();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable remoteChanged = this::onRemoteChange;
     /** The page list on screen, for re-laying it out when the page height changes. */
     private List<Board> currentPages;
     private Integer pendingKeepScroll;
     private List<BoardRepository.NotebookInfo> shownNotebooks;
+    /** Switcher Archive filter; cleared when the overlay dismisses. */
+    private boolean archiveView;
     /** Selected notebook and its ancestors, root first. Empty on the Scratchpad. */
     private final ArrayList<String> trail = new ArrayList<>();
-    /** One bar per selected notebook that has children, under the top bar. */
-    private LinearLayout lowerBars;
-    private final ArrayList<View> childBars = new ArrayList<>();
     /** Bumped by every page-list load; a background load whose number is stale is dropped. */
     private int loadGeneration;
     private int shownGeneration;
@@ -197,39 +224,60 @@ public final class CanvasActivity extends Activity {
     private final Runnable scrollSettled = this::onScrollSettled;
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        // Normal+bold-off = identity. Else font>density and optional bold (see UiScale).
+        // Ink page gap uses system density (see onCreate) so page-space geometry stays put.
+        super.attachBaseContext(UiScale.wrap(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LaunchLog.mark("screen created" + (savedInstanceState != null ? " (restored)" : ""));
+        // Debug smoke: synthetic strokes → page-record/ MP4s (never writes .zdl).
+        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("zd_page_record_smoke", false)) {
+            UiExecutors.renderer.execute(() -> {
+                String result = com.zetteldraw.penpoc.pagerecord.PageRecordSmoke.run(this);
+                Log.i(TAG, "page-record smoke: " + result);
+                main.post(() -> showFeedback("page-record smoke: " + result, 8_000));
+            });
+        }
         UiClick.warm(this);
-        InkRenderer.applyBaseWidthMm(getResources().getDisplayMetrics());
         repository = ZettelData.repository(this);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         collectionNav = new CollectionNav(prefs);
-        pageGap = dp(24);
+        // Unscaled system density: page gap is ink-adjacent layout, not chrome.
+        pageGap = Math.round(24 * Resources.getSystem().getDisplayMetrics().density);
         // Restored after inkView is created below.
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
+        // Margin beside the page on screens wider than it.
+        column.setBackgroundColor(Color.rgb(0xE6, 0xE6, 0xE6));
         root.addView(column, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        lowerBars = new LinearLayout(this);
-        lowerBars.setOrientation(LinearLayout.VERTICAL);
-        lowerBars.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         topBar = buildTopBar();
+        topBar.setBackgroundColor(Color.WHITE);
+        topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         column.addView(topBar, matchWrap());
         column.addView(rule(), ruleLp());
-        column.addView(lowerBars, matchWrap());
-        toolbar = buildToolbar();
-        column.addView(toolbar, matchWrap());
-        column.addView(rule(), ruleLp());
 
-        drawingArea = new FrameLayout(this);
-        column.addView(drawingArea, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        drawingArea = new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                hostWidth = MeasureSpec.getSize(widthSpec);
+                int width = Math.min(hostWidth, pageWidthCap);
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
+        LinearLayout.LayoutParams areaLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        areaLp.gravity = Gravity.CENTER_HORIZONTAL;
+        column.addView(drawingArea, areaLp);
 
         // Floating mode chip overlays the window; it is not inserted into the top column.
         modeBar = buildModeBar();
@@ -241,6 +289,14 @@ public final class CanvasActivity extends Activity {
         modeLp.rightMargin = dp(10);
         modeLp.bottomMargin = dp(12);
         root.addView(modeBar, modeLp);
+        deleteUndoBar = buildDeleteUndoBar();
+        FrameLayout.LayoutParams undoLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        undoLp.gravity = Gravity.BOTTOM | Gravity.START;
+        undoLp.leftMargin = dp(10);
+        undoLp.bottomMargin = dp(12);
+        root.addView(deleteUndoBar, undoLp);
         lassoMenu = buildLassoMenu();
         FrameLayout.LayoutParams lassoLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -263,6 +319,9 @@ public final class CanvasActivity extends Activity {
         inkView.setListener(new PageInkView.Listener() {
             @Override
             public void onPageChanged(Board page) {
+                // New ink ends the delete Undo window: Undo would otherwise
+                // restore the pre-tear sheet and drop this edit.
+                commitDeleteUndo();
                 repository.saveInk(page);
                 PageSlot slot = slotFor(page.id);
                 // Wipe/delete/trim can change Ready slice count; reload when lists disagree.
@@ -275,17 +334,14 @@ public final class CanvasActivity extends Activity {
             @Override
             public void onLassoSelected(int selected) {
                 if (selected == 0) {
-                    showHint(getString(R.string.lasso_nothing), true);
                     hideLassoMenu();
                 } else {
-                    showHint(getResources().getQuantityString(R.plurals.lasso_selected, selected, selected), false);
                     showLassoMenu();
                 }
             }
 
             @Override
             public void onLassoMoved(Lasso.Move move) {
-                showHint("", false);
                 // Selection stays active after a move (Notes): keep the floating
                 // menu and drag handles until tap-outside / dismiss / tool change.
                 // Stay on Lasso — do not force Pen (v59).
@@ -298,7 +354,6 @@ public final class CanvasActivity extends Activity {
 
             @Override
             public void onLassoCancelled() {
-                showHint("", false);
                 hideLassoMenu();
             }
 
@@ -332,7 +387,9 @@ public final class CanvasActivity extends Activity {
         createPageButton.setPadding(dp(12), dp(14), dp(12), dp(14));
         // No top stroke — clashes with the dashed page separator above the button.
         createPageButton.setBackground(createNewPageButtonBackground());
-        createPageButton.setOnClickListener(v -> onCreateNewPage());
+        // Same onTap path as page chrome: ambient DOWN + click; TouchHelper hole below.
+        onTap(createPageButton, v -> onCreateNewPage());
+        createPageButton.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         pageColumn.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (pendingScrollY < 0) {
                 updateExcludeRects();
@@ -345,7 +402,7 @@ public final class CanvasActivity extends Activity {
                 if (pendingScrollY != target) {
                     return; // superseded by a newer layoutPages target
                 }
-                scroller.scrollTo(0, target);
+                scroller.scrollTo(0, toScroll(target));
                 pendingScrollY = -1;
                 inkView.setContentScrollY(scroller.getScrollY());
                 refreshModeBar();
@@ -372,13 +429,19 @@ public final class CanvasActivity extends Activity {
 
         setContentView(root);
         repository.addRemoteChangeListener(remoteChanged);
-        tools.bind(penButton, eraserButton, lassoButton, toolbar);
+        tools.bind(penButton, eraserButton, lassoButton, topBar);
         tools.setTool(PageInkView.Tool.PEN);
         syncHistory();
         // (1) App shell only. Default selection = Scratchpad chrome; no open yet.
         // (2) First real page height → openScratchpad — exact same path as tapping it.
+        //     Restore freeze: loading shell instead (no blank canvas / pen).
         styleTabs();
         inkView.setLive(true);
+        maybeEnterRestoreFreeze();
+        if (prefs.getBoolean(PREF_REOPEN_SETTINGS, false)) {
+            prefs.edit().putBoolean(PREF_REOPEN_SETTINGS, false).apply();
+            root.post(this::showSettings);
+        }
     }
 
     /**
@@ -394,7 +457,8 @@ public final class CanvasActivity extends Activity {
         }
         int next = Math.min(window, area - pageGap);
         // The mode strip floats on root; it does not shrink the drawing area.
-        if (next == pageHeight && window == legacyPageHeight) {
+        if (next == pageHeight && window == legacyPageHeight
+                && InkViewport.scaleFor(drawingArea.getWidth(), openPageWidth()) == pageScale) {
             return;
         }
         boolean first = pageHeight == 0;
@@ -405,15 +469,17 @@ public final class CanvasActivity extends Activity {
                 return;
             }
             if (first) {
-                if (loading()) {
+                if (restoreFrozen()) {
+                    enterRestoreShell(getString(R.string.settings_restore_frozen));
+                    resumeCloudRestoreIfNeeded();
+                } else if (loading()) {
                     // Rare: user tapped a tab before height; finish that shared open.
                     startLoad(collectionId, pendingKeepScroll, false);
                 } else {
                     // Boot default: exact same select/open as tapping Scratchpad.
                     openScratchpad(null);
                 }
-            } else if (currentPages != null && !loading()) {
-                pageReflows.incrementAndGet();
+            } else if (currentPages != null && !loading() && !restoreFrozen()) {
                 // Hold place across a size change; pending target wins over ScrollView lag.
                 startLoad(collectionId, effectiveScrollY(), false);
             }
@@ -429,88 +495,68 @@ public final class CanvasActivity extends Activity {
     @Override
     protected void onPause() {
         rememberOpenScroll();
+        commitDeleteUndo();
         inkView.pauseLive();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        commitDeleteUndo();
         repository.removeRemoteChangeListener(remoteChanged);
         scroller.removeCallbacks(scrollSettled);
-        toolHint.removeCallbacks(clearHint);
         inkView.close();
         super.onDestroy();
     }
 
     /**
-     * Scratchpad pinned left; the notebook tabs scroll, with + after the last
-     * one. Long-press a tab for Rename / Place / Delete; long-press then drag
-     * reorders siblings on the strip (not a page Reorder mode / snackbar).
+     * Top bar. {@link UiScale.Size#NORMAL}: chip + tools as siblings (no
+     * navbar status text). Large/Larger flex the chip and scroll the tool
+     * strip so every control stays reachable.
      */
     private LinearLayout buildTopBar() {
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
         scratchpadTab = iconButton(R.drawable.ic_scratchpad, R.string.scratchpad);
-        onTap(scratchpadTab, v -> openScratchpad(null));
-        onLongTap(scratchpadTab, v -> {
-            showLaunchLog();
-            return true;
+        onTap(scratchpadTab, v -> {
+            if (SCRATCHPAD.equals(collectionId)) {
+                showHierarchySwitcherMenu();
+            } else {
+                openScratchpad(null);
+            }
         });
         bar.addView(scratchpadTab, iconLp(0));
         bar.addView(rule(), barDividerLp());
 
-        notebookScroll = new HorizontalScrollView(this);
-        notebookScroll.setHorizontalScrollBarEnabled(false);
-        notebookStrip = new LinearLayout(this);
-        notebookStrip.setOrientation(LinearLayout.HORIZONTAL);
-        notebookStrip.setGravity(Gravity.CENTER_VERTICAL);
-        notebookScroll.addView(notebookStrip, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        bar.addView(notebookScroll, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        activeNotebookButton = tinyButton("", 16);
+        activeNotebookButton.setContentDescription(getString(R.string.switch_notebook));
+        activeNotebookButton.setAllCaps(false);
+        activeNotebookButton.setSingleLine(true);
+        activeNotebookButton.setEllipsize(TextUtils.TruncateAt.END);
+        activeNotebookButton.setMaxWidth(dp(220));
+        activeNotebookButton.setMinHeight(dp(48));
+        activeNotebookButton.setMinimumHeight(dp(48));
+        activeNotebookButton.setPadding(dp(10), 0, dp(10), 0);
+        activeNotebookButton.setStateListAnimator(null);
+        onTap(activeNotebookButton, v -> showNotebookSwitcher());
+        activeNotebookButton.setOnLongClickListener(v -> {
+            String open = notebookKey(collectionId);
+            if (open != null) {
+                showNotebookMenu(open);
+                return true;
+            }
+            return false;
+        });
 
-        addButton = tinyButton(getString(R.string.add_notebook), 22);
-        addButton.setContentDescription(getString(R.string.new_notebook));
-        addButton.setPadding(dp(8), 0, dp(8), dp(2));
-        onTap(addButton, v -> showNameForm(null, addButton, null, null));
-        rebuildNotebookTabs(null);
-        return bar;
-    }
-
-    private LinearLayout.LayoutParams barDividerLp() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), dp(32));
-        lp.leftMargin = dp(8);
-        lp.rightMargin = dp(8);
-        return lp;
-    }
-
-    private View buildToolbar() {
-        LinearLayout toolbar = row(Gravity.CENTER_VERTICAL | Gravity.END);
-        toolHint = new TextView(this);
-        toolHint.setTextColor(Color.DKGRAY);
-        toolHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        toolHint.setSingleLine(true);
-        toolHint.setEllipsize(TextUtils.TruncateAt.END);
-        toolbar.addView(toolHint, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         undoButton = iconButton(R.drawable.ic_undo, R.string.undo);
         redoButton = iconButton(R.drawable.ic_redo, R.string.redo);
         penButton = iconButton(R.drawable.ic_tool_pen, R.string.pen);
         eraserButton = iconButton(R.drawable.ic_tool_eraser, R.string.eraser);
         lassoButton = iconButton(R.drawable.ic_tool_lasso, R.string.lasso);
-        onTap(undoButton, v -> {
-            if (!inkView.undo()) {
-                showHint(getString(R.string.undo_nothing), true);
-            }
-        });
-        onTap(redoButton, v -> {
-            if (!inkView.redo()) {
-                showHint(getString(R.string.redo_nothing), true);
-            }
-        });
+        onTap(undoButton, v -> inkView.undo());
+        onTap(redoButton, v -> inkView.redo());
         onTap(penButton, v -> {
             dismissOverlay();
             if (tools.tool() == PageInkView.Tool.PEN) {
-                // Re-push fountain so a stuck lasso dash cannot outlive the Pen chrome.
                 tools.reassert();
             } else {
                 tools.setTool(PageInkView.Tool.PEN);
@@ -525,16 +571,42 @@ public final class CanvasActivity extends Activity {
             tools.setTool(PageInkView.Tool.LASSO);
         });
         settingsButton = iconButton(R.drawable.ic_settings, R.string.settings);
-        onTap(settingsButton, v -> showSettings());
-        toolbar.addView(undoButton, iconLp(6));
-        toolbar.addView(redoButton, iconLp(4));
-        toolbar.addView(rule(), barDividerLp());
-        toolbar.addView(penButton, iconLp(0));
-        toolbar.addView(eraserButton, iconLp(6));
-        toolbar.addView(lassoButton, iconLp(6));
-        toolbar.addView(rule(), barDividerLp());
-        toolbar.addView(settingsButton, iconLp(0));
-        return toolbar;
+        onTap(settingsButton, v -> toggleSettings());
+
+        boolean classic = UiScale.load(this) == UiScale.Size.NORMAL;
+        LinearLayout strip = classic ? bar : row(Gravity.CENTER_VERTICAL);
+        // Chip fills the gap where the old navbar hint lived.
+        bar.addView(activeNotebookButton, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        strip.addView(undoButton, iconLp(0));
+        strip.addView(redoButton, iconLp(4));
+        strip.addView(rule(), barDividerLp());
+        strip.addView(penButton, iconLp(0));
+        strip.addView(eraserButton, iconLp(6));
+        strip.addView(lassoButton, iconLp(6));
+        strip.addView(rule(), barDividerLp());
+        strip.addView(settingsButton, iconLp(0));
+        if (!classic) {
+            HorizontalScrollView toolsScroll = new HorizontalScrollView(this);
+            toolsScroll.setHorizontalScrollBarEnabled(false);
+            toolsScroll.setFillViewport(true);
+            toolsScroll.addView(strip, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f);
+            scrollLp.gravity = Gravity.CENTER_VERTICAL;
+            bar.addView(toolsScroll, scrollLp);
+        }
+        rebuildNotebookTabs(null);
+        return bar;
+    }
+
+    private LinearLayout.LayoutParams barDividerLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), dp(32));
+        lp.leftMargin = dp(8);
+        lp.rightMargin = dp(8);
+        return lp;
     }
 
     private ImageButton iconButton(int icon, int label) {
@@ -576,28 +648,43 @@ public final class CanvasActivity extends Activity {
         button.setAlpha(enabled ? 1f : 0.3f);
     }
 
-    private void showHint(String text, boolean brief) {
-        toolHint.removeCallbacks(clearHint);
-        toolHint.setText(text);
-        if (brief) {
-            toolHint.postDelayed(clearHint, 2500);
-        }
+    /**
+     * Transient feedback on the bottom-left chip (same style as soft Ready tip).
+     * Never puts status text in the top navbar.
+     */
+    private void showFeedback(String text) {
+        showFeedback(text, 4000);
     }
 
-    /** {@code notebooks} null: not loaded yet, so only + shows. */
+    private void showFeedback(String text, int durationMs) {
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(text);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(280));
+        deleteUndoButton.setVisibility(View.GONE);
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        deleteUndoBar.postDelayed(clearSoftLimit, durationMs);
+        updateExcludeRects();
+    }
+
+    /** {@code notebooks} null: not loaded yet — chip uses MRU / first seed when styled. */
     private void rebuildNotebookTabs(List<BoardRepository.NotebookInfo> notebooks) {
         if (notebooks != null && sameNotebooks(notebooks)) {
+            styleTabs();
             return;
         }
         shownNotebooks = notebooks == null ? null : new ArrayList<>(notebooks);
         pruneTrail();
-        rebuildBars();
         if (shownNotebooks != null && !SCRATCHPAD.equals(collectionId)) {
             BoardRepository.NotebookInfo open = notebookById(collectionId);
             if (open != null && (trail.isEmpty() || !trail.get(trail.size() - 1).equals(collectionId))) {
                 openNotebook(collectionId, null);
+                return;
             }
         }
+        styleTabs();
     }
 
     private boolean sameNotebooks(List<BoardRepository.NotebookInfo> notebooks) {
@@ -607,7 +694,8 @@ public final class CanvasActivity extends Activity {
         for (int i = 0; i < notebooks.size(); i++) {
             BoardRepository.NotebookInfo a = shownNotebooks.get(i);
             BoardRepository.NotebookInfo b = notebooks.get(i);
-            if (!a.id().equals(b.id()) || !a.title().equals(b.title()) || !Objects.equals(a.parentId(), b.parentId())) {
+            if (!a.id().equals(b.id()) || !a.title().equals(b.title())
+                    || !Objects.equals(a.parentId(), b.parentId()) || a.archived() != b.archived()) {
                 return false;
             }
         }
@@ -634,140 +722,33 @@ public final class CanvasActivity extends Activity {
         }
     }
 
-    private void rebuildBars() {
-        notebookStrip.removeAllViews();
-        notebookTabs.clear();
-        lowerBars.removeAllViews();
-        childBars.clear();
-        List<BoardRepository.NotebookInfo> top = childrenOf(null);
-        if (shownNotebooks != null && top.isEmpty()) {
-            TextView hint = new TextView(this);
-            hint.setText(R.string.no_notebooks_bar);
-            hint.setTextColor(Color.BLACK);
-            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            hint.setPadding(dp(4), 0, dp(4), 0);
-            notebookStrip.addView(hint, wrap());
-        }
-        fillStrip(notebookStrip, top, addButton, 0);
-        if (shownNotebooks != null) {
-            for (int depth = 0; depth < trail.size(); depth++) {
-                String parentId = trail.get(depth);
-                List<BoardRepository.NotebookInfo> kids = childrenOf(parentId);
-                if (kids.isEmpty()) {
-                    continue;
-                }
-                if (lowerBars.getChildCount() > 0) {
-                    lowerBars.addView(rule(), ruleLp());
-                }
-                LinearLayout bar = row(Gravity.CENTER_VERTICAL);
-                bar.setContentDescription(getString(R.string.child_notebooks));
-                HorizontalScrollView scroll = new HorizontalScrollView(this);
-                scroll.setHorizontalScrollBarEnabled(false);
-                LinearLayout strip = new LinearLayout(this);
-                strip.setOrientation(LinearLayout.HORIZONTAL);
-                strip.setGravity(Gravity.CENTER_VERTICAL);
-                Button plus = tinyButton(getString(R.string.add_notebook), 22);
-                plus.setContentDescription(getString(R.string.new_notebook));
-                plus.setPadding(dp(8), 0, dp(8), dp(2));
-                String createUnder = parentId;
-                onTap(plus, v -> showNameForm(null, plus, createUnder, null));
-                fillStrip(strip, kids, plus, depth + 1);
-                scroll.addView(strip, new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-                bar.addView(scroll, new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-                lowerBars.addView(bar, matchWrap());
-                childBars.add(bar);
-            }
-        }
-        styleTabs();
-    }
-
-    private void fillStrip(LinearLayout strip, List<BoardRepository.NotebookInfo> notebooks, Button plus, int depth) {
-        for (BoardRepository.NotebookInfo each : notebooks) {
-            NotebookTab tab = new NotebookTab(this, each, depth);
-            LinearLayout.LayoutParams lp = wrap();
-            if (strip.getChildCount() > 0) {
-                lp.leftMargin = dp(4);
-            }
-            strip.addView(tab, lp);
-            notebookTabs.add(tab);
-        }
-        LinearLayout.LayoutParams addLp = wrap();
-        addLp.leftMargin = dp(4);
-        strip.addView(plus, addLp);
-        // Drop on the trailing + = move to end among this strip's siblings.
-        plus.setOnDragListener((v, event) -> onStripEndDrag(strip, event));
-    }
-
-    /** Drop on a strip's + button places the dragged notebook last among siblings. */
-    private boolean onStripEndDrag(LinearLayout strip, DragEvent event) {
-        NotebookTab dragged = dragTabOf(event);
-        if (dragged == null || dragged.getParent() != strip) {
-            return false;
-        }
-        switch (event.getAction()) {
-            case DragEvent.ACTION_DRAG_STARTED:
-                return true;
-            case DragEvent.ACTION_DROP:
-                return commitNotebookReorder(dragged, null);
-            case DragEvent.ACTION_DRAG_ENDED:
-                onNotebookDragEnded(event);
-                return true;
-            default:
-                return true;
-        }
-    }
-
-    private static NotebookTab dragTabOf(DragEvent event) {
-        Object local = event.getLocalState();
-        return local instanceof NotebookTab ? (NotebookTab) local : null;
-    }
-
     /**
-     * Insert {@code dragged} immediately before {@code before}, or at the end
-     * of its sibling strip when {@code before} is null. Same-parent only.
+     * Children by shown parent, read once from the flat list. The repository
+     * already resolved every parent to a live one or to top level, so this is
+     * a forest holding each live notebook exactly once.
      */
-    private boolean commitNotebookReorder(NotebookTab dragged, NotebookTab before) {
-        if (dragged == null) {
-            return false;
+    private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> notebookTree() {
+        HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
+        for (BoardRepository.NotebookInfo each : shownNotebooks == null ? List.<BoardRepository.NotebookInfo>of() : shownNotebooks) {
+            kids.computeIfAbsent(each.parentId(), k -> new ArrayList<>()).add(each);
         }
-        String beforeId = before == null ? null : before.id;
-        if (!repository.reorderNotebook(dragged.id, beforeId)) {
-            return false;
-        }
-        notebookDragReordered = true;
-        pendingNotebookMenuId = null;
-        rebuildNotebookTabs(repository.notebooks());
-        if (trail.contains(dragged.id) || Objects.equals(notebookId, dragged.id)) {
-            openNotebook(dragged.id, null);
-        } else {
-            styleTabs();
-        }
-        return true;
+        return kids;
     }
 
-    private void onNotebookDragEnded(DragEvent event) {
-        if (event.getAction() != DragEvent.ACTION_DRAG_ENDED) {
-            return;
+    /** Default or Archive forest; orphan under a parent outside the view → root. */
+    private HashMap<String, ArrayList<BoardRepository.NotebookInfo>> hierarchyTree(boolean archived) {
+        List<BoardRepository.NotebookInfo> all = repository.notebooks();
+        HashSet<String> ids = new HashSet<>();
+        for (BoardRepository.NotebookInfo n : all) {
+            if (n.archived() == archived) {
+                ids.add(n.id());
+            }
         }
-        String menuId = pendingNotebookMenuId;
-        pendingNotebookMenuId = null;
-        boolean reordered = notebookDragReordered;
-        notebookDragReordered = false;
-        if (menuId != null && !reordered && !event.getResult()) {
-            showNotebookMenu(menuId);
-        }
-    }
-
-    private List<BoardRepository.NotebookInfo> childrenOf(String parentId) {
-        ArrayList<BoardRepository.NotebookInfo> kids = new ArrayList<>();
-        if (shownNotebooks == null) {
-            return kids;
-        }
-        for (BoardRepository.NotebookInfo each : shownNotebooks) {
-            if (Objects.equals(each.parentId(), parentId)) {
-                kids.add(each);
+        HashMap<String, ArrayList<BoardRepository.NotebookInfo>> kids = new HashMap<>();
+        for (BoardRepository.NotebookInfo n : all) {
+            if (n.archived() == archived) {
+                String parent = n.parentId() != null && ids.contains(n.parentId()) ? n.parentId() : null;
+                kids.computeIfAbsent(parent, k -> new ArrayList<>()).add(n);
             }
         }
         return kids;
@@ -777,15 +758,28 @@ public final class CanvasActivity extends Activity {
         return notebookByIdIn(shownNotebooks, id);
     }
 
-    /** Parents that currently show a child bar, in trail order. */
-    private ArrayList<String> barParents(List<String> chain) {
-        ArrayList<String> out = new ArrayList<>();
-        for (String id : chain) {
-            if (!childrenOf(id).isEmpty()) {
-                out.add(id);
-            }
+    /** Chip: select when inactive; else toggle hierarchy menu. */
+    private void showNotebookSwitcher() {
+        String chipId = chipNotebookId();
+        String open = notebookKey(collectionId);
+        if (overlay == null && chipId != null && !chipId.equals(open)) {
+            openNotebook(chipId, null);
+            return;
         }
-        return out;
+        showHierarchySwitcherMenu();
+    }
+
+    /** Shared hierarchy toggle for chip / Scratchpad re-tap (anchor fixed). */
+    private void showHierarchySwitcherMenu() {
+        if (overlay != null) {
+            dismissOverlay();
+            return;
+        }
+        if (shownNotebooks == null) {
+            shownNotebooks = repository.notebooks();
+        }
+        showNotebookHierarchyMenu(null, true, null,
+                id -> { if (id == null) openScratchpad(null); else openNotebook(id, null); });
     }
 
     /**
@@ -802,13 +796,18 @@ public final class CanvasActivity extends Activity {
         startLoad(collectionId, keep, false);
     }
 
-    /** Reopens the last notebook, else the first; the Scratchpad when none are left. */
+    /** Reopens the last notebook, else the first live (non-archived); Scratchpad when none. */
     private void openNotebooks(List<BoardRepository.NotebookInfo> notebooks) {
         String target = notebookId != null && notebookByIdIn(notebooks, notebookId) != null
                 ? notebookId
                 : null;
-        if (target == null && !notebooks.isEmpty()) {
-            target = notebooks.get(0).id();
+        if (target == null) {
+            for (BoardRepository.NotebookInfo each : notebooks) {
+                if (!each.archived()) {
+                    target = each.id();
+                    break;
+                }
+            }
         }
         if (target == null) {
             notebookId = null;
@@ -835,17 +834,18 @@ public final class CanvasActivity extends Activity {
      * both call this — one function, no parallel cold-start open helper.
      */
     private void openScratchpad(Integer keepScroll) {
-        boolean hadBars = !childBars.isEmpty();
-        trail.clear();
-        if (hadBars) {
-            rebuildBars();
-        } else {
-            styleTabs();
+        if (restoreFrozen()) {
+            return;
         }
+        trail.clear();
+        styleTabs();
         openCollection(SCRATCHPAD, keepScroll);
     }
 
     private void openNotebook(String id, Integer keepScroll) {
+        if (restoreFrozen()) {
+            return;
+        }
         ArrayList<String> next = new ArrayList<>();
         HashSet<String> seen = new HashSet<>();
         boolean refreshed = false;
@@ -867,51 +867,44 @@ public final class CanvasActivity extends Activity {
             openNotebooks(repository.notebooks());
             return;
         }
-        boolean sameBars = !refreshed && barParents(trail).equals(barParents(next));
         trail.clear();
         trail.addAll(next);
         notebookId = id;
-        if (sameBars) {
-            styleTabs();
-        } else {
-            rebuildBars();
-        }
+        rememberLastNotebook(id);
+        styleTabs();
         openCollection(id, keepScroll);
-        NotebookTab selected = tabFor(id);
-        if (selected != null && selected.getParent() instanceof View
-                && selected.getParent().getParent() instanceof HorizontalScrollView) {
-            HorizontalScrollView strip = (HorizontalScrollView) selected.getParent().getParent();
-            strip.post(() -> revealTab(strip, selected, true));
-        }
     }
 
-    /** Scrolls the strip only as far as needed to show the whole tab. */
-    private void revealTab(HorizontalScrollView strip, NotebookTab tab, boolean smooth) {
-        int viewport = strip.getWidth();
-        if (viewport <= 0) {
+    private void rememberLastNotebook(String id) {
+        if (id == null) {
             return;
         }
-        int x = strip.getScrollX();
-        int target = x;
-        if (tab.getLeft() < x) {
-            target = Math.max(0, tab.getLeft() - dp(24));
-        } else if (tab.getRight() > x + viewport) {
-            target = tab.getRight() - viewport + dp(24);
-        }
-        if (target == x) {
-            return;
-        }
-        if (smooth) {
-            strip.smoothScrollTo(target, 0);
-        } else {
-            strip.scrollTo(target, 0);
-        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(PREF_LAST_NOTEBOOK, id)
+                .apply();
     }
 
-    private NotebookTab tabFor(String id) {
-        for (NotebookTab tab : notebookTabs) {
-            if (tab.id.equals(id)) {
-                return tab;
+    /** Chip title target: open notebook, else MRU, else first live notebook. */
+    private String chipNotebookId() {
+        String open = notebookKey(collectionId);
+        if (open != null && notebookById(open) != null) {
+            return open;
+        }
+        String last = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(PREF_LAST_NOTEBOOK, null);
+        if (last != null && notebookById(last) != null) {
+            return last;
+        }
+        if (shownNotebooks != null) {
+            for (BoardRepository.NotebookInfo each : shownNotebooks) {
+                if (each != null && each.id() != null && !each.archived()) {
+                    return each.id();
+                }
+            }
+        }
+        for (BoardRepository.NotebookInfo each : repository.notebooks()) {
+            if (!each.archived()) {
+                return each.id();
             }
         }
         return null;
@@ -962,12 +955,12 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Open failed (OOM / Error on ensure or paint): stay alive with tabs + empty
-     * chrome; leave {@code .zdl} intact. Not the cold-start product path.
+     * Open failed (incl. OutOfMemoryError): stay alive with tabs + empty chrome
+     * and say so; never touch the notebook's ink.
      */
     private void escapeOpenFailure(Throwable cause) {
         Log.e(TAG, "open failed; staying on empty chrome", cause);
-        LaunchLog.mark("open escape: " + cause);
+        LaunchLog.mark("open escape for " + label(collectionId) + ": " + cause);
         try {
             if (repository instanceof RoomBoardRepository) {
                 ((RoomBoardRepository) repository).invalidateOpenSheet(notebookKey(collectionId));
@@ -984,7 +977,10 @@ public final class CanvasActivity extends Activity {
             Log.e(TAG, "notebooks() after open escape failed", e);
         }
         firstListShown = true;
-        Toast.makeText(this, "Could not open sheet — tap a notebook", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, cause instanceof OutOfMemoryError
+                        ? "Not enough memory to open this notebook — its ink is untouched"
+                        : "Could not open this notebook — its ink is untouched; Settings → Launch log has details",
+                Toast.LENGTH_LONG).show();
     }
 
     /** Drops painted slots so a pending load cannot be mistaken for the open notebook. */
@@ -993,7 +989,6 @@ public final class CanvasActivity extends Activity {
         pageColumn.removeAllViews();
         slots.clear();
         slotTops = new int[]{0};
-        slotStride = 0;
         pendingScrollY = 0;
         inkView.setPages(java.util.Collections.emptyList(), new int[0], pageGap, 0);
         refreshModeBar();
@@ -1021,7 +1016,7 @@ public final class CanvasActivity extends Activity {
         return new CollectionNav.PageLayout() {
             @Override
             public int heightOf(Board page) {
-                return CanvasActivity.this.heightOf(page);
+                return page.slicePx;
             }
 
             @Override
@@ -1042,7 +1037,25 @@ public final class CanvasActivity extends Activity {
      * hold place across a reload must use this, not {@code scroller.getScrollY()}.
      */
     private int effectiveScrollY() {
-        return pendingScrollY >= 0 ? pendingScrollY : scroller.getScrollY();
+        return pendingScrollY >= 0 ? pendingScrollY : Math.round(scroller.getScrollY() / pageScale);
+    }
+
+    /** Scroller pixels for a content y. Content y, like every scroll target here, is in page pixels. */
+    private int toScroll(int contentY) {
+        return Math.round(contentY * pageScale);
+    }
+
+    private int createPageWidth() {
+        return hostWidth > 0 ? hostWidth : Math.max(1, drawingArea.getWidth());
+    }
+
+    private int openPageWidth() {
+        return pageWidthCap == Integer.MAX_VALUE ? createPageWidth() : pageWidthCap;
+    }
+
+    private static int pageWidthOf(List<Board> pages) {
+        return pages != null && !pages.isEmpty() && pages.get(0).paper != null
+                ? pages.get(0).paper.pageWidth : NotebookPaper.PAGE_WIDTH;
     }
 
     /**
@@ -1096,7 +1109,7 @@ public final class CanvasActivity extends Activity {
                     });
                     // ensureSheet is Ready-only — no structure-before-strokes dual
                     // (v153 draw-on-blank race deleted at the API, not just UI null).
-                    ready = repository.ensureSheet(notebook, pageHeight);
+                    ready = repository.ensureSheet(notebook, createPageWidth(), pageHeight);
                     if (!ready) {
                         // Deleted notebook: ensureSheet fails; still post so UI can leave it.
                         if (notebook != null && notebookByIdIn(notebooks, notebook) == null) {
@@ -1105,22 +1118,19 @@ public final class CanvasActivity extends Activity {
                                     java.util.Collections.emptyList())));
                             return;
                         }
-                        // Scratchpad/huge sheet refused (Error path): stay alive.
-                        if (scratch) {
-                            main.post(() -> {
-                                if (generation == loadGeneration && !isDestroyed()) {
-                                    escapeOpenFailure(new IllegalStateException(
-                                            "ensureSheet returned false for Scratchpad"));
-                                }
-                            });
-                            return;
-                        }
-                        // Not Ready — do not show; armed retry.
-                        LaunchLog.mark("page list " + name + " sheet not ready");
+                        Throwable why = repository instanceof RoomBoardRepository
+                                ? ((RoomBoardRepository) repository).openFailure() : null;
+                        main.post(() -> {
+                            if (generation == loadGeneration && !isDestroyed()) {
+                                escapeOpenFailure(why != null ? why
+                                        : new IllegalStateException("ensureSheet returned false for " + name));
+                            }
+                        });
                         return;
                     }
+                    // Scratchpad: one Create (+) blank on fresh/empty Ready (not soft trailing).
+                    if (scratch) repository.ensureFirstPage(null);
                     pages = repository.pages(notebook);
-                    // Empty Ready sheet is valid — Create new page button only.
                     if (first) {
                         LaunchLog.mark("page list " + name + " read: " + pages.size() + " pages, "
                                 + notebooks.size() + " notebooks in "
@@ -1193,19 +1203,30 @@ public final class CanvasActivity extends Activity {
         if (loaded.generation() != loadGeneration || shownGeneration == loaded.generation() || isDestroyed()) {
             return;
         }
-        rebuildNotebookTabs(loaded.notebooks());
-        if (!SCRATCHPAD.equals(loaded.id()) && notebookById(loaded.id()) == null) {
-            // The notebook went away (deleted elsewhere).
-            reopenAfterNotebookGone(loaded.notebooks());
-            return;
-        }
-        // Empty Ready list is valid — Create new page button only.
-        // Ready first-paint runs off main via PageInkView / UiExecutors.renderer.
-        showReady(loaded.id(), loaded.pages(), loaded.keepScroll());
-        if (!firstListShown) {
-            firstListShown = true;
-            LaunchLog.mark("first page list on screen: " + label(loaded.id()) + ", " + loaded.pages().size()
-                    + " pages, " + loaded.notebooks().size() + " notebook tabs");
+        try {
+            rebuildNotebookTabs(loaded.notebooks());
+            if (!SCRATCHPAD.equals(loaded.id()) && notebookById(loaded.id()) == null) {
+                // The notebook went away (deleted elsewhere).
+                reopenAfterNotebookGone(loaded.notebooks());
+                return;
+            }
+            // Empty Ready list is valid — Create new page button only.
+            // Ready first-paint runs off main via PageInkView / UiExecutors.renderer.
+            showReady(loaded.id(), loaded.pages(), loaded.keepScroll());
+            if (!firstListShown) {
+                firstListShown = true;
+                LaunchLog.mark("first page list on screen: " + label(loaded.id()) + ", " + loaded.pages().size()
+                        + " pages, " + loaded.notebooks().size() + " notebook tabs");
+            }
+            NotebookPaper shown = loaded.pages().isEmpty() ? null : loaded.pages().get(0).paper;
+            if (shown != null && shown.healedOnOpen) {
+                shown.healedOnOpen = false;
+                Toast.makeText(this, "Repaired damaged page(s) — Launch log has details",
+                        Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable e) {
+            // Incl. OOM on layout/Bitmap — say so; the ink on disk is fine.
+            escapeOpenFailure(e);
         }
     }
 
@@ -1269,18 +1290,49 @@ public final class CanvasActivity extends Activity {
 
     /** Explicit Create new page — appends a real Ready slice. */
     private void onCreateNewPage() {
-        if (loading() || pageHeight <= 0) {
+        if (editsBlocked() || pageHeight <= 0) {
             return;
         }
-        Board created = repository.createPage(notebookKey(collectionId));
+        commitDeleteUndo();
+        String notebook = notebookKey(collectionId);
+        boolean softTip = softLimitGate.noteCreate(notebook, repository.readyLogBytes(notebook));
+        Board created = repository.createPage(notebook);
         if (created == null) {
-            showHint(getString(R.string.create_page_failed), true);
+            showFeedback(getString(R.string.create_page_failed));
             return;
         }
         List<Board> pages = pagesIn(collectionId);
-        int target = CollectionNav.scrollYBefore(pages, Math.max(0, pages.size() - 1), pageLayout());
         ++loadGeneration;
-        showReady(collectionId, pages, target);
+        showReady(collectionId, pages, scrollAfterCreate(pages));
+        if (softTip) {
+            showBottomChip(true);
+        }
+    }
+
+    /**
+     * Scroll the new page toward the viewport top, clamped so the next + stays
+     * below the fold (no accidental chain-create).
+     */
+    private int scrollAfterCreate(List<Board> pages) {
+        if (pages == null || pages.isEmpty()) {
+            return 0;
+        }
+        CollectionNav.PageLayout layout = pageLayout();
+        int pageTop = CollectionNav.scrollYBefore(pages, pages.size() - 1, layout);
+        int plusTop = CollectionNav.scrollYBefore(pages, pages.size(), layout);
+        return CollectionNav.createPageScrollY(pageTop, plusTop, contentViewportHeight());
+    }
+
+    /** Visible scroller height in content (page-pixel) units. */
+    private int contentViewportHeight() {
+        int px = scroller.getHeight();
+        if (px <= 0 && drawingArea != null) {
+            px = drawingArea.getHeight();
+        }
+        if (px <= 0) {
+            return Math.max(0, pageHeight);
+        }
+        return pageScale > 0f ? Math.round(px / pageScale) : px;
     }
 
     /**
@@ -1312,26 +1364,25 @@ public final class CanvasActivity extends Activity {
         int[] heights = new int[pages.size()];
         slotTops = new int[pages.size() + 1];
         int gap = layoutGap(pages);
-        int cursor = 0;
-        int stride = -1;
-        boolean uniform = true;
+        int paperWidth = pageWidthOf(pages);
+        if (paperWidth != pageWidthCap) {
+            pageWidthCap = paperWidth;
+            drawingArea.requestLayout();
+        }
+        pageScale = InkViewport.scaleFor(drawingArea.getWidth(), paperWidth);
+        int content = 0;
         for (int i = 0; i < pages.size(); i++) {
-            heights[i] = heightOf(pages.get(i));
-            slotTops[i] = cursor;
-            int span = heights[i] + gap;
-            if (stride < 0) {
-                stride = span;
-            } else if (span != stride) {
-                uniform = false;
-            }
-            cursor += span;
+            heights[i] = pages.get(i).slicePx;
+            // Each top is rounded from the page-space offset, so slots never drift from the ink.
+            slotTops[i] = toScroll(content);
+            content += heights[i] + gap;
+            int span = toScroll(content) - slotTops[i];
             PageSlot slot = new PageSlot(this, pages.get(i), i + 1, pages.size());
             slots.add(slot);
             pageColumn.addView(slot, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, span));
         }
-        slotTops[pages.size()] = cursor;
-        slotStride = uniform && stride > 0 ? stride : 0;
+        slotTops[pages.size()] = toScroll(content);
         // Full-width Create new page (+) control under the last real page.
         LinearLayout.LayoutParams createLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1339,8 +1390,9 @@ public final class CanvasActivity extends Activity {
             ((ViewGroup) createPageButton.getParent()).removeView(createPageButton);
         }
         pageColumn.addView(createPageButton, createLp);
-        createPageButton.setEnabled(!loading());
-        inkView.setPages(pages, heights, gap, targetScrollY);
+        createPageButton.setEnabled(!editsBlocked());
+        createPageButton.setVisibility(restoreFrozen() ? View.GONE : View.VISIBLE);
+        inkView.setPages(pages, heights, gap, toScroll(targetScrollY));
         pendingScrollY = Math.max(0, targetScrollY);
         pageColumn.requestLayout();
         refreshModeBar();
@@ -1375,11 +1427,7 @@ public final class CanvasActivity extends Activity {
     private LinearLayout buildModeBar() {
         LinearLayout stack = new LinearLayout(this);
         stack.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(6));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        stack.setBackground(background);
+        stack.setBackground(inkBox(6, 1));
         stack.setVisibility(View.GONE);
         stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         LinearLayout row = new LinearLayout(this);
@@ -1408,48 +1456,96 @@ public final class CanvasActivity extends Activity {
         return stack;
     }
 
+    /** Bottom-left pill: delete message+Undo, or soft Ready tip (text only). + stays reachable. */
+    private LinearLayout buildDeleteUndoBar() {
+        LinearLayout stack = new LinearLayout(this);
+        stack.setOrientation(LinearLayout.HORIZONTAL);
+        stack.setGravity(Gravity.CENTER_VERTICAL);
+        stack.setBackground(inkBox(6, 1));
+        stack.setVisibility(View.GONE);
+        stack.setPadding(dp(8), dp(8), dp(8), dp(8));
+        stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
+        deleteUndoText = new TextView(this);
+        deleteUndoText.setTextColor(Color.BLACK);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        deleteUndoText.setText(R.string.page_deleted);
+        onTap(deleteUndoText, v -> {
+            if (softLimitShowing) {
+                hideSoftLimitChip();
+            } else {
+                commitDeleteUndo();
+            }
+        });
+        stack.addView(deleteUndoText, wrap());
+        deleteUndoButton = tinyButton(getString(R.string.undo), 15);
+        styleButton(deleteUndoButton, true);
+        onTap(deleteUndoButton, v -> undoPendingDelete());
+        LinearLayout.LayoutParams undoLp = wrap();
+        undoLp.leftMargin = dp(8);
+        stack.addView(deleteUndoButton, undoLp);
+        return stack;
+    }
+
+    /** Soft tip or delete-undo — same bottom-left chip. Soft hides Undo. */
+    private void showBottomChip(boolean soft) {
+        if (soft) {
+            showFeedback(getString(R.string.soft_limit_tip), 7000);
+            return;
+        }
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = false;
+        deleteUndoText.setText(R.string.page_deleted);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        deleteUndoText.setMaxWidth(Integer.MAX_VALUE);
+        deleteUndoButton.setVisibility(View.VISIBLE);
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        deleteUndoBar.postDelayed(clearDeleteUndo, 5000);
+        updateExcludeRects();
+    }
+
+    private void hideSoftLimitChip() {
+        if (softLimitShowing) {
+            // Restore complete/fail reused this chip — reset chrome for soft/undo.
+            deleteUndoBar.setBackground(inkBox(6, 1));
+            deleteUndoText.setTextColor(Color.BLACK);
+            deleteUndoButton.setText(R.string.undo);
+            onTap(deleteUndoButton, v -> undoPendingDelete());
+            onTap(deleteUndoText, v -> {
+                if (softLimitShowing) {
+                    hideSoftLimitChip();
+                } else {
+                    commitDeleteUndo();
+                }
+            });
+            hideDeleteUndoBar();
+        }
+    }
+
     private LinearLayout buildLassoMenu() {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable background = new GradientDrawable();
         // Compact Notes-like capsule (not the wide bottom snackbar chip).
-        background.setCornerRadius(dp(22));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        pill.setBackground(background);
+        pill.setBackground(inkBox(22, 1));
         pill.setVisibility(View.GONE);
         pill.setElevation(0f);
         pill.setPadding(dp(2), dp(1), dp(2), dp(1));
-        pill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (l != ol || t != ot || r != or || b != ob) {
-                positionLassoMenu();
-            }
-            updateExcludeRects();
-        });
+        // Exclude-only: re-anchoring here chased layout while the GC circle settled.
+        pill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         lassoCutButton = menuChip(getString(R.string.cut));
         lassoCopyButton = menuChip(getString(R.string.copy));
         lassoDeleteButton = menuChip(getString(R.string.delete));
         lassoPasteButton = menuChip(getString(R.string.paste));
-        onTap(lassoCutButton, v -> {
-            if (inkView.cutSelection()) {
-                showHint(getString(R.string.lasso_cut), true);
-            }
-        });
+        onTap(lassoCutButton, v -> inkView.cutSelection());
         onTap(lassoCopyButton, v -> {
             if (inkView.copySelection()) {
-                showHint(getString(R.string.lasso_copied), true);
                 syncLassoMenuActions();
             }
         });
-        onTap(lassoDeleteButton, v -> {
-            if (inkView.deleteSelection()) {
-                showHint(getString(R.string.lasso_deleted), true);
-            }
-        });
+        onTap(lassoDeleteButton, v -> inkView.deleteSelection());
         onTap(lassoPasteButton, v -> {
             if (inkView.pasteClipboard()) {
-                showHint(getString(R.string.lasso_pasted), true);
                 hideLassoMenu();
                 syncLassoMenuActions();
             }
@@ -1474,10 +1570,10 @@ public final class CanvasActivity extends Activity {
             return;
         }
         syncLassoMenuActions();
+        // Anchor before the first paint — post() left the pill at (0,0) while GC ran.
+        positionLassoMenu();
         lassoMenu.setVisibility(View.VISIBLE);
         lassoMenu.bringToFront();
-        // Position after layout so measure/getLocationOnScreen are valid.
-        lassoMenu.post(this::positionLassoMenu);
         updateExcludeRects();
     }
 
@@ -1511,13 +1607,11 @@ public final class CanvasActivity extends Activity {
         menu.setMinimumWidth(dp(180));
         addPanelButton(menu, getString(R.string.paste), () -> {
             if (inkView.pasteClipboardAt(surfaceX, surfaceY)) {
-                showHint(getString(R.string.lasso_pasted), true);
                 syncLassoMenuActions();
             }
         });
         addPanelButton(menu, getString(R.string.clear_clipboard), () -> {
             inkView.clearClipboard();
-            showHint("", false);
             syncLassoMenuActions();
         });
         showOverlay(menu, pasteMenuLp(surfaceX, surfaceY, menu), drawingArea);
@@ -1545,10 +1639,11 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Anchor the floating pill just above the dashed selection bounds, in
-     * {@link #root} coordinates (ink surface origin + surface-local box).
+     * {@link #root} coordinates. Uses {@link #drawingArea} layout (not screen
+     * coords) so a transient (0,0) location cannot park the pill at the corner.
      */
     private void positionLassoMenu() {
-        if (lassoMenu.getVisibility() != View.VISIBLE || inkView == null || root == null) {
+        if (inkView == null || root == null || drawingArea == null || !inkView.hasSelection()) {
             return;
         }
         android.graphics.RectF box = inkView.selectionBoundsOnSurface();
@@ -1556,24 +1651,19 @@ public final class CanvasActivity extends Activity {
             return;
         }
         int rootW = root.getWidth();
-        int rootH = root.getHeight();
-        if (rootW <= 0 || rootH <= 0) {
+        if (rootW <= 0 || drawingArea.getHeight() <= 0) {
             return;
         }
-        int[] inkLoc = new int[2];
-        int[] rootLoc = new int[2];
-        inkView.getLocationOnScreen(inkLoc);
-        root.getLocationOnScreen(rootLoc);
-        int originX = inkLoc[0] - rootLoc[0];
-        int originY = inkLoc[1] - rootLoc[1];
+        // Column fills root; drawingArea top/left are the ink origin in root space.
+        int originX = drawingArea.getLeft();
+        int originY = drawingArea.getTop();
 
         lassoMenu.measure(
                 View.MeasureSpec.makeMeasureSpec(rootW, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(rootH, View.MeasureSpec.AT_MOST));
+                View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.AT_MOST));
         int w = Math.max(lassoMenu.getMeasuredWidth(), lassoMenu.getWidth());
         int h = Math.max(lassoMenu.getMeasuredHeight(), lassoMenu.getHeight());
         if (w <= 0 || h <= 0) {
-            lassoMenu.post(this::positionLassoMenu);
             return;
         }
         int gap = dp(8);
@@ -1610,6 +1700,9 @@ public final class CanvasActivity extends Activity {
 
     /** Link or Reorder: one clear + source capture + chrome. */
     private void startMode(PageSlot slot, boolean reorder) {
+        if (editsBlocked()) {
+            return;
+        }
         clearModeSources();
         if (reorder) {
             reorderSourceId = slot.page.id;
@@ -1623,6 +1716,7 @@ public final class CanvasActivity extends Activity {
     }
 
     private void beginModeChrome() {
+        commitDeleteUndo();
         hideLassoMenu();
         modeBar.setVisibility(View.VISIBLE);
         refreshModeBar();
@@ -1768,12 +1862,9 @@ public final class CanvasActivity extends Activity {
         return -1;
     }
 
-    /**
-     * The page at the top of the viewport. Scroll offset divided by the page
-     * height: the slots above it are not visited. Used by Link.
-     */
+    /** The page at the top of the viewport. Used by Link. */
     private PageSlot frontSlot() {
-        return slotAtContentY(scroller.getScrollY());
+        return slotAt(scroller.getScrollY());
     }
 
     /**
@@ -1785,16 +1876,16 @@ public final class CanvasActivity extends Activity {
         if (viewport <= 0 && drawingArea != null) {
             viewport = drawingArea.getHeight();
         }
-        return slotAtContentY(scroller.getScrollY() + Math.max(viewport, 1) / 2);
+        return slotAt(scroller.getScrollY() + Math.max(viewport, 1) / 2);
     }
 
-    /** Slot owning content offset {@code y}, or null when the list is empty. */
-    private PageSlot slotAtContentY(int y) {
+    /** Slot at scroller offset {@code y}, or null when the list is empty. */
+    private PageSlot slotAt(int y) {
         int index = indexAt(y);
         return index < 0 ? null : slots.get(index);
     }
 
-    /** Slot that contains content offset {@code y}, from the tops recorded when the list was shown. */
+    /** Slot at scroller offset {@code y}, from the tops recorded when the list was shown. */
     private int indexAt(int y) {
         int n = slots.size();
         if (n == 0) {
@@ -1802,9 +1893,6 @@ public final class CanvasActivity extends Activity {
         }
         if (y <= 0) {
             return 0;
-        }
-        if (slotStride > 0) {
-            return Math.min(n - 1, y / slotStride);
         }
         if (slotTops.length != n + 1) {
             return 0;
@@ -1858,7 +1946,7 @@ public final class CanvasActivity extends Activity {
      * target (unless append), self, or same-notebook noop.
      */
     private boolean reorderConfirmBlocked(PageSlot target, boolean append) {
-        if (loading()) {
+        if (editsBlocked()) {
             return true;
         }
         if (append) {
@@ -1880,25 +1968,6 @@ public final class CanvasActivity extends Activity {
         }
         int targetIndex = slots.indexOf(target);
         return targetIndex > 0 && sourceIndex == targetIndex - 1;
-    }
-
-    /**
-     * Valid Place under target: a different notebook that is not a descendant
-     * and not already the source's parent.
-     */
-    private boolean canPlaceUnder(String sourceId, String targetId) {
-        if (sourceId == null || targetId == null || sourceId.equals(targetId)) {
-            return false;
-        }
-        BoardRepository.NotebookInfo source = notebookById(sourceId);
-        BoardRepository.NotebookInfo target = notebookById(targetId);
-        if (source == null || target == null) {
-            return false;
-        }
-        if (targetId.equals(source.parentId())) {
-            return false;
-        }
-        return !descendantIds(sourceId).contains(targetId);
     }
 
     /** Confirm stays visible while the mode chip is up; greyed when the action is a no-op. */
@@ -2019,64 +2088,245 @@ public final class CanvasActivity extends Activity {
         return lp;
     }
 
-    /** Wipe and Delete for one page, anchored to its ⋮; each confirms in the same spot. */
+    /** Wipe (confirm) and Delete (real tear + undo chip, no confirm). */
     private void showPageMenu(PageSlot slot) {
         LinearLayout menu = panel();
         menu.setMinimumWidth(dp(200));
-        addPanelButton(menu, getString(R.string.wipe), () -> confirmPageAction(slot, false));
-        addPanelButton(menu, getString(R.string.delete_page), () -> confirmPageAction(slot, true));
+        addPanelButton(menu, getString(R.string.wipe), () -> confirmWipe(slot));
+        addPanelButton(menu, getString(R.string.delete_page), () -> deletePage(slot));
         showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
     }
 
-    private void confirmPageAction(PageSlot slot, boolean delete) {
-        LinearLayout box = panel();
-        box.addView(panelText(getString(delete ? R.string.delete_page_title : R.string.wipe_page_title), 15));
-        box.addView(panelText(getString(delete ? R.string.delete_page_body : R.string.wipe_page_body), 13));
-        addCancelConfirmRow(box, getString(delete ? R.string.delete : R.string.wipe), () -> {
-            if (delete) {
-                deletePage(slot);
-            } else {
-                wipe(slot);
+    private void togglePageRecord(PageSlot slot) {
+        if (PageRecordSession.isRecording()) {
+            stopPageRecord(slot);
+        } else {
+            startPageRecord();
+        }
+    }
+
+    private void startPageRecord() {
+        PageRecordSession session = PageRecordSession.start(this);
+        syncRecordChrome();
+        if (session.phase == PageRecordSession.Phase.FAILED) {
+            showFeedback(getString(R.string.page_record_failed,
+                    session.message == null ? "" : session.message));
+            return;
+        }
+        showFeedback(session.micUsed
+                ? getString(R.string.page_record_recording_mic)
+                : getString(R.string.page_record_recording_synth), 120_000);
+    }
+
+    private void stopPageRecord(PageSlot slot) {
+        PageRecordSession session = PageRecordSession.stop();
+        syncRecordChrome();
+        if (session.phase != PageRecordSession.Phase.STOPPED) {
+            showFeedback(getString(R.string.page_record_failed,
+                    session.message == null ? "stop" : session.message));
+            return;
+        }
+        showFeedback(getString(R.string.page_record_stopped));
+        exportPageVideo(slot);
+    }
+
+    /** Record / Stop label on every page chrome word. */
+    private void syncRecordChrome() {
+        boolean recording = PageRecordSession.isRecording();
+        String label = getString(recording ? R.string.page_record_stop : R.string.page_record_start);
+        for (PageSlot slot : slots) {
+            slot.recordButton.setText(label);
+            inkLabel(slot.recordButton, recording);
+        }
+        updateExcludeRects();
+    }
+
+    /**
+     * Stroke-replay MP4. Snapshots strokes read-only; encode under
+     * files/page-record/. Never mutates ink/sync. Failures stay in
+     * {@link com.zetteldraw.penpoc.pagerecord.PageRecordGate}.
+     */
+    private void exportPageVideo(PageSlot slot) {
+        Board page = slot.page;
+        if (page.paper == null) {
+            showFeedback(getString(R.string.page_record_not_ready));
+            return;
+        }
+        if (!pageRecordInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
+        float origin = page.paper.origin(page.sliceIndex);
+        int width = page.paper.pageWidth;
+        int height = Math.max(1, page.slicePx);
+        showFeedback(getString(R.string.page_record_working), 60_000);
+        UiExecutors.renderer.execute(() -> {
+            PageRecordState result = pageRecord.exportPage(this, strokes, width, height, origin);
+            main.post(() -> {
+                pageRecordInFlight.set(false);
+                if (result.phase != PageRecordState.Phase.DONE || result.outputMp4 == null) {
+                    showFeedback(getString(R.string.page_record_failed,
+                            result.message == null ? "" : result.message));
+                    return;
+                }
+                try {
+                    Uri uri = FileProvider.getUriForFile(
+                            this, getPackageName() + ".share", result.outputMp4);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("video/mp4");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    String note = result.syntheticAudio
+                            ? getString(R.string.page_record_synthetic_audio)
+                            : getString(R.string.page_record_done);
+                    showFeedback(note);
+                    startActivity(Intent.createChooser(send, getString(R.string.page_record_export)));
+                } catch (Exception e) {
+                    Log.w("zd-page-record", "share mp4 failed", e);
+                    showFeedback(getString(R.string.page_record_failed, e.getMessage()));
+                }
+            });
+        });
+    }
+
+    /**
+     * Share one Ready page as PNG via the system sheet. Snapshot strokes on the
+     * main thread; render + FileProvider write off it. Never mutates ink/sync.
+     */
+    private void sharePage(PageSlot slot) {
+        Board page = slot.page;
+        if (page.paper == null) {
+            showFeedback(getString(R.string.share_not_ready));
+            return;
+        }
+        if (!shareInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
+        float origin = page.paper.origin(page.sliceIndex);
+        int width = page.paper.pageWidth;
+        int height = Math.max(1, page.slicePx);
+        String pageId = page.id;
+        File cache = getCacheDir();
+        UiExecutors.renderer.execute(() -> {
+            File png;
+            try {
+                png = PageInkView.writeSharePng(cache, pageId, strokes, width, height, origin);
+            } catch (Exception e) {
+                Log.w("zd-share", "share failed", e);
+                png = null;
             }
-        }, true);
+            File out = png;
+            main.post(() -> {
+                shareInFlight.set(false);
+                if (out == null) {
+                    showFeedback(getString(R.string.share_failed));
+                    return;
+                }
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".share", out);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("image/png");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, getString(R.string.share_page)));
+            });
+        });
+    }
+
+    private void confirmWipe(PageSlot slot) {
+        LinearLayout box = panel();
+        box.addView(panelText(getString(R.string.wipe_page_title), 15));
+        box.addView(panelText(getString(R.string.wipe_page_body), 13));
+        addCancelConfirmRow(box, getString(R.string.wipe), () -> wipe(slot), true);
         showOverlay(box, pageAnchoredLp(slot.moreButton, box), drawingArea);
     }
 
-    /** The page after it slides into its place, and the view scrolls so that page starts at the top. */
+    /**
+     * Real delete (no confirm): one in-memory tear on the open sheet, then the
+     * ~5s Undo chip. Timeout / dismiss / next delete / next ink edit commits.
+     * Never verify with {@code placeOf} here — it replays every notebook on
+     * the main thread (the v171–v188 delete freeze).
+     */
     private void deletePage(PageSlot slot) {
+        String pageId = slot.page.id;
         int index = slots.indexOf(slot);
-        repository.deletePage(slot.page.id);
-        inkView.invalidatePage(slot.page.id);
+        dismissOverlay();
+        cancelMode();
+        if (!repository.deletePage(pageId)) {
+            showFeedback(getString(R.string.delete_failed));
+            return;
+        }
+        inkView.invalidatePage(pageId);
         List<Board> pages = pagesIn(collectionId);
         ++loadGeneration;
-        int target = index < 0
+        int target = index < 0 || pages.isEmpty()
                 ? effectiveScrollY()
                 : CollectionNav.scrollYBefore(pages, Math.min(index, pages.size() - 1), pageLayout());
         showReady(collectionId, pages, target);
+        showBottomChip(false);
     }
 
-    /** Rename / Delete, dropped down from the notebook's own tab. */
-    private void showNotebookMenu(String id) {
-        NotebookTab tab = tabFor(id);
-        if (tab == null) {
+    /** Hide the chip without committing — only after a successful Undo. */
+    private void hideDeleteUndoBar() {
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = false;
+        if (deleteUndoBar.getVisibility() != View.GONE) {
+            deleteUndoBar.setVisibility(View.GONE);
+            updateExcludeRects();
+        }
+    }
+
+    private void commitDeleteUndo() {
+        hideDeleteUndoBar();
+        repository.commitPendingDelete();
+    }
+
+    private void undoPendingDelete() {
+        hideDeleteUndoBar();
+        if (!repository.undoPendingDelete()) {
+            showFeedback(getString(R.string.delete_failed));
             return;
         }
-        if (tab.getParent() instanceof View && tab.getParent().getParent() instanceof HorizontalScrollView) {
-            revealTab((HorizontalScrollView) tab.getParent().getParent(), tab, false);
+        reloadPages(effectiveScrollY());
+    }
+
+    /** Rename / Place / Archive / Delete — anchored on the active-notebook chip. */
+    private void showNotebookMenu(String id) {
+        BoardRepository.NotebookInfo info = notebookById(id);
+        if (info == null) {
+            info = notebookByIdIn(repository.notebooks(), id);
         }
+        if (info == null) {
+            return;
+        }
+        boolean archived = info.archived();
+        View anchor = activeNotebookButton;
         LinearLayout menu = panel();
-        menu.setMinimumWidth(Math.max(dp(200), tab.getWidth()));
-        addPanelButton(menu, getString(R.string.rename), 0, () -> showNameForm(id, tab, null, null));
-        addPanelButton(menu, getString(R.string.place_under), 0, () -> showPlaceUnderMenu(id, tab));
-        addPanelButton(menu, getString(R.string.make_top_level), 0, () -> {
-            if (repository.placeNotebook(id, null) && trail.contains(id)) {
-                openNotebook(id, null);
-            } else {
-                rebuildNotebookTabs(repository.notebooks());
+        menu.setMinimumWidth(Math.max(dp(200), anchor.getWidth()));
+        addPanelButton(menu, getString(R.string.rename), () -> showNameForm(id, anchor, null, null));
+        if (!archived) {
+            addPanelButton(menu, getString(R.string.place_under), () -> showPlaceUnderMenu(id));
+            addPanelButton(menu, getString(R.string.make_top_level), () -> placeNotebook(id, null, null));
+        }
+        addPanelButton(menu, getString(archived ? R.string.unarchive : R.string.archive),
+                () -> setNotebookArchived(id, !archived));
+        addPanelButton(menu, getString(R.string.delete), () -> confirmDelete(id, anchor));
+        showOverlay(menu, anchoredLp(anchor, menu), root);
+    }
+
+    /** Archive flag only — parent pointer stays; default hierarchy hides the row. */
+    private void setNotebookArchived(String id, boolean archived) {
+        dismissOverlay();
+        repository.setNotebookArchived(id, archived);
+        rebuildNotebookTabs(repository.notebooks());
+        if (archived && id.equals(notebookKey(collectionId))) {
+            // Drop MRU so openNotebooks does not reopen the just-archived row.
+            if (id.equals(notebookId)) {
+                notebookId = null;
             }
-        });
-        addPanelButton(menu, getString(R.string.delete), 0, () -> confirmDelete(id, tab));
-        showOverlay(menu, anchoredLp(tab, menu), root);
+            reopenAfterNotebookGone(repository.notebooks());
+        }
     }
 
     /**
@@ -2084,79 +2334,87 @@ public final class CanvasActivity extends Activity {
      * as newest in the chosen notebook. Uses the shared hierarchy menu.
      */
     private void showMoveMenu(PageSlot slot) {
+        if (editsBlocked()) {
+            return;
+        }
         // Reseat by id — Ready list is SoT; missing id means the slot is stale.
         Board live = livePageIn(notebookKey(collectionId), slot.page.id);
         if (live == null) {
-            showHint(getString(R.string.move_failed), true);
+            showFeedback(getString(R.string.move_failed));
             reloadPages(effectiveScrollY());
             return;
         }
         cancelMode();
+        commitDeleteUndo();
         hideLassoMenu();
-        showNotebookHierarchyMenu(slot.moveButton, drawingArea, null, true, slot,
-                notebookId -> movePageToNotebook(live.id, notebookId));
+        showNotebookHierarchyMenu(null, true, slot, notebookId -> movePageToNotebook(live.id, notebookId));
     }
 
     /**
      * Place under parent picker — same hierarchy menu as Move, with self and
      * descendants omitted.
      */
-    private void showPlaceUnderMenu(String notebookId, View anchor) {
+    private void showPlaceUnderMenu(String notebookId) {
         if (notebookId == null || notebookById(notebookId) == null) {
             return;
         }
-        HashSet<String> skip = descendantIds(notebookId);
-        skip.add(notebookId);
-        showNotebookHierarchyMenu(anchor, root, skip, false, null, parentId -> {
-            if (!canPlaceUnder(notebookId, parentId)) {
-                return;
-            }
-            if (repository.placeNotebook(notebookId, parentId)) {
-                if (trail.contains(notebookId) || notebookId.equals(collectionId)) {
-                    openNotebook(notebookId, null);
-                } else {
-                    rebuildNotebookTabs(repository.notebooks());
-                }
-            }
-        });
+        showNotebookHierarchyMenu(subtreeIds(notebookId), false, null,
+                parentId -> placeNotebook(notebookId, parentId, null));
     }
 
     /**
-     * Shared indented notebook hierarchy for Move destination and Place-under
-     * parent. Panel spans nearly the full drawing-area width; rows pack into
-     * ~180dp columns when the tree is taller than one screen so large libraries
-     * need far less vertical scrolling (v145; lost in v148 tip rollback).
+     * The one tree write from the UI: Make top-level, Place under… and the
+     * menu drag all land here. The repository call is a single row write, so a
+     * refusal leaves every notebook where it was; the tabs reread the truth.
+     */
+    private void placeNotebook(String notebookId, String parentId, String beforeId) {
+        if (!repository.placeNotebook(notebookId, parentId, beforeId)) {
+            showFeedback(getString(R.string.place_failed));
+        }
+        rebuildNotebookTabs(repository.notebooks());
+    }
+
+    /**
+     * Shared indented notebook hierarchy for the chip switcher, Move destination
+     * and Place-under parent. Panel spans nearly the full drawing-area width;
+     * rows pack into ~180dp columns when the tree is taller than one screen so
+     * large libraries need far less vertical scrolling (v145; lost in v148 tip
+     * rollback). Hold a row to drag: {@link NotebookDrag}. Icon foot: Scratchpad+Archive.
      */
     private void showNotebookHierarchyMenu(
-            View anchor,
-            FrameLayout host,
             HashSet<String> skipIds,
             boolean includeNewNotebook,
             PageSlot moveAfter,
             NotebookPick onPick) {
-        if (shownNotebooks == null) {
-            shownNotebooks = repository.notebooks();
+        boolean archived = includeNewNotebook && archiveView; // before dismissOverlay clear
+        if (!includeNewNotebook) {
+            archiveView = false;
         }
         // Always lay out in the drawing band so height is the ink area, not the
-        // full window (top bars / Place-under tab anchor must not shrink it).
-        FrameLayout layoutHost = drawingArea != null ? drawingArea : host;
+        // full window (top bars must not shrink it).
         LinearLayout list = hierarchyPanel();
         int margin = dp(8);
-        int hostW = layoutHost.getWidth() > 0 ? layoutHost.getWidth() : root.getWidth();
-        int hostH = layoutHost.getHeight() > 0 ? layoutHost.getHeight() : root.getHeight();
+        int hostW = drawingArea.getWidth() > 0 ? drawingArea.getWidth() : root.getWidth();
+        int hostH = drawingArea.getHeight() > 0 ? drawingArea.getHeight() : root.getHeight();
         int panelW = Math.max(dp(280), hostW - 2 * margin);
-        int maxH = Math.max(dp(280), hostH - 2 * margin - list.getPaddingTop() - list.getPaddingBottom());
+        int iconRowH = includeNewNotebook ? dp(48) : 0;
+        int maxH = Math.max(dp(280),
+                hostH - margin - list.getPaddingTop() - list.getPaddingBottom() - iconRowH);
         int innerW = Math.max(dp(200), panelW - list.getPaddingLeft() - list.getPaddingRight());
 
         ArrayList<HierarchyRow> rows = new ArrayList<>();
-        collectNotebookHierarchy(rows, null, 0, skipIds, onPick);
+        collectNotebookHierarchy(rows, hierarchyTree(archived), null, 0, skipIds, onPick);
         if (rows.isEmpty()) {
-            rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null));
+            rows.add(new HierarchyRow(getString(R.string.no_place_target), 0, null, null, null));
         }
-        if (includeNewNotebook) {
+        if (includeNewNotebook && !archived) {
+            String parent = moveAfter == null ? notebookKey(collectionId) : null;
+            String createParent = parent;
             rows.add(new HierarchyRow(getString(R.string.new_notebook_item), 0,
-                    () -> showNameForm(null, null, null, moveAfter)));
+                    () -> showNameForm(null, null, createParent, moveAfter), null, null));
         }
+        NotebookDrag drag = archived ? null : new NotebookDrag(list,
+                () -> showNotebookHierarchyMenu(skipIds, includeNewNotebook, moveAfter, onPick));
 
         int colMin = dp(180);
         int rowH = dp(48);
@@ -2176,10 +2434,13 @@ public final class CanvasActivity extends Activity {
             int end = Math.min(rows.size(), start + perCol);
             for (int i = start; i < end; i++) {
                 HierarchyRow row = rows.get(i);
-                if (row.action == null) {
-                    col.addView(panelText(row.label, 14));
+                if (row.action() == null) {
+                    col.addView(panelText(row.label(), 14));
                 } else {
-                    addPanelButton(col, row.label, row.depth, row.action);
+                    Button item = addPanelButton(col, row.label(), row.depth(), row.action());
+                    if (drag != null && row.id() != null) {
+                        drag.add(item, row);
+                    }
                 }
             }
             columns.addView(col, new LinearLayout.LayoutParams(colW, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -2204,58 +2465,198 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 treeH > maxH ? maxH : LinearLayout.LayoutParams.WRAP_CONTENT);
         list.addView(scroll, scrollLp);
-        showOverlay(list, hierarchyMenuLp(list, layoutHost, panelW, margin), layoutHost);
+        if (includeNewNotebook) {
+            list.addView(hierarchyIconRow(skipIds, moveAfter, onPick, archived));
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        showOverlay(list, lp, drawingArea);
+        archiveView = archived;
     }
 
-    /** Wide multi-column panel: top-centered over the drawing area. */
-    private FrameLayout.LayoutParams hierarchyMenuLp(
-            View content, FrameLayout host, int panelW, int margin) {
-        content.measure(
-                View.MeasureSpec.makeMeasureSpec(panelW, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(host.getHeight(), View.MeasureSpec.AT_MOST));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                panelW, FrameLayout.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.topMargin = margin;
-        return lp;
+    private LinearLayout hierarchyIconRow(
+            HashSet<String> skipIds, PageSlot moveAfter, NotebookPick onPick, boolean archived) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton scratch = iconButton(R.drawable.ic_scratchpad, R.string.scratchpad);
+        onTap(scratch, v -> { dismissOverlay(); onPick.onPick(null); });
+        ImageButton archive = iconButton(
+                R.drawable.ic_archive, archived ? R.string.notebooks : R.string.archive);
+        styleTool(archive, archived);
+        onTap(archive, v -> {
+            archiveView = !archived;
+            showNotebookHierarchyMenu(skipIds, true, moveAfter, onPick);
+        });
+        row.addView(scratch, iconLp(0));
+        row.addView(archive, iconLp(4));
+        LinearLayout.LayoutParams lp = wrap();
+        lp.topMargin = dp(4);
+        row.setLayoutParams(lp);
+        return row;
     }
 
     private void collectNotebookHierarchy(
             ArrayList<HierarchyRow> rows,
+            HashMap<String, ArrayList<BoardRepository.NotebookInfo>> tree,
             String parentId,
             int depth,
             HashSet<String> skipIds,
             NotebookPick onPick) {
-        for (BoardRepository.NotebookInfo each : childrenOf(parentId)) {
-            if (skipIds != null && skipIds.contains(each.id())) {
-                // skipIds already includes Place-under source descendants.
-                continue;
-            }
+        for (BoardRepository.NotebookInfo each : tree.getOrDefault(parentId, new ArrayList<>())) {
+            if (skipIds != null && skipIds.contains(each.id())) continue;
             String id = each.id();
-            rows.add(new HierarchyRow(each.title(), depth, () -> onPick.onPick(id)));
-            collectNotebookHierarchy(rows, each.id(), depth + 1, skipIds, onPick);
+            rows.add(new HierarchyRow(each.title(), depth, () -> onPick.onPick(id), id, parentId));
+            collectNotebookHierarchy(rows, tree, id, depth + 1, skipIds, onPick);
         }
     }
 
-    private static final class HierarchyRow {
-        final String label;
-        final int depth;
-        final Runnable action;
-
-        HierarchyRow(String label, int depth, Runnable action) {
-            this.label = label;
-            this.depth = depth;
-            this.action = action;
-        }
+    /** {@code id} is null for "+ New notebook" and the empty hint; {@code parentId} is the parent as shown. */
+    private record HierarchyRow(String label, int depth, Runnable action, String id, String parentId) {
     }
 
     /**
-     * Cross-notebook append Move (menu path). Reseats the source by page id
-     * from Ready, then {@link BoardRepository#movePageToNotebook} (same
-     * {@code placePageBefore} spine as Reorder Confirm — slice id + dest-first).
+     * Hold a notebook row, drag, release. Upper half of a row = before it as a
+     * sibling; lower half = into it as its last child; empty panel space =
+     * top-level, last. While a row is held the pointer only moves {@link #slot},
+     * and both the mark on screen and the one {@link #placeNotebook} call on
+     * release are read from that slot alone. Every end of a hold — drop, drop
+     * nowhere, cancel — ends the hold first and then rebuilds the menu once.
      */
+    private final class NotebookDrag implements View.OnTouchListener {
+        private final ArrayList<Button> items = new ArrayList<>();
+        private final View panel;
+        private final Runnable reshow;
+        private final int[] at = new int[2];
+        /** The held row; null when nothing is held. */
+        private Button held;
+        /** The held notebook and everything under it: never a target. */
+        private HashSet<String> subtree;
+        /** Where a release now would file the held notebook; null = nowhere. */
+        private Slot slot;
+
+        /** Into {@code row} as its last child, or before it; {@code row} null is the root (top-level, last). */
+        private record Slot(Button row, boolean into) {
+            String parentId() {
+                return row == null ? null : into ? rowOf(row).id() : rowOf(row).parentId();
+            }
+
+            String beforeId() {
+                return into ? null : rowOf(row).id();
+            }
+        }
+
+        NotebookDrag(View panel, Runnable reshow) {
+            this.panel = panel;
+            this.reshow = reshow;
+        }
+
+        /** A notebook row: holdable, and a drop target. */
+        void add(Button item, HierarchyRow row) {
+            item.setTag(row);
+            item.setOnLongClickListener(v -> hold(item));
+            item.setOnTouchListener(this);
+            items.add(item);
+        }
+
+        private boolean hold(Button item) {
+            held = item;
+            subtree = subtreeIds(rowOf(item).id());
+            // The finger's events belong to this listener from here on; neither
+            // the button's pressed look nor the ScrollView may act on them.
+            item.setPressed(false);
+            item.getParent().requestDisallowInterceptTouchEvent(true);
+            item.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            for (Button each : items) {
+                if (each != item && subtree.contains(rowOf(each).id())) {
+                    each.setAlpha(0.4f);
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                UiClick.play(v.getContext());
+            }
+            if (held == null) {
+                return false;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                moveTo(slotAt(event.getRawX(), event.getRawY()));
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                release(action == MotionEvent.ACTION_UP);
+            }
+            return true;
+        }
+
+        /** The slot under a screen point: half a row, the panel's empty space, or nowhere. */
+        private Slot slotAt(float x, float y) {
+            if (!contains(panel, x, y)) {
+                return null;
+            }
+            for (Button each : items) {
+                if (contains(each, x, y)) {
+                    return subtree.contains(rowOf(each).id()) ? null : new Slot(each, y >= at[1] + each.getHeight() / 2f);
+                }
+            }
+            return new Slot(null, true);
+        }
+
+        private void moveTo(Slot next) {
+            if (Objects.equals(next, slot)) {
+                return;
+            }
+            if (slot != null) {
+                markedRow(slot).setBackground(null);
+            }
+            slot = next;
+            if (slot != null) {
+                Button row = markedRow(slot);
+                row.setBackground(slot.row() == null ? new Underline(dp(2), dp(8), true)
+                        : slot.into() ? outline()
+                        : new InsetDrawable(new ColorDrawable(Color.BLACK), dp(8), 0, dp(8), row.getHeight() - dp(2)));
+            }
+        }
+
+        /** The row that carries the slot's mark: its own, or the last row for the root. */
+        private Button markedRow(Slot slot) {
+            return slot.row() != null ? slot.row() : items.get(items.size() - 1);
+        }
+
+        /**
+         * Ends the hold before anything else: the rebuild removes this panel in
+         * the middle of the touch dispatch, and the framework answers that with
+         * one more CANCEL to this row, which must find nothing held.
+         */
+        private void release(boolean place) {
+            Button row = held;
+            held = null;
+            if (place && slot != null) {
+                placeNotebook(rowOf(row).id(), slot.parentId(), slot.beforeId());
+            }
+            reshow.run();
+        }
+
+        private static HierarchyRow rowOf(Button item) {
+            return (HierarchyRow) item.getTag();
+        }
+
+        /** Screen hit test; leaves the view's screen origin in {@link #at}. */
+        private boolean contains(View view, float x, float y) {
+            view.getLocationOnScreen(at);
+            return x >= at[0] && x < at[0] + view.getWidth() && y >= at[1] && y < at[1] + view.getHeight();
+        }
+
+        private Drawable outline() {
+            return inkBox(4, 1);
+        }
+    }
+
     private void movePageToNotebook(String pageId, String targetNotebookId) {
-        if (pageId == null || targetNotebookId == null) {
+        if (pageId == null) {
             return;
         }
         Board live = livePageIn(notebookKey(collectionId), pageId);
@@ -2265,13 +2666,13 @@ public final class CanvasActivity extends Activity {
             ok = repository.movePageToNotebook(pageId, targetNotebookId);
         }
         if (!ok) {
-            LaunchLog.mark("Move menu refused for " + targetNotebookId + " page=" + pageId);
-            showHint(getString(R.string.move_failed), true);
+            LaunchLog.mark("Move refused "
+                    + (targetNotebookId == null ? "scratchpad" : targetNotebookId));
+            showFeedback(getString(R.string.move_failed));
         }
         reloadPages(effectiveScrollY());
     }
 
-    /** Board with {@code pageId} in notebook {@code notebookKey} ({@code null} = Scratchpad). */
     private Board livePageIn(String notebookKey, String pageId) {
         if (pageId == null) {
             return null;
@@ -2284,7 +2685,7 @@ public final class CanvasActivity extends Activity {
         return null;
     }
 
-    private interface NotebookPick {
+    private interface NotebookPick { // null = Scratchpad
         void onPick(String notebookId);
     }
 
@@ -2296,19 +2697,17 @@ public final class CanvasActivity extends Activity {
         return list;
     }
 
-    private HashSet<String> descendantIds(String id) {
-        HashSet<String> skip = new HashSet<>();
+    /** {@code id} and everything shown under it. */
+    private HashSet<String> subtreeIds(String id) {
+        HashMap<String, ArrayList<BoardRepository.NotebookInfo>> tree = notebookTree();
         ArrayList<String> queue = new ArrayList<>();
         queue.add(id);
         for (int i = 0; i < queue.size(); i++) {
-            for (BoardRepository.NotebookInfo each : childrenOf(queue.get(i))) {
-                if (skip.add(each.id())) {
-                    queue.add(each.id());
-                }
+            for (BoardRepository.NotebookInfo each : tree.getOrDefault(queue.get(i), new ArrayList<>())) {
+                queue.add(each.id());
             }
         }
-        skip.remove(id);
-        return skip;
+        return new HashSet<>(queue);
     }
 
     /**
@@ -2351,8 +2750,13 @@ public final class CanvasActivity extends Activity {
             if (created == null) {
                 styleTabs();
             } else if (moveAfter != null && moveAfter.page != null) {
+                // Moved page is the first real page — do not seed a blank ahead of it.
                 movePageToNotebook(moveAfter.page.id, created.id());
             } else {
+                if (pageHeight > 0
+                        && repository.ensureSheet(created.id(), createPageWidth(), pageHeight)) {
+                    repository.ensureFirstPage(created.id()); // Create (+) path; not soft trailing
+                }
                 openNotebook(created.id(), null);
             }
         };
@@ -2372,27 +2776,19 @@ public final class CanvasActivity extends Activity {
         } else {
             showOverlay(form, centeredLp(), drawingArea);
         }
-        name.requestFocus();
-        name.post(() -> {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.showSoftInput(name, InputMethodManager.SHOW_IMPLICIT);
-            }
-        });
+        focusEdit(name);
     }
 
     private void confirmDelete(String id, View anchor) {
-        // pages() is Ready-only; ensure when height is known so the count is real.
-        if (pageHeight > 0) {
-            repository.ensureSheet(id, pageHeight);
-        }
+        // pages() is Ready-only; ensure so the count is real.
+        repository.ensureSheet(id, createPageWidth(), pageHeight > 0 ? pageHeight : 800);
         int pages = repository.pages(id).size();
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.delete_notebook_title, titleOf(id)), 15));
         box.addView(panelText(pages == 0
                 ? getString(R.string.delete_notebook_empty)
                 : getResources().getQuantityString(R.plurals.delete_notebook_pages, pages, pages), 13));
-        if (!childrenOf(id).isEmpty()) {
+        if (subtreeIds(id).size() > 1) {
             box.addView(panelText(getString(R.string.delete_notebook_children), 13));
         }
         addCancelConfirmRow(box, getString(R.string.delete), () -> {
@@ -2444,7 +2840,7 @@ public final class CanvasActivity extends Activity {
         box.addView(actions, actionsLp);
     }
 
-    /** End-aligned Close row that dismisses the overlay (Settings / launch log). */
+    /** End-aligned Close row for the launch-log panel (Settings has no Close — gear toggles). */
     private void addCloseActionsRow(LinearLayout box, int topMarginPx) {
         Button close = tinyButton(getString(R.string.close), 15);
         styleButton(close, true);
@@ -2458,326 +2854,755 @@ public final class CanvasActivity extends Activity {
         box.addView(actions, actionsLp);
     }
 
-    /** In-window Settings: Google Sign-In, sync toggle, privacy, version. */
+    /** Gear toggles Settings (second tap / any open overlay dismisses). Scrim tap also closes. */
+    private void toggleSettings() {
+        if (overlay != null) {
+            dismissOverlay();
+            return;
+        }
+        showSettings();
+    }
+
     private void showSettings() {
         settingsGeneration++;
         SyncConfig config = SyncConfig.load(this);
-        LinearLayout box = panel();
-        box.setMinimumWidth(dp(280));
-        box.addView(panelText(getString(R.string.settings), 16));
-
-        TextView account = panelText(
-                config.hasGoogleAccount()
-                        ? getString(R.string.settings_signed_in_as,
-                        config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
-                        : getString(R.string.settings_not_signed_in),
-                13);
-        box.addView(account);
-
-        TextView syncStatus = panelText(
-                config.enabled()
-                        ? getString(R.string.settings_sync_on)
-                        : getString(R.string.settings_sync_off),
-                13);
-        box.addView(syncStatus);
-
-        RoomBoardRepository syncStore = ZettelData.repository(this);
-        int pending = syncStore.outboxSize();
-        long lastOk = syncStore.lastSyncedAt();
-        TextView progress = panelText(
-                pending > 0
-                        ? getString(R.string.settings_sync_pending, pending)
-                        : getString(R.string.settings_sync_caught_up),
-                13);
-        box.addView(progress);
-        TextView lastSync = panelText(
-                lastOk <= 0
-                        ? getString(R.string.settings_sync_never)
-                        : getString(R.string.settings_sync_last, formatSyncTime(lastOk)),
-                12);
-        box.addView(lastSync);
-
-        String writerBlock = SyncConfig.writerBlockMessage(this);
-        if (!writerBlock.isEmpty()) {
-            box.addView(panelText(getString(R.string.settings_not_live_writer), 12));
-        } else if (config.enabled() && lastOk <= 0) {
-            box.addView(panelText(getString(R.string.settings_restoring), 12));
-        } else if (config.hasGoogleAccount()) {
-            box.addView(panelText(getString(R.string.settings_restore_contract), 11));
+        if (config.hasGoogleAccount() && !config.syncOn()) {
+            SyncConfig.setSyncOn(this, true);
+            config = SyncConfig.load(this);
         }
+        LinearLayout box = panel();
+        box.setPadding(dp(10), dp(12), dp(10), dp(12));
+
+        String identity = config.hasGoogleAccount()
+                ? (config.googleEmail().isEmpty() ? config.googleSub() : config.googleEmail())
+                : getString(R.string.settings_not_signed_in);
+        box.addView(panelText(identity, 13));
+
+        addSettingsAction(box, buildUiSizeSection(), dp(8));
+
+        CheckBox diagToggle = inkCheck(R.string.settings_send_diagnostics);
+        diagToggle.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
+        diagToggle.setOnCheckedChangeListener((v, on) ->
+                com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on));
+        addSettingsAction(box, diagToggle, dp(8));
+        long diagAt = com.zetteldraw.penpoc.sync.DiagnosticsPrefs.lastUploadAt(this);
+        String diagLast = diagAt <= 0
+                ? getString(R.string.settings_diagnostics_never)
+                : getString(R.string.settings_diagnostics_last,
+                        new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                                .format(new java.util.Date(diagAt)));
+        addSettingsAction(box, panelText(diagLast, 11), dp(2));
+        Button sendDiag = tinyButton(getString(R.string.settings_send_diagnostics_now), 13);
+        styleButton(sendDiag, false);
+        onTap(sendDiag, v -> {
+            com.zetteldraw.penpoc.sync.DiagnosticsUploader.sendNow(this);
+            showFeedback(getString(R.string.settings_send_diagnostics_now));
+        });
+        addSettingsAction(box, sendDiag, dp(6));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
-        box.addView(statusLine);
 
-        if (!config.hasGoogleAccount()) {
-            Button signIn = tinyButton(getString(R.string.settings_sign_in_google), 15);
-            styleButton(signIn, true);
-            onTap(signIn, v -> {
-                statusLine.setVisibility(View.VISIBLE);
-                statusLine.setText(R.string.settings_signing_in);
-                signIn.setEnabled(false);
-                GoogleAuth.signIn(this, new GoogleAuth.Callback() {
-                    @Override
-                    public void onSuccess(String email, String claimStatus) {
-                        dismissOverlay();
-                        String msg;
-                        if ("claimed".equals(claimStatus) || "nothing_to_claim".equals(claimStatus)) {
-                            msg = getString(R.string.settings_claim_claimed);
-                        } else if ("already_yours".equals(claimStatus)) {
-                            msg = getString(R.string.settings_claim_yours);
-                        } else if ("already_taken".equals(claimStatus)) {
-                            msg = getString(R.string.settings_claim_taken);
-                        } else {
-                            msg = getString(R.string.settings_signed_in_as, email);
-                        }
-                        showHint(msg + "\n" + getString(R.string.settings_restore_started), true);
-                        // Local-only ink (not untouched seeds) → outbox; first sync pulls cloud first.
-                        queueLocalInkForSync();
-                        SyncScheduler.syncNow(CanvasActivity.this);
-                    }
+        Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
+        styleButton(compact, true);
+        compact.setBackground(inkBox(6, 2, 0xFF707070)); // mid grey; #3A3A3A≈black on Kaleido
+        compact.setTextColor(0xFFF4F4F0);
+        compact.setPadding(dp(12), dp(12), dp(12), dp(12));
+        TextView lastBackup = panelText(lastBackupLabel(), 12);
+        lastBackup.setTextColor(0xFF666666);
+        onTap(compact, v -> startCompactBackup(compact, statusLine, lastBackup));
+        addSettingsAction(box, compact, dp(10));
+        addSettingsAction(box, lastBackup, dp(6));
+        addSettingsAction(box, statusLine, dp(6));
 
-                    @Override
-                    public void onError(String message) {
-                        statusLine.setText(message);
-                        signIn.setEnabled(true);
-                    }
-                });
-            });
-            LinearLayout.LayoutParams signLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            signLp.topMargin = dp(8);
-            box.addView(signIn, signLp);
+        long lastOk = ZettelData.repository(this).lastSyncedAt();
+        long lastRestoreAt = SyncConfig.lastRestoreAt(this);
+        if (lastRestoreAt > 0) {
+            String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                    .format(new java.util.Date(lastRestoreAt));
+            addSettingsAction(box, panelText(getString(R.string.settings_last_restore,
+                    when,
+                    SyncConfig.lastRestoreNotebooks(this),
+                    SyncConfig.lastRestorePages(this)), 11), dp(4));
+        } else if (config.hasGoogleAccount()) {
+            addSettingsAction(box, panelText(getString(R.string.settings_last_restore_never), 11), dp(4));
+        }
+        String writerBlock = SyncConfig.writerBlockMessage(this);
+        boolean sessionExpired = SyncConfig.sessionExpired(this);
+        String prepareBlockReason = sessionExpired
+                ? getString(R.string.settings_sign_in_expired)
+                : !config.hasGoogleAccount()
+                ? getString(R.string.settings_prepare_need_sign_in)
+                : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
+                : !writerBlock.isEmpty() ? getString(R.string.settings_prepare_need_live)
+                : restoreFrozen() || lastOk <= 0
+                ? getString(R.string.settings_prepare_need_restore) : null;
+        boolean canPrepare = prepareBlockReason == null;
+
+        if (sessionExpired) {
+            statusLine.setVisibility(View.VISIBLE);
+            statusLine.setText(R.string.settings_sign_in_expired);
         } else {
-            Button toggle = tinyButton(
-                    config.syncOn()
-                            ? getString(R.string.settings_sync_off).replace(" — notes stay on this device", "")
-                            : getString(R.string.settings_enable_sync),
-                    15);
-            styleButton(toggle, true);
-            onTap(toggle, v -> {
-                SyncConfig.setSyncOn(this, !config.syncOn());
-                if (!config.syncOn()) {
-                    queueLocalInkForSync();
-                    SyncScheduler.syncNow(this);
-                }
-                dismissOverlay();
-                showSettings();
-            });
-            LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            toggleLp.topMargin = dp(8);
-            box.addView(toggle, toggleLp);
-
-            if (config.enabled()) {
-                Button syncNow = tinyButton(getString(R.string.settings_sync_now), 15);
-                styleButton(syncNow, true);
-                onTap(syncNow, v -> {
-                    queueLocalInkForSync();
-                    SyncScheduler.syncNow(this);
-                    showHint(getString(R.string.settings_sync_started), true);
-                    dismissOverlay();
-                    showSettings();
-                });
-                box.addView(syncNow, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            // Same status line as Prepare progress; quiet like last back-up.
+            String prepareLine = PrepareOutcome.line(this,
+                    ZettelData.repository(this).maxOutboxQueuedAt(),
+                    writerBlock.isEmpty());
+            if (prepareLine != null) {
+                statusLine.setVisibility(View.VISIBLE);
+                statusLine.setTextColor(0xFF666666);
+                statusLine.setText(prepareLine);
             }
-
-            Button signOut = tinyButton(getString(R.string.settings_sign_out), 15);
-            onTap(signOut, v -> {
-                SyncConfig.signOut(this);
-                dismissOverlay();
-                showHint(getString(R.string.settings_not_signed_in), true);
-            });
-            box.addView(signOut, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
 
-        // Always show Prepare transfer. When blocked, keep it visible but disabled with a reason
-        // (never silently omit — Elton needs a path explanation before Sign-In / live writer).
-        // Prepare transfer must stay on-device (sync + POST /sync/prepare-transfer). It must never
-        // open a browser — that was the v66/v67 confusion with "Open web companion" below.
-        String prepareBlockReason = prepareTransferBlockReason(config, writerBlock, lastOk);
-        boolean canPrepare = prepareBlockReason == null;
-        Button prepare = tinyButton(getString(R.string.settings_prepare_transfer), 15);
-        styleButton(prepare, canPrepare);
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button accountBtn;
+        if (!config.hasGoogleAccount() || sessionExpired) {
+            accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_in_google), 0);
+            onTap(accountBtn, v -> beginGoogleSignIn(accountBtn, statusLine, null));
+        } else {
+            accountBtn = settingsFooterLink(footer, getString(R.string.settings_sign_out), 0);
+            onTap(accountBtn, v -> {
+                SyncConfig.signOut(this);
+                PrepareOutcome.clear(this);
+                dismissOverlay();
+                showFeedback(getString(R.string.settings_not_signed_in));
+            });
+        }
+        int gap = dp(8);
+        Button prepare = settingsFooterLink(footer, getString(R.string.settings_prepare_transfer), gap);
         prepare.setEnabled(canPrepare);
         prepare.setAlpha(canPrepare ? 1f : 0.35f);
         if (canPrepare) {
             onTap(prepare, v -> startPrepareTransfer(prepare, statusLine));
         }
-        LinearLayout.LayoutParams prepareLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        prepareLp.topMargin = dp(8);
-        box.addView(prepare, prepareLp);
-        box.addView(panelText(
-                canPrepare
-                        ? getString(R.string.settings_prepare_transfer_hint)
-                        : prepareBlockReason,
-                11));
-
-        String sha1 = com.zetteldraw.penpoc.sync.SigningCert.sha1(this);
-        if (sha1.isEmpty()) {
-            sha1 = "(unknown)";
+        // Empty/unseeded signed-in device: explicit Retry restore (no Sync now on Play).
+        boolean needsRestore = config.hasGoogleAccount() && !sessionExpired
+                && (restoreFrozen() || lastOk <= 0);
+        if (needsRestore) {
+            Button retryRestore = settingsFooterLink(footer, getString(R.string.settings_retry_restore), gap);
+            onTap(retryRestore, v -> {
+                dismissOverlay();
+                startCloudRestore(getString(R.string.settings_claim_yours));
+            });
         }
-        box.addView(panelText(
-                getString(R.string.settings_oauth_diag, getPackageName(), sha1),
-                10));
+        Button launchLog = settingsFooterLink(footer, getString(R.string.settings_launch_log), gap);
+        onTap(launchLog, v -> showLaunchLog());
 
-        box.addView(panelText(
-                getString(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
-                12));
+        LinearLayout.LayoutParams footLp = wrap();
+        footLp.topMargin = dp(14);
+        footLp.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(footer, footLp);
+        if (!canPrepare) {
+            addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
+        }
 
-        addCloseActionsRow(box, dp(8));
-
-        // Browser links last and clearly labeled so they are not mistaken for Prepare transfer.
-        TextView linksHeader = panelText(getString(R.string.settings_links_section), 11);
-        LinearLayout.LayoutParams linksHeaderLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        linksHeaderLp.topMargin = dp(16);
-        box.addView(linksHeader, linksHeaderLp);
-
-        Button privacy = tinyButton(getString(R.string.settings_privacy), 15);
-        onTap(privacy, v -> openUrl("https://zetteldraw.com/privacy"));
-        box.addView(privacy, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        // Dedicated static /transfer page (SSR, works without JS) — not the CSR homepage spinner.
-        Button web = tinyButton(getString(R.string.settings_web), 15);
-        onTap(web, v -> openUrl("https://zetteldraw.com/transfer"));
-        box.addView(web, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        // Scroll so Prepare / Links never sit off-screen or share a clipped hit target on Boox.
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
+        int maxW = Math.max(dp(280), root.getWidth() - dp(12));
+        footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int footW = footer.getMeasuredWidth();
+        int padSide = maxW - footW >= dp(20) ? dp(10) : Math.max(dp(4), (maxW - footW) / 2);
+        box.setPadding(padSide, dp(12), padSide, dp(12));
+        int width = Math.min(Math.max(footW + padSide * 2, dp(280)), maxW);
+        final int maxH = Math.max(dp(240), Math.round(root.getHeight() * 0.78f));
+        ScrollView scroll = new ScrollView(this) {
+            @Override protected void onMeasure(int w, int h) {
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+            }
+        };
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        scroll.addView(box, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        int maxH = Math.max(dp(240), Math.round(root.getHeight() * 0.78f));
-        scroll.measure(
-                View.MeasureSpec.makeMeasureSpec(root.getWidth() - dp(16), View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+        scroll.addView(box, new FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT));
         FrameLayout.LayoutParams scrollLp = anchoredLp(settingsButton, scroll);
-        scrollLp.width = Math.max(dp(280), scroll.getMeasuredWidth());
-        scrollLp.height = Math.min(maxH, Math.max(dp(200), scroll.getMeasuredHeight()));
+        scrollLp.width = width;
+        scrollLp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
         showOverlay(scroll, scrollLp, root);
     }
 
-    /** Queue Ready LOG / notebook meta for push. No BOARD UPSERT. */
-    private void queueLocalInkForSync() {
-        ZettelData.repository(this).ensureUnsyncedQueued();
+    private Button settingsFooterLink(LinearLayout footer, String label, int leftMarginPx) {
+        Button b = tinyButton(label, 12);
+        b.setMinimumWidth(0);
+        b.setMinimumHeight(dp(36));
+        b.setPadding(dp(1), 0, dp(1), 0);
+        b.setSingleLine(true);
+        b.setEllipsize(null);
+        b.setHorizontallyScrolling(true);
+        LinearLayout.LayoutParams lp = wrap();
+        lp.leftMargin = leftMarginPx;
+        footer.addView(b, lp);
+        return b;
+    }
+
+    private void addSettingsAction(LinearLayout box, View row, int topMarginPx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = topMarginPx;
+        box.addView(row, lp);
     }
 
     /**
-     * Why Prepare transfer is disabled, or {@code null} when it may run.
-     * Sign-In is required: prepare posts with the Google bearer and only the
-     * live writer may ack.
+     * Display &amp; Text Size: small A · snap SeekBar · large A; Bold.
+     * Apply size only on thumb release (no recreate while dragging).
      */
-    private String prepareTransferBlockReason(SyncConfig config, String writerBlock, long lastOk) {
-        if (!config.hasGoogleAccount()) {
-            return getString(R.string.settings_prepare_need_sign_in);
-        }
-        if (!config.enabled()) {
-            return getString(R.string.settings_prepare_need_sync);
-        }
-        if (!writerBlock.isEmpty()) {
-            return getString(R.string.settings_prepare_need_live);
-        }
-        if (lastOk <= 0) {
-            return getString(R.string.settings_prepare_need_restore);
-        }
-        return null;
+    private LinearLayout buildUiSizeSection() {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        // SeekBar + A samples are enough; no separate "UI size" title.
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(4), 0, dp(2));
+
+        TextView smallA = new TextView(this);
+        smallA.setText(R.string.settings_ui_size_sample);
+        smallA.setTextColor(Color.BLACK);
+        smallA.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        smallA.setPadding(0, 0, dp(6), 0);
+        row.addView(smallA, wrap());
+
+        UiScale.Size[] sizes = UiScale.Size.values();
+        UiScale.Size selected = UiScale.load(this);
+
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(sizes.length - 1);
+        bar.setProgress(selected.ordinal());
+        bar.setKeyProgressIncrement(1);
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        bar.setMinHeight(dp(40));
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(Color.BLACK);
+        track.setSize(-1, dp(2));
+        track.setCornerRadius(dp(1));
+        bar.setProgressDrawable(new InsetDrawable(track, 0, dp(18), 0, dp(18)));
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.WHITE);
+        thumb.setStroke(dp(2), Color.BLACK);
+        thumb.setSize(dp(22), dp(22));
+        bar.setThumb(thumb);
+        bar.setSplitTrack(false);
+        GradientDrawable tick = new GradientDrawable();
+        tick.setColor(Color.BLACK);
+        tick.setSize(dp(2), dp(8));
+        bar.setTickMark(tick);
+        bar.setContentDescription(getString(R.string.settings_ui_size_option,
+                getString(selected.label)));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int i = Math.max(0, Math.min(progress, sizes.length - 1));
+                seekBar.setContentDescription(getString(R.string.settings_ui_size_option,
+                        getString(sizes[i].label)));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                int i = Math.max(0, Math.min(seekBar.getProgress(), sizes.length - 1));
+                seekBar.setProgress(i);
+                applyUiChrome(sizes[i], UiScale.bold(CanvasActivity.this));
+            }
+        });
+        row.addView(bar, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView largeA = new TextView(this);
+        largeA.setText(R.string.settings_ui_size_sample);
+        largeA.setTextColor(Color.BLACK);
+        largeA.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        largeA.setTypeface(Typeface.DEFAULT_BOLD);
+        largeA.setPadding(dp(6), 0, 0, 0);
+        row.addView(largeA, wrap());
+
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(2);
+        section.addView(row, rowLp);
+
+        CheckBox bold = inkCheck(R.string.settings_ui_bold);
+        bold.setChecked(UiScale.bold(this));
+        bold.setOnCheckedChangeListener((b, on) -> applyUiChrome(UiScale.load(this), on));
+        section.addView(bold, matchWrap());
+        return section;
     }
 
-    /**
-     * Settings → Prepare transfer: force sync until outbox empty, then ack the
-     * server so web Hand off unlocks. Runs entirely on-device (HttpURLConnection to
-     * the sync API). Never opens a browser / Custom Tab / WebView.
-     */
-    private void startPrepareTransfer(Button prepare, TextView statusLine) {
-        if (!prepareTransferInFlight.compareAndSet(false, true)) {
-            statusLine.setVisibility(View.VISIBLE);
-            statusLine.setText(R.string.settings_prepare_transfer_working);
+    /** Shared e-ink CheckBox style for every toggle. */
+    private CheckBox inkCheck(int labelRes) {
+        CheckBox box = new CheckBox(this);
+        box.setText(labelRes);
+        box.setTextColor(Color.BLACK);
+        box.setButtonTintList(ColorStateList.valueOf(Color.BLACK));
+        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.setIncludeFontPadding(false);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setMinHeight(dp(44));
+        return box;
+    }
+
+    /** Persist size and/or bold, recreate so {@link UiScale#wrap} reapplies. */
+    private void applyUiChrome(UiScale.Size size, boolean bold) {
+        boolean changed = UiScale.save(this, size) | UiScale.saveBold(this, bold);
+        if (!changed) {
             return;
         }
-        final int generation = settingsGeneration;
-        prepare.setEnabled(false);
+        rememberOpenScroll();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(PREF_REOPEN_SETTINGS, true)
+                .apply();
+        recreate();
+    }
+
+    /** Google Sign-In; on success clears session-expired and optionally resumes {@code after}. */
+    private void beginGoogleSignIn(Button accountBtn, TextView statusLine, Runnable after) {
+        statusLine.setVisibility(View.VISIBLE);
+        statusLine.setText(R.string.settings_signing_in);
+        if (accountBtn != null) {
+            accountBtn.setEnabled(false);
+        }
+        GoogleAuth.signIn(this, new GoogleAuth.Callback() {
+            @Override
+            public void onSuccess(String email, String claimStatus) {
+                String msg = switch (claimStatus) {
+                    case "claimed", "nothing_to_claim" -> getString(R.string.settings_claim_claimed);
+                    case "already_yours" -> getString(R.string.settings_claim_yours);
+                    case "already_taken" -> getString(R.string.settings_claim_taken);
+                    default -> getString(R.string.settings_signed_in_as, email);
+                };
+                if (after != null) {
+                    statusLine.setText(msg);
+                    ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
+                    after.run();
+                    return;
+                }
+                dismissOverlay();
+                ZettelData.repository(CanvasActivity.this).ensureUnsyncedQueued();
+                startCloudRestore(msg);
+            }
+
+            @Override
+            public void onError(String message) {
+                statusLine.setText(message);
+                if (accountBtn != null) {
+                    accountBtn.setEnabled(true);
+                }
+            }
+        });
+    }
+
+    /**
+     * After Google sign-in on an empty/unseeded device: pull cloud seed with a
+     * sticky chip until done/failed. One DB {@code restoring} flag freezes the
+     * shell (no pen / Create / Move / push). Retry / crash resume via cursor.
+     */
+    private void startCloudRestore(String signInMsg) {
+        SyncStore store = ZettelData.repository(this);
+        store.setRestoring(true);
+        String prefix = signInMsg == null || signInMsg.isEmpty() ? "" : signInMsg + " · ";
+        enterRestoreShell(prefix + getString(R.string.settings_restore_started));
+        if (!cloudRestoreInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        UiExecutors.loader.execute(() -> {
+            try {
+                SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
+                SyncEngine.Result r = new SyncEngine(
+                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                        cfg, System::currentTimeMillis)
+                        .run(line -> runOnUiThread(() -> {
+                            if (!isDestroyed()) {
+                                showRestoreProgress(prefix + line);
+                            }
+                        }));
+                if (r.blockedAsNonWriter) {
+                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
+                    LaunchLog.mark("cloud restore pull-ok blocked: " + r.writerBlockMessage);
+                    runOnUiThread(() -> {
+                        exitRestoreShell();
+                        showRestoreFailure(
+                                SyncUserCopy.restoreWriterBlock(this, r.writerBlockMessage),
+                                SyncUserCopy.restoreNextStepForBlock(this),
+                                () -> startCloudRestore(signInMsg));
+                    });
+                } else {
+                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, "");
+                    int notebooks = r.restoreNotebooks;
+                    int pages = r.restorePages;
+                    long at = System.currentTimeMillis();
+                    SyncConfig.markRestoreComplete(CanvasActivity.this, notebooks, pages, at);
+                    LaunchLog.mark("cloud restore ok notebooks=" + notebooks + " pages=" + pages);
+                    runOnUiThread(() -> {
+                        exitRestoreShell();
+                        showRestoreComplete(notebooks, pages, at);
+                    });
+                }
+            } catch (SyncClient.SessionExpired e) {
+                SyncConfig.markSessionExpired(CanvasActivity.this);
+                LaunchLog.mark("cloud restore failed: " + SyncUserCopy.prepareFailureDetail(e));
+                runOnUiThread(() -> showRestoreFailure(
+                        SyncUserCopy.restoreFailure(this, e),
+                        SyncUserCopy.restoreNextStep(this, e),
+                        () -> startCloudRestore(signInMsg)));
+            } catch (Throwable e) {
+                Log.w("zd-restore", "cloud restore failed", e);
+                LaunchLog.mark("cloud restore failed: " + SyncUserCopy.prepareFailureDetail(e));
+                runOnUiThread(() -> showRestoreFailure(
+                        SyncUserCopy.restoreFailure(this, e),
+                        SyncUserCopy.restoreNextStep(this, e),
+                        () -> startCloudRestore(signInMsg)));
+            } finally {
+                cloudRestoreInFlight.set(false);
+                SyncScheduler.schedule(CanvasActivity.this);
+            }
+        });
+    }
+
+    /** One DB flag: signed-in restore until first full seed. */
+    private boolean restoreFrozen() {
+        return repository.isRestoring();
+    }
+
+    private boolean editsBlocked() {
+        return loading() || restoreFrozen();
+    }
+
+    /**
+     * Crash / cold start: if Google is signed in and never synced (or the
+     * restoring flag stuck), re-enter the freeze shell and resume pull.
+     */
+    private void maybeEnterRestoreFreeze() {
+        SyncConfig cfg = SyncConfig.load(this);
+        if (!cfg.hasGoogleAccount() || SyncConfig.sessionExpired(this)) {
+            return;
+        }
+        SyncStore store = ZettelData.repository(this);
+        if (!store.isRestoring() && store.lastSyncedAt() == 0L) {
+            store.setRestoring(true);
+        }
+    }
+
+    private void resumeCloudRestoreIfNeeded() {
+        if (!restoreFrozen() || cloudRestoreInFlight.get()) {
+            return;
+        }
+        startCloudRestore("");
+    }
+
+    /** Loading shell: no page chrome / pen / Create until restore finishes. */
+    private void enterRestoreShell(String progress) {
+        inkView.hold(PageInkView.Hold.RESTORING);
+        cancelMode();
+        hideLassoMenu();
+        ++loadGeneration;
+        shownGeneration = loadGeneration;
+        currentPages = java.util.Collections.emptyList();
+        slots.clear();
+        pageColumn.removeAllViews();
+        if (createPageButton.getParent() instanceof ViewGroup) {
+            ((ViewGroup) createPageButton.getParent()).removeView(createPageButton);
+        }
+        createPageButton.setVisibility(View.GONE);
+        inkView.setPages(java.util.Collections.emptyList(), new int[0], 0, 0);
+        showRestoreProgress(progress == null || progress.isEmpty()
+                ? getString(R.string.settings_restore_frozen) : progress);
+        rebuildNotebookTabs(java.util.Collections.emptyList());
+        updateExcludeRects();
+    }
+
+    private void exitRestoreShell() {
+        inkView.release(PageInkView.Hold.RESTORING);
+        createPageButton.setVisibility(View.VISIBLE);
+        hideSoftLimitChip();
+        if (pageHeight > 0) {
+            openScratchpad(null);
+        }
+    }
+
+    /** Sticky restore progress on the shared bottom chip (no auto-dismiss). */
+    private void showRestoreProgress(String text) {
+        styleRestoreChip(false);
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(text);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(320));
+        deleteUndoButton.setVisibility(View.GONE);
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        updateExcludeRects();
+    }
+
+    /** Persistent completion on the same chip — Dismiss clears it. */
+    private void showRestoreComplete(int notebooks, int pages, long atMs) {
+        if (isDestroyed()) {
+            return;
+        }
+        String when = restoreTimeLabel(atMs);
+        styleRestoreChip(false);
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(getString(R.string.settings_restore_done, notebooks, pages, when));
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(360));
+        deleteUndoButton.setText(R.string.settings_restore_done_dismiss);
+        deleteUndoButton.setVisibility(View.VISIBLE);
+        styleButton(deleteUndoButton, true);
+        onTap(deleteUndoButton, v -> hideSoftLimitChip());
+        onTap(deleteUndoText, v -> hideSoftLimitChip());
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        updateExcludeRects();
+    }
+
+    /** Red failure chip + Retry; panel keeps Launch log. */
+    private void showRestoreFailure(String reason, String nextStep, Runnable retry) {
+        if (isDestroyed()) {
+            return;
+        }
+        String chip = reason + (nextStep == null || nextStep.isEmpty() ? "" : "\n" + nextStep);
+        styleRestoreChip(true);
+        deleteUndoBar.removeCallbacks(clearDeleteUndo);
+        deleteUndoBar.removeCallbacks(clearSoftLimit);
+        softLimitShowing = true;
+        deleteUndoText.setText(chip);
+        deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deleteUndoText.setMaxWidth(dp(320));
+        deleteUndoButton.setText(R.string.settings_restore_retry);
+        deleteUndoButton.setVisibility(View.VISIBLE);
+        styleButton(deleteUndoButton, true);
+        onTap(deleteUndoButton, v -> {
+            hideSoftLimitChip();
+            dismissOverlay();
+            if (retry != null) {
+                retry.run();
+            }
+        });
+        deleteUndoBar.setVisibility(View.VISIBLE);
+        updateExcludeRects();
+        LinearLayout box = panel();
+        box.addView(panelText(reason, 15));
+        if (nextStep != null && !nextStep.isEmpty()) {
+            box.addView(panelText(nextStep, 13));
+        }
+        addPanelButton(box, getString(R.string.settings_restore_retry), () -> {
+            dismissOverlay();
+            hideSoftLimitChip();
+            if (retry != null) {
+                retry.run();
+            }
+        });
+        addPanelButton(box, getString(R.string.settings_restore_view_log), () -> {
+            dismissOverlay();
+            showLaunchLog();
+        });
+        addCloseActionsRow(box, 0);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM;
+        lp.leftMargin = dp(8);
+        lp.rightMargin = dp(8);
+        lp.bottomMargin = dp(72);
+        showOverlay(box, lp, root);
+    }
+
+    private void styleRestoreChip(boolean fail) {
+        if (fail) {
+            deleteUndoBar.setBackground(inkBox(6, 2, 0xFFB00020));
+            deleteUndoText.setTextColor(Color.WHITE);
+        } else {
+            deleteUndoBar.setBackground(inkBox(6, 1));
+            deleteUndoText.setTextColor(Color.BLACK);
+        }
+    }
+
+    private static String restoreTimeLabel(long atMs) {
+        if (atMs <= 0) {
+            return "—";
+        }
+        return new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(new java.util.Date(atMs));
+    }
+
+    /**
+     * Settings Compact / Prepare progress — same status line (not navbar, not a
+     * second snackbar formatter). Falls back to the bottom chip only if Settings closed.
+     */
+    private void settingsProgress(TextView statusLine, int generation, String message) {
+        if (message == null || message.isEmpty()) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (isDestroyed()) {
+                return;
+            }
+            if (generation == settingsGeneration) {
+                statusLine.setVisibility(View.VISIBLE);
+                statusLine.setText(message);
+            } else {
+                showFeedback(message, 120_000);
+            }
+        });
+    }
+
+    private void startPrepareTransfer(Button prepare, TextView statusLine) {
         statusLine.setVisibility(View.VISIBLE);
         statusLine.setText(R.string.settings_prepare_transfer_working);
-        showHint(getString(R.string.settings_prepare_transfer_working), false);
+        if (!prepareTransferInFlight.compareAndSet(false, true)) return;
+        final int generation = settingsGeneration;
+        prepare.setEnabled(false);
         UiExecutors.loader.execute(() -> {
             String err = null;
             boolean blocked = false;
+            boolean expired = false;
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                com.zetteldraw.penpoc.data.SyncStore store = ZettelData.repository(CanvasActivity.this);
-                queueLocalInkForSync();
-                SyncClient client = new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION);
-                SyncEngine engine = new SyncEngine(
-                        store, client, cfg, ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis);
-                SyncEngine.Result r = engine.prepareTransfer();
+                SyncStore store = ZettelData.repository(CanvasActivity.this);
+                store.ensureUnsyncedQueued();
+                SyncEngine.Result r = new SyncEngine(
+                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                        cfg, System::currentTimeMillis).prepareTransfer(line ->
+                        settingsProgress(statusLine, generation, line));
                 if (r.blockedAsNonWriter) {
                     blocked = true;
                     SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
                     err = getString(R.string.settings_not_live_writer);
                 }
+            } catch (SyncClient.SessionExpired e) {
+                SyncConfig.markSessionExpired(CanvasActivity.this);
+                expired = true;
+                err = getString(R.string.settings_sign_in_expired);
             } catch (Throwable e) {
-                // Catch Error as well as Exception — concurrent sync races previously escaped
-                // Exception-only handlers and killed the activity on 2nd/3rd Prepare taps.
+                // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
-                err = e.getMessage() == null || e.getMessage().isEmpty()
-                        ? getString(R.string.settings_prepare_transfer_failed)
-                        : e.getMessage();
+                LaunchLog.mark("prepare failed: " + SyncUserCopy.prepareFailureDetail(e));
+                err = SyncUserCopy.prepareFailure(CanvasActivity.this, e);
             }
             String message = err;
             boolean wasBlocked = blocked;
+            boolean needReauth = expired;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
-                if (isDestroyed() || generation != settingsGeneration) {
-                    // Settings was closed/reopened; do not touch detached views or dismissOverlay.
-                    if (message == null) {
-                        showHint(getString(R.string.settings_prepare_transfer_done), false);
-                    } else {
-                        showHint(message, true);
+                if (needReauth) {
+                    if (isDestroyed() || generation != settingsGeneration) {
+                        showFeedback(getString(R.string.settings_sign_in_expired));
+                        return;
                     }
-                    return;
-                }
-                if (message == null) {
-                    // Stay in Settings with durable success copy — do not open a browser.
-                    String done = getString(R.string.settings_prepare_transfer_done);
-                    statusLine.setText(done);
-                    showHint(done, false);
+                    statusLine.setText(R.string.settings_sign_in_expired);
                     prepare.setEnabled(false);
                     prepare.setAlpha(0.35f);
-                } else {
-                    statusLine.setText(message);
-                    showHint(message, true);
-                    prepare.setEnabled(!wasBlocked);
-                    prepare.setAlpha(wasBlocked ? 0.35f : 1f);
-                    if (wasBlocked) {
-                        dismissOverlay();
-                        showSettings();
-                    }
+                    beginGoogleSignIn(null, statusLine,
+                            () -> startPrepareTransfer(prepare, statusLine));
+                    return;
                 }
+                long now = System.currentTimeMillis();
+                if (message == null) {
+                    PrepareOutcome.markSuccess(CanvasActivity.this, now,
+                            ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt());
+                } else {
+                    PrepareOutcome.markFailure(CanvasActivity.this, now, message);
+                }
+                String shown = message == null
+                        ? PrepareOutcome.line(CanvasActivity.this,
+                        ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt(), true)
+                        : message;
+                if (shown == null) {
+                    shown = getString(R.string.settings_prepare_transfer_done);
+                }
+                boolean errUi = message != null;
+                if (isDestroyed() || generation != settingsGeneration) {
+                    showFeedback(shown);
+                    return;
+                }
+                statusLine.setTextColor(0xFF666666);
+                statusLine.setText(shown);
+                showFeedback(shown, errUi ? 8000 : 5000);
+                prepare.setEnabled(errUi && !wasBlocked);
+                prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
+                if (errUi && wasBlocked) { dismissOverlay(); showSettings(); }
             });
         });
     }
 
-    private static String formatSyncTime(long epochMillis) {
-        return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                .format(new Date(epochMillis));
-    }
-
-    private void openUrl(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception ignored) {
-            showHint(url, true);
+    private void startCompactBackup(Button button, TextView statusLine, TextView lastBackup) {
+        if (!compactInFlight.compareAndSet(false, true)) {
+            return;
         }
+        commitDeleteUndo();
+        final int generation = settingsGeneration;
+        button.setEnabled(false);
+        button.setAlpha(0.35f);
+        statusLine.setVisibility(View.VISIBLE);
+        statusLine.setText(R.string.settings_compact_working);
+        String deviceId = SyncConfig.load(this).deviceId();
+        Thread work = new Thread(() -> {
+            String result;
+            boolean ok = false;
+            try {
+                CloudBackup cloud = CloudBackup.load();
+                if (cloud == null) {
+                    result = getString(R.string.settings_compact_not_configured);
+                } else {
+                    String time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
+                            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
+                    InkCompaction.Report r = ZettelData.repository(this).compactAndBackUp(
+                            cloud, deviceId + "/" + time,
+                            msg -> settingsProgress(statusLine, generation, msg));
+                    ok = r.backedUp > 0;
+                    if (ok) {
+                        SyncConfig.markCompactBackupAt(CanvasActivity.this, System.currentTimeMillis());
+                    }
+                    int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
+                    StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
+                            InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, r.backedUp, r.total));
+                    for (String problem : r.problems) {
+                        text.append('\n').append(problem);
+                    }
+                    result = text.toString();
+                }
+            } catch (Throwable e) {
+                Log.w("zd-compact", "compact & back-up failed", e);
+                LaunchLog.mark("compact failed: " + e);
+                result = getString(R.string.settings_compact_failed, "try again");
+            }
+            String message = result;
+            boolean refreshed = ok;
+            runOnUiThread(() -> {
+                compactInFlight.set(false);
+                if (isDestroyed() || generation != settingsGeneration) {
+                    showFeedback(message);
+                    return;
+                }
+                statusLine.setText(message);
+                if (refreshed) {
+                    lastBackup.setText(lastBackupLabel());
+                }
+                button.setEnabled(true);
+                button.setAlpha(1f);
+            });
+        }, "zd-compact");
+        work.setDaemon(true);
+        work.start();
     }
 
-    /** Long-press on the Scratchpad icon: this launch's timeline and the two before it, newest first. */
+    private String lastBackupLabel() {
+        long at = SyncConfig.lastCompactBackupAt(this);
+        return at <= 0 ? getString(R.string.settings_last_backup_never)
+                : getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
+                        at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
+    }
+
+    private void focusEdit(EditText edit) {
+        edit.requestFocus();
+        edit.post(() -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
+    }
+
     private void showLaunchLog() {
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.launch_log_title), 15));
@@ -2806,13 +3631,22 @@ public final class CanvasActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(6), dp(4), dp(6), dp(4));
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(6));
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), Color.BLACK);
-        list.setBackground(background);
+        list.setBackground(inkBox(6, 1));
         list.setClickable(true);
         return list;
+    }
+
+    /** E-ink box: fill + black stroke (panels white; Compact soft dark grey). */
+    private GradientDrawable inkBox(int radiusDp, int strokeDp) {
+        return inkBox(radiusDp, strokeDp, Color.WHITE);
+    }
+
+    private GradientDrawable inkBox(int radiusDp, int strokeDp, int fill) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(radiusDp));
+        bg.setColor(fill);
+        bg.setStroke(dp(strokeDp), Color.BLACK);
+        return bg;
     }
 
     private TextView panelText(String text, int sp) {
@@ -2829,9 +3663,14 @@ public final class CanvasActivity extends Activity {
         addPanelButton(list, label, 0, action);
     }
 
-    private void addPanelButton(LinearLayout list, String label, int depth, Runnable action) {
-        Button item = tinyButton(label, 16);
-        // Hierarchy indent: 20dp/level (was 16) so nested notebooks read clearly.
+    /**
+     * Hierarchy row: two type levels only — root 17sp bold, any nested depth 14sp
+     * regular — plus 20dp/level indent. Flat menus use {@link #addPanelButton(LinearLayout, String, Runnable)}.
+     */
+    private Button addPanelButton(LinearLayout list, String label, int depth, Runnable action) {
+        boolean root = depth <= 0;
+        Button item = tinyButton(label, root ? 17 : 14);
+        item.setTypeface(Typeface.DEFAULT, root ? Typeface.BOLD : Typeface.NORMAL);
         item.setPadding(dp(12 + 20 * depth), 0, dp(12), 0);
         item.setMinimumHeight(dp(48));
         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -2847,6 +3686,7 @@ public final class CanvasActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         list.addView(item, lp);
+        return item;
     }
 
     private FrameLayout.LayoutParams centeredLp() {
@@ -2913,6 +3753,7 @@ public final class CanvasActivity extends Activity {
             return;
         }
         overlay = null;
+        archiveView = false;
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) {
             imm.hideSoftInputFromWindow(scrim.getWindowToken(), 0);
@@ -2928,6 +3769,7 @@ public final class CanvasActivity extends Activity {
     }
 
     private void wipe(PageSlot slot) {
+        commitDeleteUndo();
         repository.wipePage(slot.page.id);
         inkView.invalidatePage(slot.page.id);
         if (pagesIn(collectionId).size() != slots.size()) {
@@ -2937,214 +3779,44 @@ public final class CanvasActivity extends Activity {
         }
     }
 
-    /** Side effects after {@link ToolController} has synced chrome + ink tool. */
+    /** Side effects after {@link ToolController} has synced chrome + ink tool. The lasso has no status text. */
     private void afterToolChanged(PageInkView.Tool tool) {
         if (tool == PageInkView.Tool.LASSO) {
-            showHint(getString(R.string.lasso_hint), false);
             if (inkView.hasSelection()) {
                 showLassoMenu();
             }
         } else if (!inkView.hasSelection()) {
-            showHint("", false);
             hideLassoMenu();
         }
     }
 
     private void styleTabs() {
-        boolean scratch = trail.isEmpty() && SCRATCHPAD.equals(collectionId);
+        boolean scratch = SCRATCHPAD.equals(collectionId);
+        // Mutual-exclusive underline from active-sheet SoT — never both.
         styleTool(scratchpadTab, scratch);
-        // Underline only the open notebook (leaf), not its ancestors. Trail still
-        // opens child bars; ancestry chrome made parent+child look like one sheet
-        // (Dating selected ⇒ Stacey also underlined while pages had not switched).
-        String open = notebookKey(collectionId);
-        for (NotebookTab tab : notebookTabs) {
-            tab.setCurrent(open != null && tab.id.equals(open));
+        String chipId = chipNotebookId();
+        String title = chipId == null ? "" : titleOf(chipId);
+        if (title.isEmpty()) {
+            title = getString(R.string.notebook_fallback);
         }
+        // Always a real notebook name (no ▾); never the label "Notebooks".
+        activeNotebookButton.setText(title);
+        boolean inNotebook = !scratch && notebookKey(collectionId) != null;
+        styleTab(activeNotebookButton, inNotebook);
+        inkLabel(activeNotebookButton, inNotebook);
+        activeNotebookButton.setSelected(inNotebook);
     }
 
     /** E-ink selection without fills: a 2 dp black underline (and bold label). */
     private void styleTab(View tab, boolean selected) {
-        tab.setBackground(selected ? new Underline(dp(2), dp(12)) : null);
+        // Always assign a drawable (never null) so e-ink clears the previous mark.
+        tab.setBackground(new Underline(dp(2), dp(12), selected));
         tab.setSelected(selected);
-    }
-
-    private void styleTabLabel(Button label, String text) {
-        label.setText(text);
-        label.setAllCaps(false);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        label.setSingleLine(true);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        label.setMinWidth(0);
-        label.setMinimumWidth(0);
-        label.setMinHeight(0);
-        label.setMinimumHeight(dp(48));
-        label.setPadding(dp(14), 0, dp(14), 0);
-        label.setStateListAnimator(null);
-        label.setBackground(null);
     }
 
     private static void inkLabel(TextView label, boolean selected) {
         label.setTextColor(Color.BLACK);
         label.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
-    }
-
-    /**
-     * One notebook in a nav strip. Tap opens it. Long-press then drag reorders
-     * among siblings; long-press without a drag (or a canceled drag) opens
-     * Rename / Place / Delete — not the page Reorder snackbar mode.
-     */
-    private final class NotebookTab extends LinearLayout {
-        final String id;
-        final String parentId;
-        final int depth;
-        final Button label;
-
-        NotebookTab(Context context, BoardRepository.NotebookInfo info, int depth) {
-            super(context);
-            id = info.id();
-            parentId = info.parentId();
-            this.depth = depth;
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            label = new Button(context, null, android.R.attr.borderlessButtonStyle);
-            styleTabLabel(label, info.title());
-            label.setMaxWidth(dp(220));
-            label.setSoundEffectsEnabled(false);
-            label.setOnClickListener(v -> openNotebook(id, null));
-            attachNotebookTabTouch(label, this);
-            setOnDragListener((v, event) -> onNotebookTabDrag(this, event));
-            addView(label, wrap());
-            setCurrent(false);
-        }
-
-        void setCurrent(boolean current) {
-            styleTab(this, current);
-            inkLabel(label, current);
-        }
-    }
-
-    /**
-     * Long-press arms reorder; move past touch slop starts a drag. Long-press
-     * then release without a drag opens the notebook menu (same as before).
-     */
-    private void attachNotebookTabTouch(Button label, NotebookTab tab) {
-        final int slop = ViewConfiguration.get(label.getContext()).getScaledTouchSlop();
-        final int longMs = ViewConfiguration.getLongPressTimeout();
-        final float[] down = new float[2];
-        final boolean[] armed = {false};
-        final boolean[] dragging = {false};
-        final Runnable arm = () -> {
-            armed[0] = true;
-            ViewParent parent = label.getParent();
-            if (parent != null) {
-                parent.requestDisallowInterceptTouchEvent(true);
-            }
-        };
-        label.setOnTouchListener((v, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    UiClick.play(v.getContext());
-                    down[0] = event.getX();
-                    down[1] = event.getY();
-                    armed[0] = false;
-                    dragging[0] = false;
-                    v.removeCallbacks(arm);
-                    v.postDelayed(arm, longMs);
-                    return false;
-                case MotionEvent.ACTION_MOVE: {
-                    float dx = event.getX() - down[0];
-                    float dy = event.getY() - down[1];
-                    if (dx * dx + dy * dy <= slop * (float) slop) {
-                        return false;
-                    }
-                    v.removeCallbacks(arm);
-                    if (armed[0] && !dragging[0]) {
-                        dragging[0] = true;
-                        openNotebook(tab.id, null);
-                        dismissOverlay();
-                        pendingNotebookMenuId = tab.id;
-                        notebookDragReordered = false;
-                        ClipData data = ClipData.newPlainText("notebook", tab.id);
-                        v.startDragAndDrop(data, new View.DragShadowBuilder(v), tab, 0);
-                        return true;
-                    }
-                    return dragging[0];
-                }
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    v.removeCallbacks(arm);
-                    if (armed[0] && !dragging[0]
-                            && event.getActionMasked() == MotionEvent.ACTION_UP) {
-                        openNotebook(tab.id, null);
-                        showNotebookMenu(tab.id);
-                        return true;
-                    }
-                    return dragging[0];
-                default:
-                    return false;
-            }
-        });
-        // performLongClick / a11y: same menu. Touch long-press is handled above
-        // (arm → drag or menu on release); framework long-click must stay off so
-        // it does not open the menu before a drag can start.
-        label.setOnLongClickListener(v -> {
-            openNotebook(tab.id, null);
-            showNotebookMenu(tab.id);
-            return true;
-        });
-        label.setLongClickable(false);
-    }
-
-    private boolean onNotebookTabDrag(NotebookTab target, DragEvent event) {
-        NotebookTab dragged = dragTabOf(event);
-        if (dragged == null || dragged == target) {
-            if (event.getAction() == DragEvent.ACTION_DRAG_ENDED) {
-                onNotebookDragEnded(event);
-            }
-            return dragged != null;
-        }
-        if (!Objects.equals(dragged.parentId, target.parentId)
-                || dragged.depth != target.depth
-                || dragged.getParent() != target.getParent()) {
-            return false;
-        }
-        switch (event.getAction()) {
-            case DragEvent.ACTION_DRAG_STARTED:
-                return true;
-            case DragEvent.ACTION_DRAG_ENTERED:
-            case DragEvent.ACTION_DRAG_LOCATION:
-            case DragEvent.ACTION_DRAG_EXITED:
-                return true;
-            case DragEvent.ACTION_DROP: {
-                // Left half → insert before target; right half → before the next sibling.
-                NotebookTab before = event.getX() < target.getWidth() / 2f
-                        ? target
-                        : nextSiblingTab(target);
-                return commitNotebookReorder(dragged, before);
-            }
-            case DragEvent.ACTION_DRAG_ENDED:
-                onNotebookDragEnded(event);
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    /** Next notebook tab in the same strip, or null when {@code tab} is last. */
-    private NotebookTab nextSiblingTab(NotebookTab tab) {
-        ViewParent parent = tab.getParent();
-        if (!(parent instanceof LinearLayout)) {
-            return null;
-        }
-        LinearLayout strip = (LinearLayout) parent;
-        int at = strip.indexOfChild(tab);
-        for (int i = at + 1; i < strip.getChildCount(); i++) {
-            View child = strip.getChildAt(i);
-            if (child instanceof NotebookTab) {
-                return (NotebookTab) child;
-            }
-        }
-        return null;
     }
 
     private void updateExcludeRects() {
@@ -3160,23 +3832,25 @@ public final class CanvasActivity extends Activity {
         // The reader owns the stylus wherever it can draw. Every control is a hole,
         // in the surface view's coordinates, including the bars above the page.
         addExclude(rects, topBar, dp(6), origin, loc);
-        for (View bar : childBars) {
-            addExclude(rects, bar, dp(6), origin, loc);
-        }
         addExclude(rects, modeBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
+        addExclude(rects, deleteUndoBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         addExclude(rects, lassoMenu, MOVE_EXCLUDE_PAD_PX, origin, loc);
-        addExclude(rects, toolbar, dp(6), origin, loc);
+        // + Create block: same hole as Link/Move so stylus taps click, not raw dots.
+        addExclude(rects, createPageButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
         int top = scroller.getScrollY();
         int bottom = top + scroller.getHeight();
         int first = indexAt(top);
         int last = indexAt(Math.max(top, bottom - 1));
         for (int i = first; i >= 0 && i <= last && i < slots.size(); i++) {
             PageSlot slot = slots.get(i);
-            // Link / Reorder / Move are only the word. The link lines are the same kind of hole.
+            // Link / Reorder / Share / Record / Move are only the word. Link lines same hole kind.
             addExclude(rects, slot.linkButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.reorderButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
+            addExclude(rects, slot.shareButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
+            addExclude(rects, slot.recordButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.moveButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
-            addExclude(rects, slot.moreButton, dp(6), origin, loc);
+            // moreButton already has a finger-sized min box; small pad only.
+            addExclude(rects, slot.moreButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.number, dp(6), origin, loc);
             for (View line : slot.linkLines) {
                 addExclude(rects, line, MOVE_EXCLUDE_PAD_PX, origin, loc);
@@ -3192,13 +3866,23 @@ public final class CanvasActivity extends Activity {
         if (chrome == null || chrome.getWidth() <= 0 || chrome.getVisibility() != View.VISIBLE) {
             return;
         }
+        // Off-screen chrome (scrolled-away + block) must not leave a hole over page ink.
+        if (!chrome.getGlobalVisibleRect(new Rect())) {
+            return;
+        }
         chrome.getLocationOnScreen(loc);
-        Rect rect = new Rect(
-                loc[0] - origin[0] - padPx,
-                loc[1] - origin[1] - padPx,
-                loc[0] - origin[0] + chrome.getWidth() + padPx,
-                loc[1] - origin[1] + chrome.getHeight() + padPx);
-        rects.add(rect);
+        rects.add(chromeExcludeRect(origin[0], origin[1], loc[0], loc[1],
+                chrome.getWidth(), chrome.getHeight(), padPx));
+    }
+
+    /** TouchHelper hole for chrome, in ink-surface coordinates. Package-visible for tests. */
+    static Rect chromeExcludeRect(int originX, int originY, int locX, int locY,
+            int width, int height, int padPx) {
+        return new Rect(
+                locX - originX - padPx,
+                locY - originY - padPx,
+                locX - originX + width + padPx,
+                locY - originY + height + padPx);
     }
 
     private PageSlot slotFor(String pageId) {
@@ -3210,11 +3894,6 @@ public final class CanvasActivity extends Activity {
         return null;
     }
 
-    /**
-     * Pages are {@link #pageHeight} tall, except a page from before v10 whose
-     * ink reaches below that: it keeps the old full-window height, so nothing
-     * is cropped or shifted.
-     */
     /** The dashed line is a mark. On a one-sheet notebook it adds no gap. */
     private int layoutGap(List<Board> pages) {
         if (pages != null && !pages.isEmpty() && pages.get(0).paper != null) {
@@ -3223,16 +3902,12 @@ public final class CanvasActivity extends Activity {
         return pageGap;
     }
 
-    private int heightOf(Board page) {
-        return page.slicePx > 0 ? page.slicePx : pageHeight;
-    }
-
     /**
      * Transparent stand-in for one page above the ink surface: carries the
-     * page's "k/n" number (top-left, Ready slice count), Link and
-     * Reorder with stacked references (bottom-left), Move and ⋮ (bottom-right),
-     * and the dashed separator below it. Slots are rebuilt whenever the list
-     * changes, so n is always current.
+     * page's "k/n" number (top-left, Ready slice count), Link / Reorder /
+     * Share / Record with stacked references (bottom-left), Move and ⋮
+     * (bottom-right), and the dashed separator below it. Slots are rebuilt
+     * whenever the list changes, so n is always current.
      */
     private final class PageSlot extends FrameLayout {
         final Board page;
@@ -3242,6 +3917,8 @@ public final class CanvasActivity extends Activity {
         final LinearLayout actions;
         final Button linkButton;
         final Button reorderButton;
+        final Button shareButton;
+        final Button recordButton;
         final Button moveButton;
         final Button moreButton;
         final ArrayList<View> linkLines = new ArrayList<>();
@@ -3262,75 +3939,96 @@ public final class CanvasActivity extends Activity {
             labelLp.topMargin = dp(6);
             addView(number, labelLp);
 
+            boolean recording = PageRecordSession.isRecording();
             linkButton = tinyButton(getString(R.string.link), 14);
             reorderButton = tinyButton(getString(R.string.reorder), 14);
+            shareButton = tinyButton(getString(R.string.share_page), 14);
+            recordButton = tinyButton(getString(recording
+                    ? R.string.page_record_stop : R.string.page_record_start), 14);
             moveButton = tinyButton(getString(R.string.move), 14);
-            // Word-wide, same row height and vertical center as ⋮ (stylus-sized).
+            // Hit ≈ visible label (no 48dp min / pad slop) so lasso can reach near the word.
             chromeWord(linkButton);
             chromeWord(reorderButton);
+            chromeWord(shareButton);
+            chromeWord(recordButton);
             chromeWord(moveButton);
-            moreButton = tinyButton(getString(R.string.notebook_options), 18);
-            moreButton.setMinimumHeight(dp(48));
-            moreButton.setMinimumWidth(dp(48));
-            moreButton.setMinHeight(dp(48));
-            moreButton.setMinWidth(dp(48));
-            // Optical: END-align for right gutter (rightMargin 8 + padRight 10 → 18dp
-            // edge→ink). Vertical: padTop must be 0 (v74's +2dp pushed ⋮ too low).
-            // Measured glyph centers (PageChromeOpticalTest): with pad 0/0, ⋮ sits
-            // 1dp below Link — padBottom 1dp raises the glyph in the 48dp target.
-            moreButton.setPadding(dp(10), 0, dp(10), dp(1));
-            moreButton.setIncludeFontPadding(false);
-            moreButton.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+            inkLabel(recordButton, recording);
+            // 20sp glyph + finger min box (pad still 0). See chromeMore().
+            moreButton = tinyButton(getString(R.string.notebook_options), 20);
+            chromeMore(moreButton);
             moreButton.setContentDescription(getString(R.string.page_options));
             onTap(linkButton, v -> startMode(this, false));
             onTap(reorderButton, v -> startMode(this, true));
+            onTap(shareButton, v -> sharePage(this));
+            onTap(recordButton, v -> togglePageRecord(this));
             onTap(moveButton, v -> showMoveMenu(this));
             onTap(moreButton, v -> showPageMenu(this));
 
             int mark = page.paper != null ? dp(2) : pageGap;
-            // v79: shared bottom margin 8→6dp — another −2dp whole-row nudge
-            // toward the dashed edge (v78 was 10→8). ⋮ padBottom 1 stays.
-            int chromeBottom = (page.paper != null ? 0 : pageGap) + dp(6);
+            // Comfortable inset from dashed edge / page rim (hit pad stays 0).
+            int chromeBottom = (page.paper != null ? 0 : pageGap) + dp(16);
+            // ⋮ is a Noto Symbols fallback glyph (Roboto has no U+22EE): its dots
+            // run baseline→cap height, so their midline sits higher above the
+            // shared bottom line than a 14sp word's. Lift the words by the
+            // measured difference; ⋮ itself stays put.
+            Rect dots = inkBounds(moreButton);
+            int lift = inkMidlineAboveBottom(moreButton, dots)
+                    - inkMidlineAboveBottom(moveButton, inkBounds(moveButton));
 
-            // Left: references above Link · Reorder (both navigate-to-target).
+            // Left: references above Link · Reorder · Share · Record.
             LinearLayout left = new LinearLayout(context);
             left.setOrientation(LinearLayout.VERTICAL);
-            left.setGravity(Gravity.START);
             LinearLayout lines = new LinearLayout(context);
             lines.setOrientation(LinearLayout.VERTICAL);
             fillLinkLines(lines);
             left.addView(lines, wrap());
             LinearLayout leftRow = new LinearLayout(context);
             leftRow.setOrientation(LinearLayout.HORIZONTAL);
-            leftRow.setGravity(Gravity.CENTER_VERTICAL);
-            leftRow.setBaselineAligned(false);
             leftRow.addView(linkButton, wrap());
+            // Pre-v173 optical gaps used pad+margin; pad is 0 now — put the
+            // same space in margin so interstitial hits stay drawable (lasso).
             LinearLayout.LayoutParams reorderLp = wrap();
-            reorderLp.leftMargin = dp(6);
+            reorderLp.leftMargin = dp(14); // was 4+6+4
             leftRow.addView(reorderButton, reorderLp);
+            LinearLayout.LayoutParams shareLp = wrap();
+            shareLp.leftMargin = dp(14);
+            leftRow.addView(shareButton, shareLp);
+            LinearLayout.LayoutParams recordLp = wrap();
+            recordLp.leftMargin = dp(14);
+            leftRow.addView(recordButton, recordLp);
             left.addView(leftRow, wrap());
             FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT);
             leftLp.gravity = Gravity.BOTTOM | Gravity.START;
-            leftLp.leftMargin = dp(10);
-            leftLp.bottomMargin = chromeBottom;
+            leftLp.leftMargin = dp(22); // farther from left edge (was 14)
+            leftLp.bottomMargin = chromeBottom + lift;
             addView(left, leftLp);
 
-            // Right: Move (notebook menu) and ⋮ share one chrome row.
+            // Right: Move + ⋮. Host is 40dp for finger hit with the glyph on its
+            // bottom; Move is lifted like Link/Reorder so word and dot midlines meet.
             actions = new LinearLayout(context);
             actions.setOrientation(LinearLayout.HORIZONTAL);
-            actions.setGravity(Gravity.CENTER_VERTICAL);
+            actions.setGravity(Gravity.BOTTOM);
             actions.setBaselineAligned(false);
-            actions.addView(moveButton, wrap());
-            LinearLayout.LayoutParams moreLp = wrap();
-            moreLp.leftMargin = dp(6);
-            actions.addView(moreButton, moreLp);
+            LinearLayout.LayoutParams moveLp = wrap();
+            moveLp.bottomMargin = lift;
+            actions.addView(moveButton, moveLp);
+            FrameLayout moreHost = new FrameLayout(context);
+            moreHost.addView(moreButton, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+            moreLp.leftMargin = dp(20); // was Move pad 4 + 6 + ⋮ pad 10
+            actions.addView(moreHost, moreLp);
             FrameLayout.LayoutParams actionsLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT);
             actionsLp.gravity = Gravity.BOTTOM | Gravity.END;
-            actionsLp.rightMargin = dp(8);
+            // The dots' ink sits 22dp from the rim, mirroring Link's left inset;
+            // the glyph stays centred in the host so the finger box straddles it.
+            actionsLp.rightMargin = dp(22) - (dp(40) - dots.width()) / 2;
             actionsLp.bottomMargin = chromeBottom;
             addView(actions, actionsLp);
 
@@ -3390,17 +4088,49 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Link, Reorder, and Move stay as wide as the word, but match the ⋮ row
-     * height so they share one vertical center above the dashed edge.
+     * Page chrome Link / Reorder / Share / Record / Move: padding 0 and no min
+     * size so the hit target is the visible label. Visual gaps live on layout
+     * margins (outside the hit rect). Ink exclude holes follow view bounds.
      */
     private void chromeWord(Button button) {
         button.setMinimumWidth(0);
-        button.setMinWidth(0);
-        button.setMinimumHeight(dp(48));
-        button.setMinHeight(dp(48));
-        button.setPadding(dp(4), 0, dp(4), 0);
+        button.setMinimumHeight(0);
+        button.setPadding(0, 0, 0, 0);
         button.setIncludeFontPadding(false);
         button.setGravity(Gravity.CENTER);
+    }
+
+    /**
+     * Page ⋮: pad 0, filling its 40dp finger host (the host, not a min size,
+     * is the hit box). Glyph gravity is BOTTOM so the dots sit on the host
+     * bottom; the host extends upward for the tap. Fallback line spacing is
+     * off so the line box ends a Roboto descent below the baseline on every
+     * Android version (13+ would otherwise grow it to the Noto Symbols
+     * descent), which {@link #inkMidlineAboveBottom} relies on.
+     */
+    private void chromeMore(Button button) {
+        chromeWord(button);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            button.setFallbackLineSpacing(false);
+        }
+        button.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    }
+
+    /** Ink bounds of a label's text, relative to its baseline (y grows downward). */
+    private static Rect inkBounds(TextView label) {
+        Rect ink = new Rect();
+        String text = label.getText().toString();
+        label.getPaint().getTextBounds(text, 0, text.length(), ink);
+        return ink;
+    }
+
+    /**
+     * How far the label's ink midline sits above the view's bottom edge. With
+     * includeFontPadding off the line box ends {@code descent} below the
+     * baseline, and the ink midline is half the text bounds above it.
+     */
+    private static int inkMidlineAboveBottom(TextView label, Rect ink) {
+        return label.getPaint().getFontMetricsInt().descent - (ink.top + ink.bottom) / 2;
     }
 
     private static final class DashedRule extends View {
@@ -3468,11 +4198,6 @@ public final class CanvasActivity extends Activity {
         view.setOnClickListener(listener);
     }
 
-    private void onLongTap(View view, View.OnLongClickListener listener) {
-        attachDownClick(view);
-        view.setOnLongClickListener(listener);
-    }
-
     /** Soft click on press; disable framework click sound so it never double-fires. */
     private static void attachDownClick(View view) {
         view.setSoundEffectsEnabled(false);
@@ -3516,10 +4241,6 @@ public final class CanvasActivity extends Activity {
         private final int thickness;
         private final int inset;
         private final boolean selected;
-
-        Underline(int thickness, int inset) {
-            this(thickness, inset, true);
-        }
 
         Underline(int thickness, int inset, boolean selected) {
             this.thickness = thickness;

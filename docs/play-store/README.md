@@ -31,13 +31,11 @@ Copy `keystore.properties.example` to `keystore.properties` in the repo root and
 
 `-Pzetteldraw.syncToken` is ignored for release. `BuildConfig.SYNC_TOKEN` is empty so a Play build cannot authenticate with the shared device token. Debug builds can still take the property.
 
-Hosted sync URL (from `render.yaml`): `https://zetteldraw-sync.onrender.com`. The web client id is the same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the web service (not stored in this repo).
+Hosted sync URL (from `render.yaml`): `https://zetteldraw-sync.onrender.com`. The web OAuth client id is public and baked into `BuildConfig` by default (same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the web service). Tip and Play share that default; override with `-Pzetteldraw.syncUrl` / `-Pzetteldraw.googleWebClientId` only for LAN/dev.
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
-./gradlew :app:bundleRelease \
-  -Pzetteldraw.syncUrl=https://zetteldraw-sync.onrender.com \
-  -Pzetteldraw.googleWebClientId=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com
+./gradlew :app:bundleRelease
 ```
 
 Output: `app/build/outputs/bundle/release/app-release.aab`.

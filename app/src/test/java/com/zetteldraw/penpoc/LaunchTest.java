@@ -82,6 +82,31 @@ public class LaunchTest {
         assertEquals("[1/1]", waitForPages(launch()).toString());
     }
 
+    /** Fresh install: no pre-seed — openScratchpad must Create (+) once (v228). */
+    @Test
+    public void freshScratchpadOpenSeedsOnePage() throws Exception {
+        ZettelData.resetForTest();
+        UiExecutors.useSynchronousForTest();
+        RoomBoardRepository repo = ZettelData.repository(app);
+        assertTrue(repo.scratchpadPages().isEmpty());
+        assertEquals("[1/1]", waitForPages(launch()).toString());
+        assertEquals(1, repo.scratchpadPages().size());
+    }
+
+    /** Air Note 6C-sized drawing area — seed is page-count, not a size-path failure. */
+    @Test
+    @Config(qualifiers = "w1400dp-h1870dp")
+    public void largeDeviceFreshScratchpadStillSeedsOnePage() throws Exception {
+        ZettelData.resetForTest();
+        UiExecutors.useSynchronousForTest();
+        RoomBoardRepository repo = ZettelData.repository(app);
+        assertTrue(repo.scratchpadPages().isEmpty());
+        assertEquals("[1/1]", waitForPages(launch()).toString());
+        assertEquals(1, repo.scratchpadPages().size());
+        assertTrue(repo.scratchpadPages().get(0).isBlank());
+        assertTrue(repo.scratchpadPages().get(0).slicePx > 0);
+    }
+
     @Test
     public void aSyncStuckOnADeadNetworkDoesNotDelayLaunch() throws Exception {
         productionThreads();
@@ -90,7 +115,7 @@ public class LaunchTest {
             try {
                 SyncConfig config = new SyncConfig("http://10.255.255.1:81", "t", "d");
                 new SyncEngine(repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
-                        ZettelDatabase.SCHEMA_VERSION, System::currentTimeMillis).run();
+                        System::currentTimeMillis).run();
             } catch (Exception ignored) {
                 // Times out long after this test.
             }
@@ -142,7 +167,7 @@ public class LaunchTest {
         ShadowLooper.idleMainLooper(1_100, TimeUnit.MILLISECONDS);
         // Retry re-ensures the seeded createPage slice.
         assertEquals("[1/1]", CanvasActivitySmokeTest.pageLabels(root).toString());
-        assertNotNull("tabs came with it", findText(root, "comedy"));
+        assertNotNull("compact switcher chip came with it", NavClicks.byDescription(root, "Switch notebook"));
         controller.pause().stop().destroy();
     }
 
@@ -224,6 +249,12 @@ public class LaunchTest {
         repo.applyPull(page);
         ShadowLooper.idleMainLooper();
 
+        // Compact nav: from Scratchpad, select-tap then menu-tap to open hierarchy.
+        View switcher = NavClicks.byDescription(root, "Switch notebook");
+        assertTrue(switcher.performClick());
+        ShadowLooper.idleMainLooper();
+        assertTrue(switcher.performClick());
+        ShadowLooper.idleMainLooper();
         assertNotNull("the open screen still hears about the pull", findText(root, "from the web"));
         second.pause().stop().destroy();
     }

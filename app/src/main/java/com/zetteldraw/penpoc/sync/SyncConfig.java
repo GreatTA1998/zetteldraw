@@ -32,8 +32,12 @@ public record SyncConfig(
     private static final String KEY_SYNC_ON = "sync_on";
     private static final String KEY_DEVICE = "device_id";
     private static final String KEY_WRITER_BLOCK = "writer_block_msg";
-    /** Last app versionCode that ran {@code queueNestedNotebooksForUpload}. */
     private static final String KEY_NESTING_REPAIR_CODE = "nesting_repair_code";
+    private static final String KEY_LAST_COMPACT = "last_compact_at";
+    private static final String KEY_SESSION_EXPIRED = "session_expired";
+    private static final String KEY_LAST_RESTORE_AT = "last_restore_at";
+    private static final String KEY_LAST_RESTORE_NOTEBOOKS = "last_restore_notebooks";
+    private static final String KEY_LAST_RESTORE_PAGES = "last_restore_pages";
 
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
@@ -53,10 +57,6 @@ public record SyncConfig(
                 "",
                 serverUrl != null && !serverUrl.isEmpty() && deviceToken != null && !deviceToken.isEmpty(),
                 deviceId);
-    }
-
-    public boolean signedIn() {
-        return !accessToken.isEmpty() || (!googleSub.isEmpty() && !deviceToken.isEmpty());
     }
 
     public boolean hasGoogleAccount() {
@@ -93,18 +93,6 @@ public record SyncConfig(
                 deviceId);
     }
 
-    /** Legacy: set URL + device token (turns sync on when both non-empty). */
-    public static void save(Context context, String serverUrl, String deviceToken) {
-        SharedPreferences.Editor edit = prefs(context).edit()
-                .putString(KEY_URL, serverUrl == null ? "" : serverUrl)
-                .putString(KEY_TOKEN, deviceToken == null ? "" : deviceToken);
-        if (serverUrl != null && !serverUrl.isEmpty() && deviceToken != null && !deviceToken.isEmpty()) {
-            edit.putBoolean(KEY_SYNC_ON, true);
-        }
-        edit.apply();
-        SyncScheduler.schedule(context);
-    }
-
     public static void saveGoogleSession(
             Context context,
             String serverUrl,
@@ -121,9 +109,23 @@ public record SyncConfig(
                 .putString(KEY_SUB, sub == null ? "" : sub)
                 .putBoolean(KEY_SYNC_ON, syncOn)
                 // Stop using the baked shared device token once Google is in play.
-                .putString(KEY_TOKEN, "");
+                .putString(KEY_TOKEN, "")
+                .remove(KEY_SESSION_EXPIRED);
         edit.apply();
         SyncScheduler.schedule(context);
+    }
+
+    /** True after a 401/403 that is not not_live_writer; Settings shows Sign-in CTA. */
+    public static boolean sessionExpired(Context context) {
+        return prefs(context).getBoolean(KEY_SESSION_EXPIRED, false);
+    }
+
+    public static void markSessionExpired(Context context) {
+        prefs(context).edit().putBoolean(KEY_SESSION_EXPIRED, true).apply();
+    }
+
+    public static void clearSessionExpired(Context context) {
+        prefs(context).edit().remove(KEY_SESSION_EXPIRED).apply();
     }
 
     public static void setSyncOn(Context context, boolean syncOn) {
@@ -131,7 +133,6 @@ public record SyncConfig(
         SyncScheduler.schedule(context);
     }
 
-    /** Last server message when push was blocked (not live writer). Empty when clear. */
     public static String writerBlockMessage(Context context) {
         return prefs(context).getString(KEY_WRITER_BLOCK, "");
     }
@@ -140,18 +141,43 @@ public record SyncConfig(
         prefs(context).edit().putString(KEY_WRITER_BLOCK, message == null ? "" : message).apply();
     }
 
-    public static void clearWriterBlockMessage(Context context) {
-        prefs(context).edit().remove(KEY_WRITER_BLOCK).apply();
-    }
-
-    /** True until {@link #markNestingRepairDone} runs for this {@link BuildConfig#VERSION_CODE}. */
     public static boolean needsNestingRepair(Context context) {
         return prefs(context).getInt(KEY_NESTING_REPAIR_CODE, 0) < BuildConfig.VERSION_CODE;
     }
 
-    /** Call after nested notebooks have been queued into the outbox for this version. */
     public static void markNestingRepairDone(Context context) {
         prefs(context).edit().putInt(KEY_NESTING_REPAIR_CODE, BuildConfig.VERSION_CODE).apply();
+    }
+
+    public static long lastCompactBackupAt(Context context) {
+        return prefs(context).getLong(KEY_LAST_COMPACT, 0L);
+    }
+
+    public static void markCompactBackupAt(Context context, long atMs) {
+        if (atMs > 0) {
+            prefs(context).edit().putLong(KEY_LAST_COMPACT, atMs).apply();
+        }
+    }
+
+    /** Persist last successful cloud restore for Settings + chip. */
+    public static void markRestoreComplete(Context context, int notebooks, int pages, long atMs) {
+        prefs(context).edit()
+                .putLong(KEY_LAST_RESTORE_AT, atMs)
+                .putInt(KEY_LAST_RESTORE_NOTEBOOKS, Math.max(0, notebooks))
+                .putInt(KEY_LAST_RESTORE_PAGES, Math.max(0, pages))
+                .apply();
+    }
+
+    public static long lastRestoreAt(Context context) {
+        return prefs(context).getLong(KEY_LAST_RESTORE_AT, 0L);
+    }
+
+    public static int lastRestoreNotebooks(Context context) {
+        return prefs(context).getInt(KEY_LAST_RESTORE_NOTEBOOKS, 0);
+    }
+
+    public static int lastRestorePages(Context context) {
+        return prefs(context).getInt(KEY_LAST_RESTORE_PAGES, 0);
     }
 
     public static void signOut(Context context) {
@@ -161,6 +187,7 @@ public record SyncConfig(
                 .putString(KEY_SUB, "")
                 .putBoolean(KEY_SYNC_ON, false)
                 .remove(KEY_WRITER_BLOCK)
+                .remove(KEY_SESSION_EXPIRED)
                 .apply();
         SyncScheduler.schedule(context);
     }

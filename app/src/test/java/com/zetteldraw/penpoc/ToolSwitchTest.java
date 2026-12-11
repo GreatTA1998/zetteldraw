@@ -49,7 +49,7 @@ import java.util.concurrent.TimeUnit;
  * is reclassified when the tool changes.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class ToolSwitchTest {
     private final Context context = ApplicationProvider.getApplicationContext();
@@ -94,13 +94,49 @@ public class ToolSwitchTest {
                 pen.lastEnable < pen.lastOffSwitches);
 
         ink.setTool(PageInkView.Tool.PEN);
-        ShadowLooper.idleMainLooper();
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
         settle();
         assertTrue(ink.penOn());
         assertTrue(pen.raw);
         assertTrue(pen.brush);
         assertTrue(pen.render);
         assertTrue(pen.lastStyle > pen.lastEnable);
+    }
+
+    /**
+     * Regression (Elton, v186–v190): Pen → strokes → Lasso made every stroke vanish
+     * from the glass. The repaint must land before live ink paints again, and the
+     * stylus must still be read meanwhile.
+     */
+    @Test
+    public void penToLassoRepaintsThenWaitsBeforeLiveInkPaintsAgain() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        ink.rawInput().onBeginRawDrawing(false, points(100f, 100f).get(0));
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(points(100f, 100f)));
+        ink.rawInput().onPenUpRefresh(null);
+        settle();
+        assertEquals(1, paper.strokes().size());
+        int framesBefore = ink.fullFramesPainted();
+
+        ink.setTool(PageInkView.Tool.LASSO);
+        ShadowLooper.idleMainLooper();
+        settle();
+        assertTrue("frozen ink is repainted", ink.fullFramesPainted() > framesBefore);
+        assertTrue("live scribble restores via dirty HAND_WRITING drop", ink.lastScribbleDropWasDirty);
+        assertTrue("the stylus is read right after the repaint", ink.penOn());
+        assertTrue(pen.raw);
+        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
+        assertFalse("live ink waits for the repaint to land", pen.render);
+        assertTrue(pen.lastStyle > pen.lastEnable);
+
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        settle();
+        assertTrue(pen.raw);
+        assertTrue("the lasso dash paints live once the panel has settled", pen.render);
+        assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
+        assertTrue("render came back through a style write, not an enable", pen.lastStyle > pen.lastEnable);
     }
 
     @Test
@@ -261,6 +297,50 @@ public class ToolSwitchTest {
         assertTrue("turning scribble render off must re-push frozen bitmaps",
                 ink.fullFramesPainted() > framesBefore);
         assertTrue("raw drawing stays on so the next erase drag works", ink.penOn());
+        assertFalse("pre-seeded Ready (no live scribble) stays full-panel drop",
+                ink.lastScribbleDropWasDirty);
+    }
+
+    /**
+     * Elton Boox: after a burst of pen strokes, tapping Eraser made recent strokes
+     * vanish from Ready (not undoable). Cause: raw-off drops outstanding
+     * TouchPointLists. Defer the scribble drop until every begin has its list.
+     */
+    @Test
+    public void eraserAfterBurstWaitsForOutstandingListsBeforeLeavingScribble() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        assertTrue(pen.raw);
+
+        ArrayList<TouchPointList> pending = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            float x = 80f + i * 40f;
+            float y = 120f + i * 50f;
+            ArrayList<TouchPoint> path = points(x, y);
+            ink.rawInput().onBeginRawDrawing(false, path.get(0));
+            ink.rawInput().onEndRawDrawing(false, path.get(0));
+            ink.rawInput().onPenUpRefresh(null);
+            pending.add(list(path));
+        }
+        assertEquals("lists still outstanding — nothing in Ready yet", 0, paper.strokes().size());
+
+        ink.setTool(PageInkView.Tool.ERASER);
+        ShadowLooper.idleMainLooper();
+        assertEquals(PageInkView.Tool.ERASER, ink.tool());
+        assertTrue("must not leave scribble while stroke lists are outstanding", pen.raw);
+        assertEquals(0, paper.strokes().size());
+
+        for (TouchPointList each : pending) {
+            ink.rawInput().onRawDrawingTouchPointListReceived(each);
+        }
+        ShadowLooper.idleMainLooper();
+        settle();
+
+        assertEquals("every burst stroke reaches Ready before eraser raw-off", 5, paper.strokes().size());
+        assertEquals(PageInkView.Tool.ERASER, ink.tool());
+        assertFalse(pen.render);
+        assertTrue(ink.penOn());
     }
 
     @Test
@@ -511,9 +591,7 @@ public class ToolSwitchTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         settle();
-        TextView tab = findText(root, "stay-lasso");
-        assertNotNull(tab);
-        assertTrue(tab.performClick());
+        NavClicks.openNotebook(root, "stay-lasso");
         settle();
 
         View penButton = byDescription(root, "Pen").get(0);
@@ -564,9 +642,9 @@ public class ToolSwitchTest {
 
     private PageInkView laidOut(Board... pages) {
         PageInkView ink = new PageInkView(context);
-        ink.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
+        ink.measure(View.MeasureSpec.makeMeasureSpec(NotebookPaper.PAGE_WIDTH, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY));
-        ink.layout(0, 0, 600, 1000);
+        ink.layout(0, 0, NotebookPaper.PAGE_WIDTH, 1000);
         int[] heights = new int[pages.length];
         Arrays.fill(heights, 1000);
         ink.setPages(Arrays.asList(pages), heights, 24);
@@ -709,10 +787,6 @@ public class ToolSwitchTest {
 
         @Override
         public void setLimit(Rect limit, List<Rect> excludes) {
-        }
-
-        @Override
-        public void setHandwritingPenState(int state) {
         }
 
         @Override

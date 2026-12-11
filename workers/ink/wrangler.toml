@@ -1,0 +1,9 @@
+name = "zetteldraw-ink"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+[[r2_buckets]]
+binding = "INK"
+bucket_name = "zetteldraw-ink"
+
+# Secret, never in git: npx wrangler secret put INK_TOKEN

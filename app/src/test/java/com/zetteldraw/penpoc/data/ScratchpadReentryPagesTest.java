@@ -61,9 +61,6 @@ public class ScratchpadReentryPagesTest {
         // A tear in the log is what v70's empty yIndex + trimTail destroyed on replay.
         paper.tearDelete(1);
         repo.saveInk(blank);
-        for (int i = 0; i < 5 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
 
         List<Board> before = repo.scratchpadPages();
         assertTrue("inked pages after tear (empty trailing slices may remain)", before.size() > 1);
@@ -82,9 +79,9 @@ public class ScratchpadReentryPagesTest {
         assertEquals(inkedBefore, inked(opened));
         assertFalse(opened.get(0).isBlank());
 
-        repo.ensureSheet(Notebook.COMEDY.uuid, PAGE);
+        repo.ensureSheet(Notebook.NOTEBOOK_1.uuid, PAGE);
         // Bare ensureSheet = empty Ready OK (no auto blank).
-        assertEquals(0, repo.pages(Notebook.COMEDY.uuid).size());
+        assertEquals(0, repo.pages(Notebook.NOTEBOOK_1.uuid).size());
 
         List<Board> back = repo.scratchpadPages();
         assertTrue("return from another notebook keeps multi-page Scratchpad", back.size() > 1);

@@ -37,7 +37,7 @@ import java.util.List;
 
 /** Nested bars, and opening a notebook on its last inked page without painting the pages above it. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class NestedNotebooksTest {
     @Before
@@ -60,7 +60,7 @@ public class NestedNotebooksTest {
     }
 
     @Test
-    public void childrenStayOffTheTopBarAndSiblingSwitchesCloseTheDeeperBar() {
+    public void compactBarShowsOnlyActiveNotebookAndSwitcherReachesNested() {
         Application app = ApplicationProvider.getApplicationContext();
         BoardRepository repo = ZettelData.repository(app);
         BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
@@ -72,43 +72,43 @@ public class NestedNotebooksTest {
         View root = controller.get().getWindow().getDecorView();
         idle();
 
-        ViewGroup topStrip = (ViewGroup) find(root, "comedy").getParent().getParent();
-        assertNotNull(textIn(topStrip, "shelf"));
-        assertTrue("children are not on the top bar", textIn(topStrip, "chapter") == null);
-        assertTrue(textIn(topStrip, "notes") == null);
-        assertTrue(textIn(topStrip, "scene") == null);
+        assertEquals("no child-notebook bars", 0, byDescription(root, "Child notebooks").size());
+        // Chip may show a seed name (MRU) — that is not a strip tab.
+        assertNull("custom notebooks stay off the strip until opened", find(root, "shelf"));
+        assertNull("never show the label Notebooks as chip text", find(root, "Notebooks"));
+        assertTrue("no Trash icon on the bar", byDescription(root, "Trash").isEmpty());
 
-        click(root, "shelf");
-        assertEquals(1, byDescription(root, "Child notebooks").size());
-        assertTrue(((View) find(root, "shelf").getParent()).isSelected());
-        assertNotNull(find(root, "chapter"));
-        assertTrue("a grandchild stays off until its parent is open", find(root, "scene") == null);
+        NavClicks.openNotebook(root, "shelf");
+        assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
+        assertEquals("shelf", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertNull("nested titles stay off the bar", find(root, "chapter"));
+        assertEquals(0, byDescription(root, "Child notebooks").size());
 
-        click(root, "chapter");
-        assertEquals("two levels of bars", 2, byDescription(root, "Child notebooks").size());
-        assertNotNull(find(root, "scene"));
-        // Leaf-only underline: ancestors open child bars but are not selected.
-        assertFalse("parent is not underlined while a child is open",
-                ((View) find(root, "shelf").getParent()).isSelected());
-        assertTrue(((View) find(root, "chapter").getParent()).isSelected());
+        NavClicks.openNotebook(root, "chapter");
+        assertEquals("chapter", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
+        assertFalse(byDescription(root, "Scratchpad").get(0).isSelected());
 
-        click(root, "notes");
-        assertEquals("switching siblings closes the deeper bar", 1, byDescription(root, "Child notebooks").size());
-        assertTrue(find(root, "scene") == null);
-        assertTrue(((View) find(root, "notes").getParent()).isSelected());
-        assertFalse(((View) find(root, "chapter").getParent()).isSelected());
-        assertFalse("ancestor shelf is not underlined while notes is open",
-                ((View) find(root, "shelf").getParent()).isSelected());
+        NavClicks.openNotebook(root, "notes");
+        assertEquals("notes", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
 
-        click(root, "shelf");
-        assertEquals("the child bar stays when its parent is tapped again", 1,
-                byDescription(root, "Child notebooks").size());
-        assertFalse(((View) find(root, "notes").getParent()).isSelected());
-        assertTrue(((View) find(root, "shelf").getParent()).isSelected());
-        assertTrue(find(root, "chapter") != null);
+        NavClicks.openNotebook(root, "scene");
+        assertEquals("scene", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+
+        // Second tap on the activator dismisses the open hierarchy menu.
+        View switcher = byDescription(root, "Switch notebook").get(0);
+        assertTrue(switcher.performClick());
+        idle();
+        assertNotNull("menu opened", find(root, "shelf"));
+        assertTrue(switcher.performClick());
+        idle();
+        assertNull("second tap closes", find(root, "shelf"));
 
         clickDesc(root, "Scratchpad");
-        assertEquals("Scratchpad closes every lower bar", 0, byDescription(root, "Child notebooks").size());
+        assertEquals("scene", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertFalse(byDescription(root, "Switch notebook").get(0).isSelected());
+        assertTrue(byDescription(root, "Scratchpad").get(0).isSelected());
+        assertEquals(0, byDescription(root, "Child notebooks").size());
 
         controller.pause().stop().destroy();
     }
@@ -127,7 +127,7 @@ public class NestedNotebooksTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         idle();
-        click(root, "dating");
+        NavClicks.openNotebook(root, "dating");
         idleForPaint();
         relayout(root);
         assertEquals(1, byDescription(root, "Create new page").size());
@@ -138,7 +138,7 @@ public class NestedNotebooksTest {
         TestInk.appendCovering(repo.pages(dating.id()).get(0).paper, TestStrokes.stroke(11f, 20f));
         repo.saveInk(repo.pages(dating.id()).get(0));
 
-        click(root, "stacey");
+        NavClicks.openNotebook(root, "stacey");
         idleForPaint();
         relayout(root);
         assertEquals(1, byDescription(root, "Create new page").size());
@@ -146,26 +146,26 @@ public class NestedNotebooksTest {
         idleForPaint();
         relayout(root);
         assertNotNull("Stacey pages are on screen after switch", find(root, "1/" + repo.pages(stacey.id()).size()));
-        assertTrue(((View) find(root, "stacey").getParent()).isSelected());
-        assertFalse("Dating must not stay underlined while Stacey is open",
-                ((View) find(root, "dating").getParent()).isSelected());
+        assertEquals("stacey", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
+        assertNull("Dating is not on the compact bar while Stacey is open", find(root, "dating"));
         TestInk.appendCovering(repo.pages(stacey.id()).get(0).paper, TestStrokes.stroke(99f, 20f));
         repo.saveInk(repo.pages(stacey.id()).get(0));
         assertNotEquals(NotebookPaper.sheetId(dating.id()), NotebookPaper.sheetId(stacey.id()));
 
-        click(root, "dating");
+        NavClicks.openNotebook(root, "dating");
         idleForPaint();
         relayout(root);
-        assertTrue(((View) find(root, "dating").getParent()).isSelected());
-        assertFalse("Stacey must not stay underlined while Dating is open",
-                ((View) find(root, "stacey").getParent()).isSelected());
+        assertEquals("dating", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
+        assertNull(find(root, "stacey"));
         assertNotNull(find(root, "1/" + repo.pages(dating.id()).size()));
 
-        click(root, "stacey");
+        NavClicks.openNotebook(root, "stacey");
         idleForPaint();
         relayout(root);
-        assertTrue(((View) find(root, "stacey").getParent()).isSelected());
-        assertFalse(((View) find(root, "dating").getParent()).isSelected());
+        assertEquals("stacey", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
+        assertNull(find(root, "dating"));
         assertEquals(99f, repo.pages(stacey.id()).get(0).paper.strokes().get(0).points.get(0).x, 0.01f);
         assertEquals(11f, repo.pages(dating.id()).get(0).paper.strokes().get(0).points.get(0).x, 0.01f);
 
@@ -187,9 +187,8 @@ public class NestedNotebooksTest {
         TestInk.appendCovering(first.paper, TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
         repo.saveInk(first);
         String sourceId = repo.scratchpadPages().get(0).id;
-        clickDesc(root, "Scratchpad");
-        idle();
-        click(root, "shelf");
+        // Already on Scratchpad — re-tap would open the hierarchy menu, not reload.
+        NavClicks.openNotebook(root, "shelf");
         idle();
         relayout(root);
 
@@ -197,9 +196,7 @@ public class NestedNotebooksTest {
         List<Rect> holes = ink.penExcludes();
         View topBar = (View) byDescription(root, "Scratchpad").get(0).getParent();
         assertNotNull(cover(ink, topBar, holes));
-        List<View> childBars = byDescription(root, "Child notebooks");
-        assertEquals(1, childBars.size());
-        assertNotNull("the child bar is a hole in the pen reader", cover(ink, childBars.get(0), holes));
+        assertEquals("no child bars", 0, byDescription(root, "Child notebooks").size());
 
         clickDesc(root, "Scratchpad");
         idle();
@@ -236,7 +233,7 @@ public class NestedNotebooksTest {
         idle();
         PageInkView ink = findInk(root);
         ink.onSurface(true);
-        click(root, "resume");
+        NavClicks.openNotebook(root, "resume");
         idleForPaint();
         relayout(root);
         ink.onWindowVisibilityChanged(View.VISIBLE);
@@ -277,7 +274,7 @@ public class NestedNotebooksTest {
         idle();
         PageInkView ink = findInk(root);
         ink.onSurface(true);
-        click(root, "resume");
+        NavClicks.openNotebook(root, "resume");
         idleForPaint();
         relayout(root);
 
@@ -289,7 +286,7 @@ public class NestedNotebooksTest {
 
         clickDesc(root, "Scratchpad");
         idle();
-        click(root, "resume");
+        NavClicks.openNotebook(root, "resume");
         idleForPaint();
         relayout(root);
         scroller = pageScroller(root);
@@ -310,7 +307,7 @@ public class NestedNotebooksTest {
         ActivityController<CanvasActivity> first = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = first.get().getWindow().getDecorView();
         idle();
-        click(root, "resume");
+        NavClicks.openNotebook(root, "resume");
         idleForPaint();
         relayout(root);
         View scroller = pageScroller(root);
@@ -321,12 +318,50 @@ public class NestedNotebooksTest {
         ActivityController<CanvasActivity> second = Robolectric.buildActivity(CanvasActivity.class).setup();
         root = second.get().getWindow().getDecorView();
         idle();
-        click(root, "resume");
+        NavClicks.openNotebook(root, "resume");
         idleForPaint();
         relayout(root);
         assertEquals("prefs restore the left-behind page after a new activity",
                 height, pageScroller(root).getScrollY());
         second.pause().stop().destroy();
+    }
+
+    @Test
+    @Config(qualifiers = "w632dp-h500dp")
+    public void aShrunkPageStillOpensOnTheLastInkedPage() throws Exception {
+        Application app = ApplicationProvider.getApplicationContext();
+        BoardRepository repo = ZettelData.repository(app);
+        BoardRepository.NotebookInfo notebook = repo.createNotebook("resume");
+        // Go 7 page on a half-width surface (transfer shrink). Tall slices so
+        // the last-ink target is inside ScrollView's range (short h500 viewport).
+        assertTrue(repo.ensureSheet(notebook.id(), NotebookPaper.PAGE_WIDTH, 1521));
+        Board first = repo.createPage(notebook.id());
+        int height = first.slicePx;
+        TestInk.appendCovering(first.paper, TestStrokes.stroke(12f, 2f * height + 10f), first.id);
+        // Sync flush so the next activity opens the grown paper.
+        repo.saveInk(first);
+        idle();
+        app.getSharedPreferences("canvas", Context.MODE_PRIVATE)
+                .edit().remove("scroll_" + notebook.id()).apply();
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        NavClicks.openNotebook(root, "resume");
+        idleForPaint();
+        relayout(root);
+
+        Board p0 = repo.pages(notebook.id()).get(0);
+        assertEquals(NotebookPaper.PAGE_WIDTH, p0.paper.pageWidth);
+        assertEquals(3, repo.pages(notebook.id()).size());
+        java.lang.reflect.Field f = CanvasActivity.class.getDeclaredField("drawingArea");
+        f.setAccessible(true);
+        View area = (View) f.get(controller.get());
+        float scale = InkViewport.scaleFor(area.getWidth(), p0.paper.pageWidth);
+        assertTrue("must shrink on a narrower surface", scale < 1f);
+        assertEquals("page-space target scaled to the scroller once",
+                Math.round(2 * height * scale), pageScroller(root).getScrollY());
+        controller.pause().stop().destroy();
     }
 
     /**
@@ -337,7 +372,7 @@ public class NestedNotebooksTest {
         ActivityController<CanvasActivity> probe = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = probe.get().getWindow().getDecorView();
         idle();
-        click(root, "resume");
+        NavClicks.openNotebook(root, "resume");
         idle();
         relayout(root);
         if (repo.pages(notebookId).isEmpty()) {
@@ -371,34 +406,33 @@ public class NestedNotebooksTest {
         View root = controller.get().getWindow().getDecorView();
         idle();
 
-        assertTrue(find(root, "notes").performLongClick());
-        idle();
+        NavClicks.longPressOpenNotebook(root, "notes");
         click(root, "Place under…");
         assertNull("Place under is hierarchy menu, not snackbar", find(root, "Placing notes under…"));
         assertNull(find(root, "Confirm"));
-        // Self omitted from picker: only the standing tab named "notes" remains.
+        // Self omitted from picker; chip still reads "notes" (exclude chip from hits).
         ArrayList<TextView> notesHits = new ArrayList<>();
         collectText(root, "notes", notesHits);
-        assertEquals("cannot place under itself", 1, notesHits.size());
+        notesHits.removeIf(v -> "Switch notebook"
+                .contentEquals(String.valueOf(v.getContentDescription())));
+        assertEquals("cannot place under itself", 0, notesHits.size());
+        assertEquals("notes", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
         assertTrue(last(root, "chapter").performClick());
         idle();
 
         assertEquals(chapter.id(), repo.notebooks().stream()
                 .filter(n -> n.id().equals(notes.id())).findFirst().get().parentId());
 
-        // shelf → chapter → notes; descendants omitted from the picker (child-bar
-        // "chapter" may still show; nested "notes" is not a menu row).
-        assertTrue(find(root, "shelf").performLongClick());
-        idle();
+        // shelf → chapter → notes; descendants omitted from the picker.
+        NavClicks.longPressOpenNotebook(root, "shelf");
         click(root, "Place under…");
         ArrayList<TextView> chapterHits = new ArrayList<>();
         collectText(root, "chapter", chapterHits);
-        assertEquals("chapter only as standing child tab, not a second menu row",
-                1, chapterHits.size());
+        assertEquals("chapter not offered under shelf (descendant)", 0, chapterHits.size());
         ArrayList<TextView> notesHitsAfter = new ArrayList<>();
         collectText(root, "notes", notesHitsAfter);
         assertEquals("nested notes omitted from place-under picker", 0, notesHitsAfter.size());
-        assertNotNull("seed notebooks still offered as parents", last(root, "journal"));
+        assertNotNull("seed notebooks still offered as parents", last(root, "Notebook 2"));
 
         controller.pause().stop().destroy();
     }
@@ -416,11 +450,12 @@ public class NestedNotebooksTest {
         idle();
 
         PageInkView ink = new PageInkView(activity);
-        activity.addContentView(ink, new FrameLayout.LayoutParams(400, height - 1));
+        int width = NotebookPaper.PAGE_WIDTH;
+        activity.addContentView(ink, new FrameLayout.LayoutParams(width, height - 1));
         ink.measure(
-                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(height - 1, View.MeasureSpec.EXACTLY));
-        ink.layout(0, 0, 400, height - 1);
+        ink.layout(0, 0, width, height - 1);
         ink.onWindowVisibilityChanged(View.VISIBLE);
         ink.onSurface(true);
         idle();

@@ -64,9 +64,9 @@ Not in that list → not claimed. See [Non-guarantees](#non-guarantees).
 | `WriteBehindTest.saveReturnsAndTheUiKeepsWorkingWhileTheDiskIsStuck` | UI never waits on encode/fsync |
 | `WriteBehindTest.undoToBlankWhileTheWriteIsStuckLeavesNoInkBehind` | Stuck write ≠ resurrection |
 | `WriteBehindTest.deletingAPageWhileItsWriteIsStuckKeepsItDeleted` | Same for delete |
-| `WriteBehindTest.pushOnlySendsInkThatIsOnDisk` | Push ⊆ disk |
-| `WriteBehindTest.aPullNeverOverwritesAnEditStillBeingWritten` | Pull skips dirty |
-| `ConflictTest.newerRemoteEditWinsAndLocalInkBecomesHiddenCopy` | LWW keeps loser ink |
+| `WriteBehindTest.pushOnlySendsLogThatIsOnDisk` | Push ⊆ disk |
+| `InkLogApplyTest.holdFlushBlocksEqualLengthReplaceOnly` / `LiveWriterInkPolicyTest.*` | Pull skips held / live sheets |
+| `ConflictTest.newerRemoteLogWinsAndLocalLogBecomesHiddenCopy` | LWW keeps loser ink |
 | `server/test/unit/lww.test.ts` — `shelves the other log whole and does not split it` | Log atomicity |
 
 ### Kill / crash windows (honest)
@@ -106,8 +106,26 @@ WorkManager → push (disk), then pull (skips `holdFlush` sheets).
 | `PageMoveScratchpadToSubNotebookTest.saveInkFlushBeforeDestPersistCannotDropLastScratchpadPage` | holdFlush vs saveInk |
 | `PageMoveScratchpadToSubNotebookTest.syncPullDuringHeldCrossNotebookMoveCannotDropPage` | holdFlush vs pull |
 | `PageMoveScratchpadToSubNotebookTest.placeIntoHomePageChildIgnoresStaleParentMidlineTarget` | Explicit dest notebook |
-| `MovePageTearTest.densePageMovesAtomicallyOntoDoodles` | Dense atomicity |
-| `MovePageTearTest.appendMovedFailureRollsBackDestinationAndTearMoveRestoresSource` | Failure → restore source |
+| `MovePageTearTest.densePageMovesAtomicallyOntoDoodles` / `PageReorderTest.densePlacePageBeforeKeepsEveryStroke` | Dense atomicity |
+| `PageDeleteTest.*` / `WriteBehindTest.deletingAPageWhileItsWriteIsStuckKeepsItDeleted` | Delete tears one slice; Undo restores; sync waits for commit |
+
+### Notebook tree (a notebook that cannot be reached looks lost)
+
+Stored truth is each live `notebooks` row's `parent_id` + fractional `position`. Everything else is derived by three small pieces, each with a one-line argument:
+
+- **One tree rule** — `RoomBoardRepository.shownParent`: a notebook is shown under its stored parent when that parent is live and the notebook is not above it; otherwise at top level. Shown parents cannot loop (a member of a loop is above its own parent, so it reads as top level), so they form a forest with exactly one place per live notebook, whatever sync left in the pointers. `notebooks()` reports these parents; the menu is a plain group-by on them.
+- **One write** — `placeNotebook(id, parent, before)`, called by Make top-level, Place under… and the menu drag. It refuses exactly the slots the menu never offers (`parent` gone, or shown at/below `id`, or `before` not shown under `parent`) and reads the slot from the shown siblings, so a slot the menu lists is a slot the write accepts. Then it writes `id`'s row (parent + fractional position) and, only when stored pointers still lead from `parent` up to `id` — which, since the shown chain does not, means a loop whose one ignored pointer sits on that chain — sets that pointer to the top level it already shows at. After that the stored chain from `parent` ends where the shown chain does, so `id` shows in the requested slot: the result is where the mark was. All rows go in one transaction; refusals are pure reads; a slot the notebook already shows in writes nothing (so a pointer to a parent that has not arrived yet still counts when it does). Ink is keyed by notebook id, so no tree write can touch a page.
+- **One gesture state** — `NotebookDrag.slot`: where a release now would file the held notebook, or null for nowhere (outside the panel, own subtree). The mark on screen and the release's `placeNotebook` call are both read from it, so what is marked is what is written. The hold is ended before the menu is rebuilt, so the framework's follow-up CANCEL meets nothing held and every end of a hold rebuilds the menu exactly once.
+
+| Test | Claim |
+| --- | --- |
+| `NotebookManagementTest.danglingAndLoopingParentsShowAtTopLevelAndAnyDropRepairsThem` | Dangling and looping pointers read as top level; a drop before/into such a notebook works as shown, including a loop member into its mate (the mate's ignored pointer is cut); a same-slot drop keeps a dangling pointer; nothing is ever listed twice or hidden |
+| `NotebookManagementTest.refusedPlacesLeaveEveryRowUntouched` | Every refusal leaves parent / position / updatedAt of every row byte-identical |
+| `NotebookManagementTest.placeReordersAmongSiblingsWithOneFractionalWrite` | One row write; siblings untouched |
+| `NotebookDragReorderTest.dropOnSelfOrOwnDescendantWritesNothing` / `releaseOutsideThePanelOrACancelWritesNothing` | A null slot is not a drop |
+| `NotebookDragReorderTest.draggingTheOpenNotebookKeepsItOpenWithItsPages` | Tree write never touches ink |
+| `NotebookDragReorderTest.notebooksWithDanglingOrLoopingParentsAreListedAtTopLevelAndAreValidTargets` | The menu shows the repository's forest and every listed slot takes a drop |
+| `NotebookDragReorderTest.oneTapDismissesTheMenuAfterADrop` (+ every release in that suite) | After any end of a hold there is exactly one menu, and the outside tap or chip closes it (v192 stacked a second, unclosable copy) |
 
 ---
 
@@ -144,7 +162,7 @@ Safe Play cutover requires **all of**: Boox **Prepare transfer** under Google G,
 | `server/test/unit/lww.test.ts` — `rejects untouched seed placeholders that would clobber a server notebook` | No seed clobber |
 | `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty` | Caught-up honesty |
 | `NotebookManagementTest.seedsLoseToAnyRealEditFromAnotherDevice` | Seeds lose to real data |
-| `ConflictTest.missingBlobStaysQueued` | Missing ink ≠ silent drop |
+| `ConflictTest.missingLogBlobStaysQueued` | Missing ink ≠ silent drop |
 | Integration roundtrip — loser ink kept as hidden copy | LWW safety net |
 
 ---
@@ -182,7 +200,7 @@ Orders of magnitude for **one notebook** (Scratchpad counts). “Strokes” = in
 | **~1 000 pages** or dense ink (log ~10–20 MB; prod Scratchpad ~14 MB) | **Degrades** — full log + stroke list resident; multiple opened notebooks stack | **OK for Prepare/push heap** (streamed PUT) — still pays full upload time; pull holds one ~14 MB `byte[]` | **Degrades** — paper lasso/erase O(all strokes); may hitch on lift | **Degrades** — tear/appendMoved copies grow with density + log size; still prefer both-intact over drop | **Mostly OK** — 3 bitmaps; dense-page rebuild O(page strokes) | **Degrades** — whole-log re-upload each change; minutes possible on slow links |
 | **~10 000 pages** or log tens of MB→100 MB+ | **Likely fail / severe degrade** — open/replay + retained sheets vs ~256 MB heap | **Push path OK-ish** (stream); **open / pull / flush still OOM risk** when a full `byte[]` + stroke list + copies coexist | **Degrades → unusable** — O(n) walks on huge stroke lists | **Fail risk** — large intermediate arrays during tear/rewrite | Open/replay may OOM before UI settles | Drain can take very long; process may die on flush/pull before `outbox == 0` |
 
-**Beyond:** no compaction/GC of notebook logs; append-only `.zdl` only grows. Splitting Scratchpad / archiving pages is an operational mitigation, not a product guarantee.
+**Beyond:** the append-only `.zdl` only grows between runs of Settings → **Compact & back-up to cloud** (v195, manual; sidecar + proven-equal swap, see [compact-backup.md](compact-backup.md)); there is no automatic GC. Splitting Scratchpad / archiving pages remains an operational mitigation, not a product guarantee.
 
 ### Guaranteed vs degrades vs fails (scale)
 

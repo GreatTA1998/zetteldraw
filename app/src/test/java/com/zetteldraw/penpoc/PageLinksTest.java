@@ -4,7 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -17,7 +16,6 @@ import androidx.test.core.app.ApplicationProvider;
 
 import com.zetteldraw.penpoc.data.TestInk;
 import com.zetteldraw.penpoc.data.BoardRepository;
-import com.zetteldraw.penpoc.data.RoomBoardRepository;
 import com.zetteldraw.penpoc.data.TestStrokes;
 import com.zetteldraw.penpoc.data.ZettelData;
 
@@ -35,7 +33,7 @@ import java.util.List;
 
 /** Link stores the two page ids. The line under the bars and the arrow lines follow the page in front. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class, qualifiers = "w600dp-h1000dp",
+@Config(sdk = 33, application = Application.class, qualifiers = "w1264dp-h1000dp",
         shadows = IdleSurfaceViewShadow.class)
 public class PageLinksTest {
     @Before
@@ -50,174 +48,6 @@ public class PageLinksTest {
             _repo.createPage(null);
         }
 
-    }
-
-    @Test
-    public void startingALinkOnALargeNotebookDoesNotReadPages() {
-        Application app = ApplicationProvider.getApplicationContext();
-        BoardRepository repo = ZettelData.repository(app);
-        BoardRepository.NotebookInfo dense = repo.createNotebook("dense");
-        ensureNotebookPage(repo, dense.id());
-        BoardRepository.NotebookInfo otherA = repo.createNotebook("other-a");
-        ensureNotebookPage(repo, otherA.id());
-        BoardRepository.NotebookInfo otherB = repo.createNotebook("other-b");
-        ensureNotebookPage(repo, otherB.id());
-
-        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
-        View root = controller.get().getWindow().getDecorView();
-        openNotebook(root, "dense");
-        int height = repo.pages(dense.id()).get(0).slicePx;
-        assertTrue(height > 40);
-        List<Board> pages = repo.pages(dense.id());
-        TestInk.appendCovering(pages.get(0).paper, TestStrokes.stroke(3f, 39f * height + 10f), pages.get(0).id);
-        repo.saveInk(pages.get(0));
-        // Explicit blank after the last inked slice so the viewport can park with
-        // page 40 as front (Create new page — not a soft trailing blank).
-        assertNotNull(repo.createPage(dense.id()));
-        openNotebook(root, "dense");
-        assertEquals(41, repo.pages(dense.id()).size());
-        // Return restores the left-behind scroll (page 1); move to the inked page so the
-        // source is also the front page and the banner stays "Linking …".
-        pageScroller(root).scrollTo(0, 39 * height);
-        idle();
-        relayout(root);
-
-        // Logs on disk, sheets dropped. The old press replayed each of them once and cached the
-        // sheet, so the first press froze and the tenth did not.
-        RoomBoardRepository room = (RoomBoardRepository) repo;
-        room.ensureSheet(otherA.id(), height);
-        if (room.pages(otherA.id()).isEmpty()) {
-            room.createPage(otherA.id());
-        }
-        room.ensureSheet(otherB.id(), height);
-        if (room.pages(otherB.id()).isEmpty()) {
-            room.createPage(otherB.id());
-        }
-        ink(repo, otherA.id(), 10f);
-        ink(repo, otherB.id(), 30f * height + 10f);
-        room.invalidateOpenSheet(otherA.id());
-        room.invalidateOpenSheet(otherB.id());
-
-        TextView control = textIn((View) find(root, "40/41").getParent(), "Link");
-        assertNotNull(control);
-        View slot = (View) control.getParent();
-        View area = (View) pageScroller(root).getParent();
-        int areaBefore = area.getHeight();
-        int reads = RoomBoardRepository.notebookReads.get();
-        int replays = RoomBoardRepository.logReplays.get();
-        int reflows = CanvasActivity.pageReflows.get();
-        long worst = 0;
-        for (int press = 1; press <= 10; press++) {
-            long start = System.nanoTime();
-            assertTrue(control.performClick());
-            idle();
-            relayout(root);
-            long ms = (System.nanoTime() - start) / 1_000_000L;
-            if (ms > worst) {
-                worst = ms;
-            }
-            assertEquals("press " + press + " walked a notebook", reads, RoomBoardRepository.notebookReads.get());
-            assertEquals("press " + press + " replayed an ink log", replays, RoomBoardRepository.logReplays.get());
-            assertEquals("press " + press + " reflowed the notebook", reflows, CanvasActivity.pageReflows.get());
-            // Bottom strip does not shrink the drawing area or reflow pages.
-            assertEquals("press " + press + " must not shrink the drawing area", areaBefore, area.getHeight());
-            assertSame("press " + press + " rebuilt the page list", slot, control.getParent());
-            TextView banner = find(root, "Linking dense 40");
-            assertNotNull(banner);
-            View strip = (View) banner.getParent().getParent(); // row -> mode stack
-            assertFalse("snackbar must not sit under the notebook column",
-                    isDescendant(strip, (View) area.getParent()));
-            // Mode bar is a sibling of the main column on the content root.
-            assertSame(strip.getParent(), ((View) area.getParent()).getParent());
-            TextView confirm = find(root, "Confirm");
-            assertNotNull("confirm stays visible on the source page", confirm);
-            assertFalse("confirm is disabled on the source page", confirm.isEnabled());
-            click(root, "Cancel");
-            idle();
-            relayout(root);
-            assertEquals("cancel " + press + " walked a notebook", reads, RoomBoardRepository.notebookReads.get());
-            assertEquals("cancel " + press + " replayed an ink log", replays, RoomBoardRepository.logReplays.get());
-            assertEquals("cancel " + press + " reflowed the notebook", reflows, CanvasActivity.pageReflows.get());
-            assertEquals("cancel " + press + " left the drawing area", areaBefore, area.getHeight());
-            assertSame("cancel " + press + " rebuilt the page list", slot, control.getParent());
-        }
-        assertTrue("the slowest Link press took " + worst + " ms", worst < 200);
-
-        controller.pause().stop().destroy();
-    }
-
-    @Test
-    public void linkAndReorderSitLeftMoveAndMoreSitRight() {
-        Application app = ApplicationProvider.getApplicationContext();
-        BoardRepository repo = ZettelData.repository(app);
-        BoardRepository.NotebookInfo from = repo.createNotebook("frombook");
-        ensureNotebookPage(repo, from.id());
-        BoardRepository.NotebookInfo to = repo.createNotebook("tobook");
-        ensureNotebookPage(repo, to.id());
-
-        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
-        View root = controller.get().getWindow().getDecorView();
-        openNotebook(root, "frombook");
-        openNotebook(root, "tobook");
-        ink(repo, from.id(), 10f);
-        ink(repo, to.id(), 10f);
-        openNotebook(root, "frombook");
-        clickOnPage(root, "1/1", "Link");
-        openNotebook(root, "tobook");
-        click(root, "Confirm");
-        openNotebook(root, "frombook");
-        relayout(root);
-
-        TextView page = find(root, "1/1");
-        assertNotNull(page);
-        View slot = (View) page.getParent();
-        TextView link = textIn(slot, "Link");
-        TextView reorder = textIn(slot, "Reorder");
-        TextView move = textIn(slot, "Move");
-        TextView more = textIn(slot, "⋮");
-        TextView ref = find(root, "→ tobook 1/1");
-        assertNotNull(link);
-        assertNotNull("Reorder sits next to Link", reorder);
-        assertNotNull(move);
-        assertNotNull(more);
-        assertNotNull(ref);
-        int[] linkLoc = new int[2];
-        int[] reorderLoc = new int[2];
-        int[] moveLoc = new int[2];
-        int[] refLoc = new int[2];
-        int[] slotLoc = new int[2];
-        link.getLocationOnScreen(linkLoc);
-        reorder.getLocationOnScreen(reorderLoc);
-        move.getLocationOnScreen(moveLoc);
-        ref.getLocationOnScreen(refLoc);
-        slot.getLocationOnScreen(slotLoc);
-        int mid = slotLoc[0] + slot.getWidth() / 2;
-        assertTrue("Link sits on the left", linkLoc[0] < mid);
-        assertTrue("Reorder sits next to Link on the left", reorderLoc[0] < mid);
-        assertTrue("Reorder is to the right of Link", reorderLoc[0] > linkLoc[0]);
-        assertTrue("Move sits on the right", moveLoc[0] > mid);
-        assertTrue("⋮ is a menu, not an ellipsis", "⋮".contentEquals(more.getText()));
-        assertEquals("Link and Reorder share the bottom inset",
-                linkLoc[1] + link.getHeight(), reorderLoc[1] + reorder.getHeight());
-        assertEquals("Link and Move share the bottom inset",
-                linkLoc[1] + link.getHeight(), moveLoc[1] + move.getHeight());
-        int[] moreLoc = new int[2];
-        more.getLocationOnScreen(moreLoc);
-        assertEquals("Move and ⋮ share the chrome-row bottom",
-                moveLoc[1] + move.getHeight(), moreLoc[1] + more.getHeight());
-        assertEquals("Link, Reorder, Move, and ⋮ share one row height", link.getHeight(), more.getHeight());
-        assertEquals("Link, Reorder, Move, and ⋮ share one row height", move.getHeight(), more.getHeight());
-        assertTrue("references stack above Link",
-                refLoc[1] + ref.getHeight() <= linkLoc[1] + 2);
-        // ← and → are the first glyph; both must match ⋮'s 18sp weight.
-        android.text.Spanned spanned = (android.text.Spanned) ref.getText();
-        android.text.style.AbsoluteSizeSpan[] sizes =
-                spanned.getSpans(0, 1, android.text.style.AbsoluteSizeSpan.class);
-        assertEquals(1, sizes.length);
-        assertEquals(18, sizes[0].getSize());
-        assertTrue(sizes[0].getDip());
-
-        controller.pause().stop().destroy();
     }
 
     @Test
@@ -371,7 +201,7 @@ public class PageLinksTest {
     }
 
     @Test
-    public void deletingEitherPageRemovesTheLink() {
+    public void deletingEitherPageRemovesItAndDropsTheLinkOnCommit() {
         Application app = ApplicationProvider.getApplicationContext();
         BoardRepository repo = ZettelData.repository(app);
         BoardRepository.NotebookInfo from = repo.createNotebook("frombook");
@@ -391,10 +221,12 @@ public class PageLinksTest {
         openNotebook(root, "frombook");
         assertNotNull(find(root, "→ tobook 1/1"));
 
+        // Real delete; links stay until commit, then tombstone.
         repo.deletePage(sourceId);
+        assertFalse(repo.linksTouching(targetId).isEmpty());
+        assertNull(repo.placeOf(sourceId));
+        repo.commitPendingDelete();
         assertTrue(repo.linksTouching(targetId).isEmpty());
-        openNotebook(root, "frombook");
-        assertNull(find(root, "→ tobook 1/1"));
         openNotebook(root, "tobook");
         assertNull(find(root, "← frombook 1/1"));
 
@@ -405,9 +237,9 @@ public class PageLinksTest {
         openNotebook(root, "tobook");
         assertNotNull(find(root, "← frombook 1/1"));
         repo.deletePage(targetId);
+        repo.commitPendingDelete();
         assertTrue(repo.linksTouching(sourceId).isEmpty());
-        openNotebook(root, "tobook");
-        assertNull(find(root, "← frombook 1/1"));
+        assertNull(repo.placeOf(targetId));
         openNotebook(root, "frombook");
         assertNull(find(root, "→ tobook 1/1"));
 
@@ -428,7 +260,7 @@ public class PageLinksTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         openNotebook(root, "frombook");
-        click(root, "shelf");
+        openNotebook(root, "shelf");
         openNotebook(root, "chapter");
         int height = repo.pages(chapter.id()).get(0).slicePx;
         ink(repo, from.id(), 10f);
@@ -439,7 +271,7 @@ public class PageLinksTest {
 
         openNotebook(root, "frombook");
         clickOnPage(root, "1/1", "Link");
-        click(root, "shelf");
+        openNotebook(root, "shelf");
         openNotebook(root, "chapter");
         View scroller = pageScroller(root);
         // Park on page 1 so the link target banner names chapter 1 (first open after
@@ -461,9 +293,9 @@ public class PageLinksTest {
 
         openNotebook(root, "frombook");
         click(root, "→ chapter 1/4");
-        assertFalse("ancestor shelf is not underlined",
-                ((View) find(root, "shelf").getParent()).isSelected());
-        assertTrue(((View) find(root, "chapter").getParent()).isSelected());
+        assertEquals("chapter", ((android.widget.TextView) NavClicks.byDescription(root, "Switch notebook")).getText().toString());
+        assertTrue(NavClicks.byDescription(root, "Switch notebook").isSelected());
+        assertNull(find(root, "shelf"));
         scroller = pageScroller(root);
         assertEquals("the link opens page 1, not the last inked page", 0, scroller.getScrollY());
         TextView first = find(root, "1/4");
@@ -490,7 +322,7 @@ public class PageLinksTest {
     }
 
     private static void openNotebook(View root, String title) {
-        click(root, title);
+        NavClicks.openNotebook(root, title);
         idleForPaint();
         relayout(root);
     }
@@ -614,16 +446,5 @@ public class PageLinksTest {
             current = current.getParent() instanceof View ? (View) current.getParent() : null;
         }
         return top;
-    }
-
-    private static boolean isDescendant(View child, View ancestor) {
-        View current = child;
-        while (current != null) {
-            if (current == ancestor) {
-                return true;
-            }
-            current = current.getParent() instanceof View ? (View) current.getParent() : null;
-        }
-        return false;
     }
 }

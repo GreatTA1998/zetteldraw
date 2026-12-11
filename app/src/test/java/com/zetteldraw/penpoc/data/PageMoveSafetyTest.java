@@ -162,8 +162,7 @@ public class PageMoveSafetyTest {
         Board s2 = inkNearBottom(null, "b");
         Board s3 = inkNearBottom(null, "c");
         repo.deletePage(s1.id);
-        // paper is now [s2, s3]; cache still says s2.sliceIndex == 1 (s3's ink).
-        assertEquals(1, s2.sliceIndex);
+        // paper is now [s2, s3].
         assertEquals(s3.id, s2.paper.sliceId(1));
         assertFalse("s2 still has its own ink at paper[0]", s2.isBlank());
         assertTrue(s2.paper.containsInk(0));
@@ -187,11 +186,11 @@ public class PageMoveSafetyTest {
         assertEquals(1, s2.sliceIndex);
         assertEquals(2, s3.sliceIndex);
         repo.deletePage(s1.id);
-        // Cache still holds s2.sliceIndex == 1, but paper is now [s2, s3].
-        // Old code tore paper[1] (s3) and the last/neighbor page vanished.
-        assertEquals("stale sliceIndex still says 1", 1, s2.sliceIndex);
+        // Paper is now [s2, s3]. Old code tore by a stale cached sliceIndex (paper[1]
+        // = s3) and the neighbor page vanished; Move must resolve by page id.
         assertEquals(s2.id, s2.paper.sliceId(0));
         assertEquals(s3.id, s2.paper.sliceId(1));
+        s2.sliceIndex = 1;
 
         repo.placePageBefore(s2.id, anchor.id);
 

@@ -6,9 +6,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 
 /**
  * App-private Ready ink files: {@code <dir>/<sheetId>.zdl}.
@@ -37,6 +39,23 @@ public class InkFileStore {
             out.getFD().sync();
         }
         return tmp;
+    }
+
+    /** Stream-write a sidecar; hash from disk — never a second full-body heap array. */
+    public Staged stageDigested(String id, String tag, StreamWriter writer) throws IOException {
+        File tmp = new File(dir, id + "." + tag + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            writer.writeTo(out);
+            out.getFD().sync();
+        }
+        return new Staged(tmp, sha256File(tmp), fitLength(tmp));
+    }
+
+    public interface StreamWriter {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
+    public record Staged(File file, String sha256, int length) {
     }
 
     public void commitTo(File staged, File target) throws IOException {
@@ -70,6 +89,40 @@ public class InkFileStore {
     }
 
     /**
+     * True when the log's bytes contain {@code text} (a page id) — streamed,
+     * nothing kept, so asking every closed notebook costs no heap.
+     */
+    public boolean logMentions(String sheetId, String text) throws IOException {
+        File log = logFile(sheetId);
+        if (!log.isFile()) {
+            return false;
+        }
+        byte[] buf = new byte[64 * 1024];
+        int carry = 0;
+        try (InputStream in = new FileInputStream(log)) {
+            for (int n; (n = in.read(buf, carry, buf.length - carry)) > 0; ) {
+                int end = carry + n;
+                if (new String(buf, 0, end, StandardCharsets.ISO_8859_1).contains(text)) {
+                    return true;
+                }
+                carry = Math.min(text.length() - 1, end);
+                System.arraycopy(buf, end - carry, buf, 0, carry);
+            }
+        }
+        return false;
+    }
+
+    /** This sheet's quarantined logs ({@link #quarantineLog} / {@link #quarantineCopy}), newest first. */
+    public File[] quarantined(String sheetId) {
+        File[] parked = dir.listFiles((d, name) -> name.startsWith(sheetId + ".zdl.corrupt."));
+        if (parked == null) {
+            return new File[0];
+        }
+        Arrays.sort(parked, (a, b) -> b.getName().compareTo(a.getName()));
+        return parked;
+    }
+
+    /**
      * Moves a bad {@code .zdl} aside so open can heal without deleting ink.
      * Returns the quarantine path, or null when there was nothing to move.
      */
@@ -85,6 +138,25 @@ public class InkFileStore {
         return dest;
     }
 
+    /**
+     * Copies current bytes aside before an in-place heal rewrite (keeps the
+     * preimage without removing the live {@code .zdl}).
+     */
+    public File quarantineCopy(String sheetId, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return null;
+        }
+        File dest = new File(dir, sheetId + ".zdl.corrupt." + System.currentTimeMillis());
+        try {
+            commitTo(stage(sheetId, "corrupt", bytes), dest);
+            return dest;
+        } catch (IOException e) {
+            //noinspection ResultOfMethodCallIgnored
+            dest.delete();
+            return null;
+        }
+    }
+
     public void discard(File staged) {
         if (staged != null) {
             //noinspection ResultOfMethodCallIgnored
@@ -93,15 +165,11 @@ public class InkFileStore {
     }
 
     /** Null when missing. */
-    private static byte[] readFile(File file) throws IOException {
+    static byte[] readFile(File file) throws IOException {
         if (!file.exists()) {
             return null;
         }
-        long length = file.length();
-        if (length < 0 || length > Integer.MAX_VALUE) {
-            throw new IOException("ink file too large " + file);
-        }
-        byte[] buf = new byte[(int) length];
+        byte[] buf = new byte[fitLength(file)];
         try (FileInputStream in = new FileInputStream(file)) {
             int read = 0;
             while (read < buf.length) {
@@ -113,6 +181,12 @@ public class InkFileStore {
             }
         }
         return buf;
+    }
+
+    private static int fitLength(File file) throws IOException {
+        long length = file.length();
+        if (length < 0 || length > Integer.MAX_VALUE) throw new IOException("ink file too large " + file);
+        return (int) length;
     }
 
     public static String sha256(byte[] bytes) {
@@ -129,9 +203,7 @@ public class InkFileStore {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[64 * 1024];
             try (InputStream in = new DigestInputStream(new FileInputStream(file), digest)) {
-                while (in.read(buf) >= 0) {
-                    // digest updated by DigestInputStream
-                }
+                while (in.read(buf) >= 0) { /* DigestInputStream updates digest */ }
             }
             return toHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
@@ -145,8 +217,7 @@ public class InkFileStore {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[64 * 1024];
             try (InputStream in = new FileInputStream(file)) {
-                int n;
-                while ((n = in.read(buf)) > 0) {
+                for (int n; (n = in.read(buf)) > 0; ) {
                     digest.update(buf, 0, n);
                     out.write(buf, 0, n);
                 }
@@ -157,7 +228,8 @@ public class InkFileStore {
         }
     }
 
-    private static String toHex(byte[] digest) {
+    /** Hex of a raw digest (package — Compact fixed-point). */
+    static String toHex(byte[] digest) {
         StringBuilder hex = new StringBuilder(digest.length * 2);
         for (byte b : digest) {
             hex.append(Character.forDigit((b >> 4) & 0xf, 16));

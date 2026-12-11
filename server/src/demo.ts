@@ -252,6 +252,7 @@ export function demoLibrary(): DemoLibrary {
         created_at: BASE_TIME + n * DAY,
         updated_at: BASE_TIME + n * DAY,
         deleted_at: null,
+        archived: false,
         base_rev: 0,
       });
     }

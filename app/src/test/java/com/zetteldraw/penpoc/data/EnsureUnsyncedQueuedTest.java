@@ -50,9 +50,6 @@ public class EnsureUnsyncedQueuedTest {
         TestInk.draw(page, 7f);
         device.tick();
         repo.saveInk(page);
-        for (int i = 0; i < 40 && repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
         assertTrue(repo.outboxSize() > 0);
 
         String sheetId = NotebookPaper.sheetId(null);

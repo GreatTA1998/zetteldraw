@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type pg from "pg";
 import { listPages, listNotebooks, placesOf } from "../../src/web.js";
-import type { InkStorage } from "../../src/storage.js";
+import { MissingBlobError, type InkStorage } from "../../src/storage.js";
 import { readSliceIndex } from "../../src/zdl.js";
 
 function zdlEmptyExtend(pageId: string, height = 1407): Buffer {
@@ -47,6 +47,7 @@ describe("web Ready page list", () => {
                 created_at: 1,
                 updated_at: 2,
                 deleted_at: null,
+                archived: false,
                 rev: 1,
               },
             ],
@@ -119,6 +120,7 @@ describe("web Ready page list", () => {
                 created_at: 1,
                 updated_at: 2,
                 deleted_at: null,
+                archived: false,
                 rev: 1,
               },
             ],
@@ -214,5 +216,63 @@ describe("web Ready page list", () => {
       count: 1,
     });
     expect(queries.some((q) => q.includes("FROM boards"))).toBe(false);
+  });
+
+  it("does not swallow storage get failures as empty pages", async () => {
+    const notebookId = "11111111-1111-1111-1111-111111111111";
+    // Unique hash — process-local sliceIndexByHash must not hit an earlier Ready fixture.
+    const hash = "11".repeat(32);
+    const pool = {
+      query: async (sql: string) => {
+        if (sql.includes("FROM notebooks n WHERE n.id")) {
+          return {
+            rows: [
+              {
+                id: notebookId,
+                title: "missing blob",
+                position: "a0",
+                parent_id: null,
+                created_at: 1,
+                updated_at: 2,
+                deleted_at: null,
+                archived: false,
+                rev: 1,
+              },
+            ],
+          };
+        }
+        if (sql.includes("FROM notebook_logs")) {
+          return {
+            rows: [
+              {
+                id: "log1",
+                notebook_id: notebookId,
+                ink_hash: hash,
+                ink_bytes: 12,
+                slice_height: 1407,
+                conflict_of: null,
+                created_at: 1,
+                updated_at: 9,
+                deleted_at: null,
+                rev: 3,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    } as unknown as pg.Pool;
+
+    const storage: InkStorage = {
+      has: async () => false,
+      put: async () => {},
+      get: async () => {
+        throw new MissingBlobError(hash);
+      },
+    };
+
+    await expect(listPages(pool, notebookId, { kind: "user", userId: "u1" }, storage)).rejects.toBeInstanceOf(
+      MissingBlobError,
+    );
   });
 });

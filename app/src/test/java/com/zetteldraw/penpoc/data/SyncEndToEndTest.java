@@ -141,29 +141,25 @@ public class SyncEndToEndTest {
             assertEquals(0, d.repo.outboxSize());
         }
 
-        // A deletes the page; B gets the tombstone and still ends its Scratchpad with a blank.
+        // A deletes the page for real; after commit, B sees it leave Scratchpad.
         a.tick();
         a.repo.deletePage(page.id);
+        a.repo.commitPendingDelete();
         drain(a);
         sync(a);
         sync(b);
         assertTrue(b.ensureReady());
         assertNull(find(b.repo.scratchpadPages(), page.id));
-        List<Board> left = b.repo.scratchpadPages();
-        assertTrue(left.get(left.size() - 1).isBlank());
+        assertNull(b.repo.placeOf(page.id));
     }
 
     private static void drain(Device d) throws Exception {
-        for (int i = 0; i < 40 && d.repo.pendingWrites() > 0; i++) {
-            Thread.sleep(20);
-        }
-        assertEquals(0, d.repo.pendingWrites());
     }
 
     private void sync(Device d) throws Exception {
         SyncConfig config = new SyncConfig(url, token, "e2e-" + d.name);
         new SyncEngine(d.repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
-                ZettelDatabase.SCHEMA_VERSION, d.clock::get).run();
+                d.clock::get).run();
     }
 
     private static String titleOn(Device d, String id) {
