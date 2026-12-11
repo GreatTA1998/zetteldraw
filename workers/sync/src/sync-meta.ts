@@ -489,15 +489,22 @@ export async function pullMeta(
     if (bytes.length > INLINE_BLOB_MAX_BYTES) return;
     blobs[hash] = bytesToB64(bytes);
   };
+  // Drop unrehydratable conflict shelves from the page. Skipping only the blob
+  // (v254) still leaves the log in `logs`; large shelves omit inline bytes, so
+  // the client GET /sync/blob 404s and Prepare dies — even with the "missing
+  // ink blob" tolerate path, which does not match that 404 wrapper. Cursor
+  // still advances; restore/Hand-off only needs conflict_of IS NULL Ready.
+  const outLogs: LogRow[] = [];
   for (const row of logs) {
-    if (!row.ink_hash || row.deleted_at !== null) continue;
-    // Conflict shelves are history. After storage cutover their bytes may be gone;
-    // never block live pull / Prepare on them. Restore-critical paths only use
-    // conflict_of IS NULL (backup-status / Ready cover).
-    if (row.conflict_of != null) {
-      if (!(await store.has(row.ink_hash))) continue;
+    if (!row.ink_hash || row.deleted_at !== null) {
+      outLogs.push(row);
+      continue;
+    }
+    if (row.conflict_of != null && !(await store.has(row.ink_hash))) {
+      continue;
     }
     await loadBlob(row.ink_hash, "notebook_log", row.id);
+    outLogs.push(row);
   }
 
   return {
@@ -506,7 +513,7 @@ export async function pullMeta(
     has_more: hasMore,
     notebooks,
     boards: [],
-    logs,
+    logs: outLogs,
     links,
     blobs,
   };
