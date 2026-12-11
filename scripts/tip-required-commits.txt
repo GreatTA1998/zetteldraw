@@ -14,3 +14,4 @@ dc2498b5c138147e0968a45592d5260ff7f04e0b  # #89 BlobStore delete S3
 eeb2d98884ff80fa08b57bf7e43d262f4f49d1f0  # #90 ZDL single source
 3e92425dd9efb23707a721f56c951b8fe404f526  # #92 Prepare progress naming
 7e5afc9d44bf42bd6a7079c9ab608c41973b065e  # #54 RLS page_links / account_migrations
+589a87320383b543b020a41766218fcc2d37dd2d  # v258 Worker Prepare held_logs/tombstone
