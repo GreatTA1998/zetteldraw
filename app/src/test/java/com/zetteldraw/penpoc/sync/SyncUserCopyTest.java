@@ -76,15 +76,16 @@ public class SyncUserCopyTest {
         assertTrue(SyncUserCopy.restoreWriterBlock(ctx,
                         "This device is not the live writer. Prepare transfer, then Hand off on the web.")
                 .toLowerCase().contains("hand off"));
-        assertTrue(SyncUserCopy.restoreNextStepForBlock(ctx).toLowerCase().contains("hand off"));
-        assertFalse(SyncUserCopy.restoreNextStepForBlock(ctx).toLowerCase().contains("clear"));
+        String nextBlock = SyncUserCopy.restoreNextStepForBlock(ctx).toLowerCase();
+        assertTrue(nextBlock.contains("hand off"));
+        assertTrue("copy must warn against wipe", nextBlock.contains("do not clear"));
         assertTrue(SyncUserCopy.restoreFailure(ctx, new SocketTimeoutException("Read timed out"))
                 .toLowerCase().contains("timed out"));
         assertTrue(SyncUserCopy.restoreFailure(ctx,
                         new IOException("downloaded blob hash mismatch for abc"))
                 .toLowerCase().contains("hash"));
-        String nextNet = SyncUserCopy.restoreNextStep(ctx, new UnknownHostException("x"));
-        assertTrue(nextNet.toLowerCase().contains("wi"));
-        assertFalse(nextNet.toLowerCase().contains("clear"));
+        String nextNet = SyncUserCopy.restoreNextStep(ctx, new UnknownHostException("x")).toLowerCase();
+        assertTrue(nextNet.contains("wi"));
+        assertTrue("copy must warn against wipe", nextNet.contains("do not clear"));
     }
 }

@@ -86,19 +86,32 @@ public class SyncRefreshStormTest {
             if (path.startsWith("/healthz")) {
                 return "{\"ok\":true,\"schema_version\":" + ZettelDatabase.SCHEMA_VERSION + "}";
             }
+            if (path.startsWith("/sync/log-heads")) {
+                return "{\"logs\":[]}";
+            }
+            if (path.startsWith("/sync/diag")) {
+                return "{\"ok\":true}";
+            }
             if (path.startsWith("/sync/push")) {
                 return "{\"results\": []}";
             }
-            // claim-writer etc. — SyncEngine may hit these with a device token.
+            // Google restore path (CATCH_UP) — not live-writer LIVE_PUSH_ONLY.
             if (path.startsWith("/sync/claim-writer")) {
-                return "{}";
+                return "{\"ok\":true}";
             }
             long since = Long.parseLong(path.replaceAll(".*since=(\\d+).*", "$1"));
             return pullLogPage(since).toString();
         });
-        SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d");
+        SyncConfig config = new SyncConfig(
+                "http://127.0.0.1:" + server.port(),
+                "",
+                "ya29.test-access",
+                "t@example.com",
+                "sub",
+                true,
+                "device-test");
         new SyncEngine(repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
-                System::currentTimeMillis).run();
+                System::currentTimeMillis).run(line -> {});
 
         assertEquals("one UI turn for the whole pass, not one per pulled page", 1, uiQueue.size());
         runUi();
