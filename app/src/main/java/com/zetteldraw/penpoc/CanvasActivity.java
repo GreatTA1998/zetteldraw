@@ -3083,6 +3083,7 @@ public final class CanvasActivity extends Activity {
         CheckBox bold = new CheckBox(this);
         bold.setText(R.string.settings_ui_bold);
         bold.setTextColor(Color.BLACK);
+        bold.setButtonTintList(ColorStateList.valueOf(Color.BLACK));
         bold.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         bold.setChecked(UiScale.bold(this));
         bold.setMinHeight(dp(44));
