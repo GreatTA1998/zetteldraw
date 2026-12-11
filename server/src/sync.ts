@@ -363,19 +363,20 @@ export async function pull(
     }
     blobs[hash] = bytes.toString("base64");
   };
+  // Drop unrehydratable conflict shelves from the page (not just their blobs).
+  // Large conflict rows omit inline bytes; leaving the log in `logs` makes the
+  // client GET /sync/blob → 404 and fail Prepare. Cursor still advances.
+  const outLogs: LogRow[] = [];
   for (const row of logs) {
     if (!row.ink_hash || row.deleted_at !== null) {
+      outLogs.push(row);
       continue;
     }
-    // Conflict shelves are history. After storage cutover their bytes may be gone;
-    // never block live pull / Prepare on them. Restore-critical paths only use
-    // conflict_of IS NULL (backup-status / Ready cover).
-    if (row.conflict_of != null) {
-      if (!(await storage.has(row.ink_hash))) {
-        continue;
-      }
+    if (row.conflict_of != null && !(await storage.has(row.ink_hash))) {
+      continue;
     }
     await loadBlob(row.ink_hash, "notebook_log", row.id);
+    outLogs.push(row);
   }
   return {
     schema_version: schemaVersion,
@@ -383,7 +384,7 @@ export async function pull(
     has_more: hasMore,
     notebooks,
     boards: [],
-    logs,
+    logs: outLogs,
     links,
     blobs,
   };
