@@ -160,7 +160,6 @@ public record SyncConfig(
     }
 
     public static final String HANDOFF_READ_ONLY = "Hand-off in progress, read-only";
-    /** Frozen banner while the device applies the web page order before the committing claim. */
     public static final String HANDOFF_FINISHING = "Finishing Hand back…";
 
     /**

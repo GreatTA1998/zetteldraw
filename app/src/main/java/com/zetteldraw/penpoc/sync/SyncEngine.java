@@ -2,7 +2,10 @@ package com.zetteldraw.penpoc.sync;
 
 import android.os.Build;
 
+import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.LaunchLog;
+import com.zetteldraw.penpoc.data.NotebookPaper;
+import com.zetteldraw.penpoc.data.RoomBoardRepository;
 import com.zetteldraw.penpoc.data.SyncStore;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 
@@ -94,6 +97,7 @@ public final class SyncEngine {
     }
 
     private Result runLocked(Consumer<String> onProgress) throws IOException {
+        progress = onProgress;
         SyncDiag diag = new SyncDiag(client, config);
         client.negotiateSchema();
         Result result = new Result();
@@ -130,7 +134,7 @@ public final class SyncEngine {
             }
 
             boolean[] pulledForHandoff = {false};
-            boolean live = claimLiveWriter(result, diag, pulledForHandoff, onProgress);
+            boolean live = claimLiveWriter(result, diag, pulledForHandoff);
             fillWriterStatusIfMissing(result);
             if (live) {
                 // Legacy server fallback: if claim returned "claimed" directly without pull_required.
@@ -173,6 +177,7 @@ public final class SyncEngine {
             diag.fail("sync_failed", e, null);
             throw e;
         } finally {
+            progress = null;
             store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
             store.endRemoteBatch();
         }
@@ -199,7 +204,7 @@ public final class SyncEngine {
             store.beginRemoteBatch();
             try {
                 boolean[] pulledForHandoff = {false};
-                boolean live = claimLiveWriter(result, diag, pulledForHandoff, onProgress);
+                boolean live = claimLiveWriter(result, diag, pulledForHandoff);
                 fillWriterStatusIfMissing(result);
                 if (!live) return result;
                 if ("claimed".equals(result.claimStatus) && !pulledForHandoff[0]) {
@@ -337,11 +342,8 @@ public final class SyncEngine {
      * returns {@code pull_required} with {@code handoff_rev}, pull under {@code CLAIM_ADOPT}
      * until {@code pullCursor >= handoff_rev} before retrying {@code claim-writer} to commit.
      */
-    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff,
-                                    Consumer<String> onProgress) throws IOException {
-        if (config.accessToken().isEmpty()) {
-            return true;
-        }
+    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff) throws IOException {
+        if (config.accessToken().isEmpty()) return true;
         try {
             Long orderRev = null;
             boolean pulled = false;
@@ -350,9 +352,7 @@ public final class SyncEngine {
                 copySotFromJson(result, resp);
                 String status = resp.optString("status", "");
                 if ("pull_required".equals(status)) {
-                    if (pulled || orderRev != null) {
-                        throw new IOException("Handoff still requires pull after catch-up");
-                    }
+                    if (pulled) throw new IOException("Handoff still requires pull after catch-up");
                     long targetRev = resp.optLong("handoff_rev", 0L);
                     store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
                     diag.phase("handoff_catch_up");
@@ -365,24 +365,15 @@ public final class SyncEngine {
                     continue;
                 }
                 if ("converge_required".equals(status)) {
-                    if (orderRev != null) {
-                        throw new IOException("Hand back still requires page order after converge");
-                    }
-                    if (!resp.has("page_order_rev")) {
-                        throw new IOException("Hand back page order missing revision");
-                    }
                     long rev = resp.optLong("page_order_rev", -1L);
-                    if (rev < 0L) {
-                        throw new IOException("Hand back page order missing revision");
+                    if (orderRev != null || rev < 0L || !(store instanceof RoomBoardRepository repo)) {
+                        throw new IOException("Hand back page order cannot be applied");
                     }
-                    emit(onProgress, SyncConfig.HANDOFF_FINISHING);
+                    emit(null, SyncConfig.HANDOFF_FINISHING);
                     LaunchLog.mark(SyncConfig.HANDOFF_FINISHING);
                     diag.phase("converge");
                     try {
-                        if (!(store instanceof com.zetteldraw.penpoc.data.RoomBoardRepository repo)) {
-                            throw new IOException("Hand back needs the notebook store");
-                        }
-                        PageOrderConverge.apply(repo, resp, client::getBlob);
+                        applyPageOrder(repo, resp, client::getBlob);
                     } catch (IOException e) {
                         LaunchLog.mark("converge failed: " + e.getMessage());
                         diag.fail("converge_failed", e, null);
@@ -589,5 +580,152 @@ public final class SyncEngine {
 
     private static long msSince(long startedNanos) {
         return (System.nanoTime() - startedNanos) / 1_000_000L;
+    }
+
+    public static volatile Runnable afterConvergeOp;
+
+    public interface Blobs { byte[] get(String hash) throws IOException; }
+
+    public static void applyPageOrder(RoomBoardRepository repo, JSONObject answer, Blobs blobs) throws IOException {
+        JSONArray logs = answer.optJSONArray("logs");
+        if (logs == null) throw new IOException("Hand back page order missing logs");
+        ArrayList<JSONObject> targets = new ArrayList<>();
+        for (int i = 0; i < logs.length(); i++) {
+            JSONObject row = logs.optJSONObject(i);
+            if (row == null || row.optString("base_hash").length() != 64
+                    || !row.optString("log_id").equals(NotebookPaper.sheetId(notebookOf(row)))) {
+                throw new IOException("Hand back page order log incomplete");
+            }
+            targets.add(row);
+        }
+        targets.sort((a, b) -> a.optString("log_id").compareTo(b.optString("log_id")));
+        ArrayList<String> deleted = jsonIds(answer.optJSONArray("deleted"));
+        for (JSONObject target : targets) {
+            String logId = target.optString("log_id");
+            String base = target.optString("base_hash");
+            String notebook = notebookOf(target);
+            if (!repo.openSheetForConverge(notebook)) throw new IOException("Hand back could not open " + logId);
+            if (!base.equals(repo.localInkLogHash(logId))) installBase(repo, logId, notebook, base, blobs.get(base));
+            if (!base.equals(repo.localInkLogHash(logId))) throw new IOException("Hand back base did not install for " + logId);
+            touched();
+        }
+        HashSet<String> doomed = new HashSet<>(deleted);
+        for (JSONObject target : targets) {
+            for (Board page : repo.pages(notebookOf(target))) {
+                if (!doomed.remove(page.id)) continue;
+                if (!repo.deletePage(page.id)) throw new IOException("Hand back delete refused " + page.id);
+                repo.commitPendingDelete();
+                touched();
+            }
+        }
+        for (JSONObject target : targets) {
+            String notebook = notebookOf(target);
+            ArrayList<String> desired = jsonIds(target.optJSONArray("page_ids"));
+            ArrayList<String> current = new ArrayList<>();
+            for (Board page : repo.pages(notebook)) current.add(page.id);
+            HashSet<String> kept = longestKept(desired, current);
+            for (int i = desired.size() - 1; i >= 0; i--) {
+                if (kept.contains(desired.get(i))) continue;
+                String before = i + 1 < desired.size() ? desired.get(i + 1) : null;
+                if (!repo.placePageBefore(desired.get(i), before, notebook)) {
+                    throw new IOException("Hand back move refused " + desired.get(i));
+                }
+                touched();
+            }
+        }
+        repo.awaitInkWrites();
+        HashSet<String> sheets = new HashSet<>();
+        sheets.add(NotebookPaper.sheetId(null));
+        for (var info : repo.notebooks()) sheets.add(NotebookPaper.sheetId(info.id()));
+        for (JSONObject target : targets) {
+            String logId = target.optString("log_id");
+            sheets.add(logId);
+            List<String> disk = repo.diskPageIds(logId);
+            if (disk == null || !disk.equals(jsonIds(target.optJSONArray("page_ids")))) {
+                throw new IOException("Hand back disk order mismatch for " + logId);
+            }
+        }
+        for (String sheet : sheets) {
+            List<String> disk = repo.diskPageIds(sheet);
+            if (disk == null) continue;
+            for (String id : disk) {
+                if (deleted.contains(id)) throw new IOException("Hand back deleted page still on disk " + id);
+            }
+        }
+    }
+
+    public static HashSet<String> longestKept(List<String> desired, List<String> current) {
+        HashMap<String, Integer> at = new HashMap<>();
+        for (int i = 0; i < current.size(); i++) at.put(current.get(i), i);
+        ArrayList<String> present = new ArrayList<>();
+        int[] ranks = new int[desired.size()];
+        int n = 0;
+        for (String id : desired) {
+            Integer rank = at.get(id);
+            if (rank == null) continue;
+            present.add(id);
+            ranks[n++] = rank;
+        }
+        int[] len = new int[n];
+        int[] prev = new int[n];
+        int best = -1;
+        for (int i = 0; i < n; i++) {
+            len[i] = 1;
+            prev[i] = -1;
+            for (int j = 0; j < i; j++) {
+                if (ranks[j] < ranks[i] && len[j] + 1 > len[i]) {
+                    len[i] = len[j] + 1;
+                    prev[i] = j;
+                }
+            }
+            if (best < 0 || len[i] > len[best]) best = i;
+        }
+        HashSet<String> kept = new HashSet<>();
+        for (int i = best; i >= 0; i = prev[i]) kept.add(present.get(i));
+        return kept;
+    }
+
+    private static void installBase(RoomBoardRepository repo, String logId, String notebook,
+                                    String base, byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length == 0) throw new IOException("Hand back base blob empty for " + logId);
+        NotebookLogEntity row = new NotebookLogEntity();
+        row.id = logId;
+        row.notebookId = notebook;
+        row.inkHash = base;
+        row.inkBytes = bytes.length;
+        row.sliceHeight = 800;
+        row.updatedAt = 1L;
+        row.rev = 1L;
+        SyncStore.PullPage page = new SyncStore.PullPage();
+        page.logs.add(row);
+        page.blobs.put(base, bytes);
+        SyncStore.InkPullPolicy prev = repo.inkPullPolicy();
+        repo.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
+        try {
+            repo.applyPull(page);
+        } finally {
+            repo.setInkPullPolicy(prev);
+        }
+        if (!repo.openSheetForConverge(notebook)) throw new IOException("Hand back could not reopen " + logId);
+    }
+
+    private static String notebookOf(JSONObject row) {
+        if (row.isNull("notebook_id")) return null;
+        String raw = row.optString("notebook_id", "");
+        return raw.isEmpty() || "scratchpad".equals(raw) ? null : raw;
+    }
+
+    private static ArrayList<String> jsonIds(JSONArray array) {
+        ArrayList<String> out = new ArrayList<>();
+        if (array == null) return out;
+        for (int i = 0; i < array.length(); i++) {
+            String id = array.optString(i, "");
+            if (!id.isEmpty()) out.add(id);
+        }
+        return out;
+    }
+
+    private static void touched() {
+        if (afterConvergeOp != null) afterConvergeOp.run();
     }
 }

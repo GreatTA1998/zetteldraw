@@ -9,7 +9,6 @@ import android.app.Application;
 
 import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
-import com.zetteldraw.penpoc.sync.PageOrderConverge;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
 import com.zetteldraw.penpoc.sync.SyncEngine;
@@ -64,7 +63,7 @@ public class PageOrderConvergeTest {
 
     @After
     public void tearDown() {
-        PageOrderConverge.afterOp = null;
+        SyncEngine.afterConvergeOp = null;
         if (server != null) {
             server.close();
         }
@@ -97,7 +96,7 @@ public class PageOrderConvergeTest {
         Map<String, Integer> strokes = strokeCounts(null);
         ArrayList<String> desired = new ArrayList<>(ids);
         Collections.reverse(desired);
-        int kept = PageOrderConverge.longestKept(desired, ids).size();
+        int kept = SyncEngine.longestKept(desired, ids).size();
         assertEquals(1, kept);
         JSONObject answer = answer(List.of(target(null, desired)), List.of());
         int ops = applyCounting(answer);
@@ -161,19 +160,19 @@ public class PageOrderConvergeTest {
             reinstallSavedBases(a);
             int[] seen = {0};
             int limit = stop;
-            PageOrderConverge.afterOp = () -> {
+            SyncEngine.afterConvergeOp = () -> {
                 if (++seen[0] == limit) {
                     throw new RuntimeException("crash");
                 }
             };
             try {
-                PageOrderConverge.apply(device.repo, answer, this::blob);
+                SyncEngine.applyPageOrder(device.repo, answer, this::blob);
                 fail("crash " + stop + " did not fire");
             } catch (RuntimeException e) {
                 assertEquals("crash", e.getMessage());
             }
-            PageOrderConverge.afterOp = null;
-            PageOrderConverge.apply(device.repo, answer, this::blob);
+            SyncEngine.afterConvergeOp = null;
+            SyncEngine.applyPageOrder(device.repo, answer, this::blob);
             assertEquals(wantScratch, device.repo.diskPageIds(NotebookPaper.sheetId(null)));
             assertEquals(wantAlpha, device.repo.diskPageIds(a));
             assertFalse(onAnyDisk(deleted));
@@ -309,19 +308,19 @@ public class PageOrderConvergeTest {
 
     private int countOps(JSONObject answer) throws Exception {
         int[] ops = {0};
-        PageOrderConverge.afterOp = () -> ops[0]++;
-        PageOrderConverge.apply(device.repo, answer, this::blob);
-        PageOrderConverge.afterOp = null;
+        SyncEngine.afterConvergeOp = () -> ops[0]++;
+        SyncEngine.applyPageOrder(device.repo, answer, this::blob);
+        SyncEngine.afterConvergeOp = null;
         return ops[0];
     }
 
     private int applyCounting(JSONObject answer) throws Exception {
         int[] ops = {0};
-        PageOrderConverge.afterOp = () -> ops[0]++;
-        PageOrderConverge.apply(device.repo, answer, hash -> {
+        SyncEngine.afterConvergeOp = () -> ops[0]++;
+        SyncEngine.applyPageOrder(device.repo, answer, hash -> {
             throw new IOException("base hash already matches; blob fetch " + hash);
         });
-        PageOrderConverge.afterOp = null;
+        SyncEngine.afterConvergeOp = null;
         return ops[0];
     }
 

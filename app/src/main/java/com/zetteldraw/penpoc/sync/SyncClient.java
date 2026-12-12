@@ -290,10 +290,6 @@ public final class SyncClient {
         return claimWriter(deviceId, deviceLabel, syncedRev, null);
     }
 
-    /**
-     * {@code page_order: 1} is the capability a pre-converge APK omits.
-     * {@code pageOrderRev} is sent only after §3.7 verify for that exact revision.
-     */
     JSONObject claimWriter(String deviceId, String deviceLabel, long syncedRev, Long pageOrderRev)
             throws IOException {
         try {
