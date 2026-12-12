@@ -34,6 +34,8 @@ interface CardProps {
   /** Proxied Ready `.zdl` URL; one fetch shared across cards via paperCache. */
   inkUrl: string | null;
   onOpen: (index: number) => void;
+  onDelete?: () => void;
+  onDragPage?: (pageId: string) => void;
 }
 
 /**
@@ -47,6 +49,8 @@ export const PageCard = memo(function PageCard({
   compact,
   inkUrl,
   onOpen,
+  onDelete,
+  onDragPage,
 }: CardProps) {
   const links = page.links ?? [];
   const ref = useRef<HTMLButtonElement>(null);
@@ -64,6 +68,16 @@ export const PageCard = memo(function PageCard({
     return () => io.disconnect();
   }, [compact]);
   return (
+    <div
+      className="relative"
+      draggable={!!onDragPage}
+      onDragStart={() => onDragPage?.(page.id)}
+      onDragEnd={() => onDragPage?.("")}
+      onDragOver={(e) => {
+        if (onDragPage) e.preventDefault();
+      }}
+      onDrop={() => onDragPage?.(page.id)}
+    >
     <button
       ref={ref}
       type="button"
@@ -101,5 +115,19 @@ export const PageCard = memo(function PageCard({
         </span>
       )}
     </button>
+    {onDelete ? (
+      <button
+        type="button"
+        className="absolute right-1 top-1 z-20 rounded-sm bg-white/90 px-1 text-xs text-neutral-700"
+        aria-label={`Delete page ${index + 1}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+      >
+        Delete
+      </button>
+    ) : null}
+    </div>
   );
 });

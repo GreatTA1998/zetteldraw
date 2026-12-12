@@ -13,13 +13,16 @@ const UPSTREAM_TIMEOUT_MS = 90_000;
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
-async function forward(request: NextRequest, ctx: Ctx) {
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    return Response.json(
-      { error: "read_only", message: "The web companion cannot change notebooks or pages." },
-      { status: 405 },
-    );
-  }
+const PAGE_WRITE = /^pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder)$/;
+
+function refused() {
+  return Response.json(
+    { error: "read_only", message: "The web companion cannot change notebooks or pages." },
+    { status: 405 },
+  );
+}
+
+async function forward(request: NextRequest, ctx: Ctx, method: string, body?: string) {
   const { path } = await ctx.params;
   if (path.length === 0 || !path.every((s: string) => SAFE_SEGMENT.test(s) && s !== "." && s !== "..")) {
     return Response.json({ error: "not_found" }, { status: 404 });
@@ -30,12 +33,14 @@ async function forward(request: NextRequest, ctx: Ctx) {
   }
   const headersOut: Record<string, string> = { authorization: `Bearer ${token}` };
   const inm = request.headers.get("if-none-match");
-  if (inm) headersOut["if-none-match"] = inm;
+  if (inm && (method === "GET" || method === "HEAD")) headersOut["if-none-match"] = inm;
+  if (body) headersOut["content-type"] = "application/json";
   let upstream: Response;
   try {
     upstream = await fetch(`${serverUrl()}/web/${path.join("/")}${request.nextUrl.search}`, {
-      method: request.method,
+      method,
       headers: headersOut,
+      body,
       cache: "no-store",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
@@ -47,20 +52,29 @@ async function forward(request: NextRequest, ctx: Ctx) {
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }
-  return new Response(upstream.status === 304 || request.method === "HEAD" ? null : upstream.body, {
+  return new Response(upstream.status === 304 || method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     headers,
   });
 }
 
-export const GET = forward;
-export const HEAD = forward;
+async function readForward(request: NextRequest, ctx: Ctx) {
+  if (request.method !== "GET" && request.method !== "HEAD") return refused();
+  return forward(request, ctx, request.method);
+}
 
-export function POST() {
-  return Response.json(
-    { error: "read_only", message: "The web companion cannot change notebooks or pages." },
-    { status: 405 },
-  );
+export const GET = readForward;
+export const HEAD = readForward;
+
+export async function POST(request: NextRequest, ctx: Ctx) {
+  const site = request.headers.get("sec-fetch-site");
+  if (site != null && site !== "same-origin" && site !== "none") {
+    return Response.json({ error: "forbidden", message: "Cross-site write refused." }, { status: 403 });
+  }
+  const { path } = await ctx.params;
+  if (!PAGE_WRITE.test(path.join("/"))) return refused();
+  const body = await request.text();
+  return forward(request, ctx, "POST", body || "{}");
 }
 
 export function PATCH() {

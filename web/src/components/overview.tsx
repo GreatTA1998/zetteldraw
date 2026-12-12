@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
+import { toast } from "sonner";
+import { reorder } from "@/lib/reorder";
 import { prefetchPaper } from "@/components/page-ink-canvas";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
@@ -20,6 +22,7 @@ import {
   type Notebook,
   type Page,
   type PageLink,
+  type WriterStatus,
 } from "@/lib/api";
 
 const MIN_COLUMNS = 2;
@@ -153,6 +156,13 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     keepPreviousData: true,
     errorRetryCount: 1,
   });
+  const writerRes = useSWR<WriterStatus>(api.writerKey, fetcher, {
+    refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
+    keepPreviousData: true,
+    errorRetryCount: 1,
+  });
+  const dragId = useRef<string | null>(null);
+  const cloudWriter = writerRes.data?.state === "cloud_live";
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -197,7 +207,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     notebooksRes.mutate();
     pagesRes.mutate();
     backupRes.mutate();
-  }, [notebooksRes, pagesRes, backupRes]);
+    writerRes.mutate();
+  }, [notebooksRes, pagesRes, backupRes, writerRes]);
 
   async function signOut() {
     await api.signOut().catch(() => {});
@@ -235,6 +246,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
       <div className="flex min-h-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center justify-end gap-2 border-b px-3 sm:gap-3 sm:px-4">
+          <p className="mr-auto truncate text-xs text-muted-foreground">
+            {cloudWriter || (writerRes.data?.state === "handoff_open" && writerRes.data.writer_kind === "cloud")
+              ? "Source of truth: Cloud"
+              : writerRes.data?.state === "live"
+                ? `Source of truth: ${writerRes.data.device_label || "Boox"}`
+                : writerRes.data?.state === "handoff_open"
+                  ? "Source of truth: Hand off open"
+                  : "Source of truth: none"}
+          </p>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -305,6 +325,50 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   compact={columns >= 10}
                   inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
+                  onDelete={
+                    cloudWriter
+                      ? () => {
+                          void api
+                            .deletePage(page.id)
+                            .then(() => {
+                              pagesRes.mutate();
+                              notebooksRes.mutate();
+                              writerRes.mutate();
+                              toast("Page deleted", {
+                                duration: 5000,
+                                action: {
+                                  label: "Undo",
+                                  onClick: () => {
+                                    void api.undoDeletePage(page.id).then(() => pagesRes.mutate());
+                                  },
+                                },
+                              });
+                            })
+                            .catch((err) => toast.error(err instanceof Error ? err.message : "Delete failed"));
+                        }
+                      : undefined
+                  }
+                  onDragPage={
+                    cloudWriter
+                      ? (overId) => {
+                          if (!overId) {
+                            dragId.current = null;
+                            return;
+                          }
+                          if (!dragId.current) {
+                            dragId.current = overId;
+                            return;
+                          }
+                          const moved = dragId.current;
+                          dragId.current = null;
+                          const next = reorder(pages, moved, overId);
+                          if (!next) return;
+                          void api.reorderPage(moved, next.afterId).then(() => pagesRes.mutate()).catch((err) => {
+                            toast.error(err instanceof Error ? err.message : "Reorder failed");
+                          });
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </div>
