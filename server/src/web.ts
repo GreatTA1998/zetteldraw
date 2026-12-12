@@ -645,7 +645,9 @@ export function registerWebRoutes(
         throw new NotFound("ink log blob missing");
       }
     };
-    app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", sendInk as never);
+    // Fastify's automatic HEAD copies an empty body and rewrites content-length to 0.
+    app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", { exposeHeadRoute: false }, sendInk as never);
+    app.head<{ Params: { id: string } }>("/web/notebooks/:id/ink", sendInk as never);
 
     app.get("/web/backup-status", async (req) => backupStatus(pool, storage, scopeOf(req)));
 

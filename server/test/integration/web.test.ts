@@ -125,7 +125,13 @@ describe("web reads", () => {
     const b = list.findIndex((n: any) => n.id === notebookB);
     expect(a).toBeGreaterThan(0);
     expect(b).toBe(a + 1);
-    expect(list[a]).toMatchObject({ title: "Web test A", page_count: -1 });
+    expect(list[a].title).toBe("Web test A");
+    expect(list[a].page_count).toBe(-1);
+    const coldPages = await call("GET", `/web/notebooks/${notebookA}/pages?links=0`);
+    expect(coldPages.status).toBe(200);
+    expect(coldPages.json.pages.map((p: { id: string }) => p.id)).toEqual(pages.slice(0, 3));
+    const warm = await call("GET", "/web/notebooks");
+    expect(warm.json.notebooks.find((n: { id: string }) => n.id === notebookA).page_count).toBe(3);
   });
 
   it("lists pages in Ready order and exposes ink_url", async () => {
