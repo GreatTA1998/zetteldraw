@@ -358,12 +358,28 @@ public final class SyncClient {
     }
 
     JSONObject pull(long since, int limit) throws IOException {
-        return request("GET", "/sync/pull?since=" + since + "&limit=" + limit, null);
+        return request("GET", "/sync/pull?since=" + since + "&limit=" + limit
+                + "&device_id=" + URLEncoder.encode(config.deviceId(), StandardCharsets.UTF_8.name()), null);
     }
 
     /** Live log heads (id/hash/bytes) for length reconcile after cursor catch-up. */
     JSONObject logHeads() throws IOException {
-        return request("GET", "/sync/log-heads", null);
+        return request("GET", "/sync/log-heads?device_id="
+                + URLEncoder.encode(config.deviceId(), StandardCharsets.UTF_8.name()), null);
+    }
+
+    /** Best-effort: server stores the counts this install verified after restore. */
+    void reportRestoreComplete(int notebooks, int pages, long completedAt) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("device_id", config.deviceId())
+                    .put("notebooks", notebooks)
+                    .put("pages", pages)
+                    .put("completed_at", completedAt);
+            request("POST", "/sync/restore-complete", body.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // Old servers have no restore-complete route. Restore itself already finished.
+        }
     }
 
     private JSONObject request(String method, String path, byte[] body) throws IOException {

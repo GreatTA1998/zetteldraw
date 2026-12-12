@@ -3423,6 +3423,10 @@ public final class CanvasActivity extends Activity {
                 if (r.blockedAsNonWriter) {
                     SyncConfig.noteLease(CanvasActivity.this, false, r.writerBlockMessage,
                             r.sotLabel, r.sotSince);
+                    if (r.restoredFromCloud) {
+                        SyncConfig.markRestoreComplete(CanvasActivity.this,
+                                r.restoreNotebooks, r.restorePages, System.currentTimeMillis());
+                    }
                     LaunchLog.mark("cloud restore pull-ok blocked: " + r.writerBlockMessage);
                     runOnUiThread(() -> {
                         exitRestoreShell();

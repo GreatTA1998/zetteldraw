@@ -130,6 +130,7 @@ public final class SyncEngine {
                 result.restoredFromCloud = true;
                 result.restoreNotebooks = store.liveNotebookCount();
                 result.restorePages = store.livePageCountPeek();
+                client.reportRestoreComplete(result.restoreNotebooks, result.restorePages, clock.getAsLong());
             } else {
                 diag.phase("sync_start");
             }
