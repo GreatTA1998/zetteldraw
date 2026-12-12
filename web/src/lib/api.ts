@@ -25,6 +25,8 @@ export interface PageLink {
 export interface Page {
   id: string;
   notebook_id: string | null;
+  /** Notebook whose Ready log holds this page's ink. Absent on older servers. */
+  ink_notebook_id?: string | null;
   position: string;
   ink_hash: string | null;
   ink_bytes: number;
@@ -132,6 +134,7 @@ export const api = {
   cancelHandOff: () => request<WriterStatus>("/api/writer/cancel", { method: "POST", body: "{}" }),
   ackLostDevice: () => request<WriterStatus>("/api/writer/lost-device", { method: "POST", body: "{}" }),
   handBackWriter: () => request<WriterStatus>("/api/writer/hand-back", { method: "POST", body: "{}" }),
+  discardPageEdits: () => request<WriterStatus>("/api/writer/discard-page-edits", { method: "POST", body: "{}" }),
   deletePage: (pageId: string, notebookId: string) =>
     request<{ ok: true; deleted: boolean; page_id: string }>(`/api/zd/pages/${pageId}/delete`, {
       method: "POST",
@@ -181,6 +184,7 @@ export interface WriterStatus {
   can_hand_back?: boolean;
   can_cancel_cloud?: boolean;
   cloud_edit_count?: number;
+  page_edits?: number;
   device_id: string | null;
   device_label: string;
   claimed_at: number | null;

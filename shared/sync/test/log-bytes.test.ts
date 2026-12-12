@@ -4,6 +4,7 @@ import {
   claimWriter,
   deletePage,
   handOff,
+  listPages,
   movePage,
   placeNotebook,
   prepareSeal,
@@ -35,8 +36,8 @@ const USER = { kind: "user", userId: "user-bytes" } as const;
 const DEV = "device-bytes";
 const NB_A = "aaaa1111-1111-4111-8111-111111111111";
 const NB_B = "bbbb2222-2222-4222-8222-222222222222";
-const LOG_A = "11111111-1111-4111-8111-111111111111";
-const LOG_B = "22222222-2222-4222-8222-222222222222";
+const LOG_A = NB_A;
+const LOG_B = NB_B;
 
 function fixture(name: string): Uint8Array {
   const bytes = new Uint8Array(readFileSync(new URL("../../zdl/testdata/" + name, import.meta.url)));
@@ -137,37 +138,33 @@ async function stored(db: FakePostgres, r2: MemoryR2Store, logId: string): Promi
 }
 
 describe("shared log bytes through sync", () => {
-  it("delete and undo restore the fixture bytes", async () => {
+  it("delete and undo leave the fixture bytes in place", async () => {
     const { db, r2, source } = await library();
+    const before = (await listPages(db, NB_A, USER, r2, false)).map((page) => page.id);
     await deletePage(db, r2, USER, manifest.deletePage, 1_300, NB_A);
-    const deleted = await stored(db, r2, LOG_A);
-    const aligned = await align(deleted, "bytes-delete.zdl", [source]);
-    expect(await sha256Hex(aligned)).toBe(manifest.files["bytes-delete.zdl"].sha256);
-    expect(Buffer.from(aligned)).toEqual(Buffer.from(fixture("bytes-delete.zdl")));
+    expect(Buffer.from(await stored(db, r2, LOG_A))).toEqual(Buffer.from(source));
+    expect((await listPages(db, NB_A, USER, r2, false)).map((page) => page.id)).toEqual(
+      before.filter((id) => id !== manifest.deletePage),
+    );
     await undoDelete(db, r2, USER, manifest.deletePage, 1_400);
-    const undone = await stored(db, r2, LOG_A);
-    expect(await sha256Hex(undone)).toBe(manifest.files["bytes-undo.zdl"].sha256);
-    expect(Buffer.from(undone)).toEqual(Buffer.from(source));
+    expect(Buffer.from(await stored(db, r2, LOG_A))).toEqual(Buffer.from(source));
+    expect((await listPages(db, NB_A, USER, r2, false)).map((page) => page.id)).toEqual(before);
   });
 
-  it("reorder matches the fixture bytes", async () => {
+  it("reorder leaves the fixture bytes in place", async () => {
     const { db, r2, source } = await library();
-    await reorderPage(db, r2, USER, manifest.reorderPage, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", 1_300, NB_A);
-    const out = await stored(db, r2, LOG_A);
-    const aligned = await align(out, "bytes-reorder.zdl", [source]);
-    expect(await sha256Hex(aligned)).toBe(manifest.files["bytes-reorder.zdl"].sha256);
-    expect(Buffer.from(aligned)).toEqual(Buffer.from(fixture("bytes-reorder.zdl")));
+    const out = await reorderPage(db, r2, USER, manifest.reorderPage, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", 1_300, NB_A);
+    expect(Buffer.from(await stored(db, r2, LOG_A))).toEqual(Buffer.from(source));
+    expect((await listPages(db, NB_A, USER, r2, false)).map((page) => page.id)).toEqual(out.order);
   });
 
-  it("move matches the fixture bytes", async () => {
+  it("move leaves both fixture logs in place", async () => {
     const { db, r2, source, dest } = await library();
     await movePage(db, r2, USER, manifest.movePage, NB_B, manifest.moveBefore, 1_300, NB_A);
-    const movedSource = await align(await stored(db, r2, LOG_A), "bytes-move-source.zdl", [source]);
-    const movedDest = await align(await stored(db, r2, LOG_B), "bytes-move-dest.zdl", [source, dest]);
-    expect(Buffer.from(movedSource)).toEqual(Buffer.from(fixture("bytes-move-source.zdl")));
-    expect(Buffer.from(movedDest)).toEqual(Buffer.from(fixture("bytes-move-dest.zdl")));
-    expect(await sha256Hex(movedSource)).toBe(manifest.files["bytes-move-source.zdl"].sha256);
-    expect(await sha256Hex(movedDest)).toBe(manifest.files["bytes-move-dest.zdl"].sha256);
+    expect(Buffer.from(await stored(db, r2, LOG_A))).toEqual(Buffer.from(source));
+    expect(Buffer.from(await stored(db, r2, LOG_B))).toEqual(Buffer.from(dest));
+    expect((await listPages(db, NB_B, USER, r2, false)).some((page) => page.id === manifest.movePage)).toBe(true);
+    expect((await listPages(db, NB_A, USER, r2, false)).some((page) => page.id === manifest.movePage)).toBe(false);
   });
 
   it("notebook place leaves the log bytes unchanged", async () => {

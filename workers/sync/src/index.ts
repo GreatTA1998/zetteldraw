@@ -10,6 +10,8 @@ import {
   getWriterStatus,
   handBack,
   handOff,
+  discardPageEdits,
+  NeedsSync,
   insertSyncDiag,
   logHeads,
   MissingBlobsError,
@@ -125,6 +127,9 @@ function mapError(e: unknown): Response {
   }
   if (e instanceof NotFound) return json({ error: "not_found", message: e.message }, 404);
   if (e instanceof Error && e.name === "Busy") return json({ error: "busy", message: e.message }, 409);
+  if (e instanceof NeedsSync || (e instanceof Error && e.name === "NeedsSync")) {
+    return json({ error: "needs_sync", message: e instanceof Error ? e.message : "needs sync" }, 409);
+  }
   if (e instanceof BadRequest) return json({ error: "bad_request", message: e.message }, 400);
   console.error(e);
   return json({ error: "internal", message: e instanceof Error ? e.message : "error" }, 500);
@@ -214,12 +219,24 @@ export default {
           device_id?: unknown;
           device_label?: unknown;
           synced_rev?: unknown;
+          page_order?: unknown;
+          page_order_rev?: unknown;
         };
         const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
         const deviceLabel = typeof body.device_label === "string" ? body.device_label.trim() : "";
         const syncedRev =
           typeof body.synced_rev === "number" && Number.isFinite(body.synced_rev) ? body.synced_rev : undefined;
-        return finish(json({ ok: true, ...(await claimWriter(db, uid, deviceId, deviceLabel, { syncedRev })) }));
+        const pageOrder = typeof body.page_order === "number" ? body.page_order : undefined;
+        const pageOrderRev =
+          typeof body.page_order_rev === "number" && Number.isFinite(body.page_order_rev)
+            ? body.page_order_rev
+            : undefined;
+        return finish(
+          json({
+            ok: true,
+            ...(await claimWriter(db, uid, deviceId, deviceLabel, { syncedRev, pageOrder, pageOrderRev })),
+          }),
+        );
       }
 
       if (request.method === "POST" && path === "/sync/prepare-transfer") {
@@ -410,6 +427,11 @@ export default {
       if (request.method === "POST" && path === "/web/writer/hand-back") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         return finish(json(await handBack(db, uid, true)));
+      }
+
+      if (request.method === "POST" && path === "/web/writer/discard-page-edits") {
+        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await discardPageEdits(db, uid)));
       }
 
       const pageWrite = path.match(/^\/web\/pages\/([^/]+)\/(delete|undo|reorder|move)$/);

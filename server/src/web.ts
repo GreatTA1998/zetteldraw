@@ -20,7 +20,7 @@ import type { SyncScope } from "./sync.js";
 import { asSharedBlobStore, MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
 import { deletePage, movePage, placeNotebook, reorderPage, undoDelete } from "./structure.js";
-import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
+import { ackLostDevice, cancelHandOff, discardPageEdits, getWriterStatus, handBack, handOff } from "./writer.js";
 
 export type { BackupMissing, BackupStatus, PagePlace, WebNotebook, WebPage, WebPageLink };
 export { SCRATCHPAD } from "@zetteldraw/sync";
@@ -179,6 +179,18 @@ export function registerWebRoutes(
       }
     });
 
+    app.post("/web/writer/discard-page-edits", async (req) => {
+      const scope = scopeOf(req);
+      if (scope.kind !== "user") {
+        throw new Forbidden("Google sign-in required");
+      }
+      try {
+        return await discardPageEdits(pool, scope.userId);
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "Discard failed");
+      }
+    });
+
     app.post("/web/writer/hand-back", async (req) => {
       const scope = scopeOf(req);
       if (scope.kind !== "user") {
@@ -203,7 +215,7 @@ export function registerWebRoutes(
         if (err.name === "NotFound") throw new NotFound(err.message);
         throw err;
       }
-      if (err instanceof Error && err.name === "NotLiveWriter") throw err;
+      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "NeedsSync")) throw err;
       throw new BadRequest(err instanceof Error ? err.message : "Delete failed");
     }
   });
@@ -214,7 +226,7 @@ export function registerWebRoutes(
       return await undoDelete(pool, storage, scopeOf(req), req.params.id);
     } catch (err) {
       if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
+      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy" || err.name === "NeedsSync")) throw err;
       throw new BadRequest(err instanceof Error ? err.message : "Undo failed");
     }
   });
@@ -233,7 +245,7 @@ export function registerWebRoutes(
         return await reorderPage(pool, storage, scopeOf(req), req.params.id, after ?? null, notebook);
       } catch (err) {
         if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
+        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy" || err.name === "NeedsSync")) throw err;
         throw new BadRequest(err instanceof Error ? err.message : "Reorder failed");
       }
     },
@@ -256,7 +268,7 @@ export function registerWebRoutes(
       return await movePage(pool, storage, scopeOf(req), req.params.id, dest, before ?? null, source);
     } catch (err) {
       if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
+      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy" || err.name === "NeedsSync")) throw err;
       throw new BadRequest(err instanceof Error ? err.message : "Move failed");
     }
   });
@@ -276,7 +288,7 @@ export function registerWebRoutes(
         return await placeNotebook(pool, scopeOf(req), req.params.id, parent ?? null, before ?? null);
       } catch (err) {
         if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
+        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy" || err.name === "NeedsSync")) throw err;
         throw new BadRequest(err instanceof Error ? err.message : "Place failed");
       }
     },

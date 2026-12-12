@@ -1,5 +1,6 @@
 import type pg from "pg";
 import {
+  discardPageEdits as sharedDiscardPageEdits,
   ackLostDevice as sharedAckLostDevice,
   assertCanPush as sharedAssertCanPush,
   cancelHandOff as sharedCancelHandOff,
@@ -36,6 +37,10 @@ export function ackLostDevice(
   return sharedAckLostDevice(pgSqlRunner(pool), userId, backupReady, now);
 }
 
+export function discardPageEdits(pool: pg.Pool, userId: string, now = Date.now()): Promise<WriterStatus> {
+  return sharedDiscardPageEdits(pgSqlRunner(pool), userId, now);
+}
+
 export function handOff(
   pool: pg.Pool,
   userId: string,
@@ -69,7 +74,7 @@ export function claimWriter(
   userId: string,
   deviceId: string,
   deviceLabel: string,
-  opts: { syncedRev?: number; now?: number } | number = {},
+  opts: { syncedRev?: number; now?: number; pageOrder?: number; pageOrderRev?: number } | number = {},
 ): Promise<ClaimResult> {
   const normalized = typeof opts === "number" ? { now: opts } : opts;
   return sharedClaimWriter(pgSqlRunner(pool), userId, deviceId, deviceLabel, normalized);

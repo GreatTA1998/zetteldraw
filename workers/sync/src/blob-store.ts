@@ -33,26 +33,6 @@ export class R2BlobStore implements BlobStore {
     return (await this.bucket.head(inkKey(hash))) != null;
   }
 
-  async putJoined(hash: string, head: Uint8Array, tail: Uint8Array): Promise<PutResult> {
-    if (!SHA256.test(hash)) throw new Error("bad hash");
-    const bytes = head.byteLength + tail.byteLength;
-    if (bytes < 1 || bytes > MAX_BYTES) throw new Error("bad size");
-    if (await this.has(hash)) return "exists";
-    const fixed = new FixedLengthStream(bytes);
-    const writer = fixed.writable.getWriter();
-    const writing = (async () => {
-      await writer.write(head);
-      await writer.write(tail);
-      await writer.close();
-    })();
-    await this.bucket.put(inkKey(hash), fixed.readable, {
-      sha256: hash,
-      httpMetadata: { contentType: "application/octet-stream" },
-    });
-    await writing;
-    return "created";
-  }
-
   async put(hash: string, bytes: Uint8Array): Promise<PutResult> {
     if (!SHA256.test(hash)) throw new Error("bad hash");
     if (bytes.byteLength < 1 || bytes.byteLength > MAX_BYTES) throw new Error("bad size");

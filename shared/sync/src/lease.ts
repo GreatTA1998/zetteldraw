@@ -14,13 +14,24 @@ import {
   currentMaxRev,
   HANDOFF_MS,
   NotLiveWriter,
+  ownedByUserSql,
   type LeaseState,
   type PrepareReason,
   type ReturnState,
+  type BlobStore,
   type SqlClient,
   type SqlRunner,
   type SyncScope,
 } from "./types.js";
+import {
+  claimEpoch,
+  inForce,
+  libraryView,
+  listOf,
+  loadPlacements,
+  type PlacementRow,
+  type ReadyHead,
+} from "./placements.js";
 
 export interface LiveWriterRow {
   user_id: string;
@@ -42,6 +53,8 @@ export interface LiveWriterRow {
   cloud_undo_prev?: string | null;
   cloud_undo_after?: string | null;
   cloud_undo_page?: string | null;
+  cloud_session?: number | null;
+  converged_rev?: number | null;
   cloud_undo_dest_log?: string | null;
   cloud_undo_dest_prev?: string | null;
   cloud_undo_dest_after?: string | null;
@@ -74,14 +87,39 @@ export interface WriterStatus {
   can_cancel_cloud: boolean;
   writer_kind: "device" | "cloud" | null;
   cloud_edit_count: number;
+  page_edits: number;
   backup_ready: boolean;
   note: string;
 }
 
+export interface ConvergeHead {
+  id: string;
+  notebook_id: string | null;
+  ink_hash: string;
+  ink_bytes: number;
+  slice_height: number;
+  created_at: number;
+  updated_at: number;
+  rev: number;
+}
+
+export interface ConvergeLog {
+  log_id: string;
+  notebook_id: string;
+  base_hash: string;
+  base_page_ids: string[];
+  page_ids: string[];
+  head: ConvergeHead;
+}
+
 export interface ClaimResult {
   claimed: boolean;
-  status: "first" | "already" | "claimed" | "pull_required";
+  status: "first" | "already" | "claimed" | "pull_required" | "converge_required";
   handoff_rev?: number | null;
+  page_order_rev?: number;
+  logs?: ConvergeLog[];
+  deleted?: string[];
+  converged_rev?: number | null;
   sot_label: string;
   sot_since: number | null;
 }
@@ -173,7 +211,7 @@ function prepareReasonOf(row: LiveWriterRow, ls: LeaseState): PrepareReason | nu
   return "prepared";
 }
 
-function returnStateOf(row: LiveWriterRow): ReturnState {
+export function returnStateOf(row: LiveWriterRow): ReturnState {
   if (row.return_state === "cloud_live" || row.return_state === "device_live") return row.return_state;
   return row.writer_kind === "cloud" ? "cloud_live" : "device_live";
 }
@@ -210,6 +248,7 @@ export function statusFromRow(
       can_cancel_cloud: false,
       writer_kind: null,
       cloud_edit_count: 0,
+      page_edits: 0,
       backup_ready: backupReadyOverride ?? true,
       note: "No live device yet. First Boox that signs in and syncs becomes the live writer.",
     };
@@ -251,6 +290,7 @@ export function statusFromRow(
       can_cancel_cloud: false,
       writer_kind: cloudFacing ? "cloud" : "device",
       cloud_edit_count: edits,
+      page_edits: 0,
       backup_ready: backupReady,
       note,
     };
@@ -282,6 +322,7 @@ export function statusFromRow(
       can_cancel_cloud: edits === 0,
       writer_kind: "cloud",
       cloud_edit_count: edits,
+      page_edits: 0,
       backup_ready: backupReady,
       note: "Cloud is the live writer. The web can delete and reorder pages. Devices are read-only until Hand back." + cancelCopy,
     };
@@ -317,9 +358,34 @@ export function statusFromRow(
     can_cancel_cloud: false,
     writer_kind: "device",
     cloud_edit_count: edits,
+    page_edits: 0,
     backup_ready: backupReady,
     note,
   };
+}
+
+async function pageEditCount(db: SqlClient, row: LiveWriterRow | null, now: number): Promise<number> {
+  if (!row) return 0;
+  const ls = leaseStateOf(row, now);
+  const cloud = ls === "cloud_live" || (ls === "handoff_open" && returnStateOf(row) === "cloud_live");
+  if (!cloud) return 0;
+  const found = await db.query<{ n: string | number }>(
+    `SELECT count(*)::int AS n FROM page_placements WHERE user_id = $1 AND epoch = $2`,
+    [row.user_id, Number(row.claimed_at)],
+  );
+  return Number(found.rows[0]?.n ?? 0);
+}
+
+async function statusOf(
+  db: SqlClient,
+  userId: string,
+  backupReady: boolean | undefined,
+  now: number,
+): Promise<WriterStatus> {
+  const row = await loadWriter(db, userId);
+  const status = statusFromRow(row, backupReady, now);
+  status.page_edits = await pageEditCount(db, row, now);
+  return status;
 }
 
 /** Pure DB read (0 R2 calls when backupReadyOverride is omitted). */
@@ -329,7 +395,7 @@ export async function getWriterStatus(
   backupReadyOverride?: boolean,
   now = Date.now(),
 ): Promise<WriterStatus> {
-  return statusFromRow(await loadWriter(db, userId), backupReadyOverride, now);
+  return statusOf(db, userId, backupReadyOverride, now);
 }
 
 /**
@@ -382,7 +448,7 @@ export async function claimWriter(
   userId: string,
   deviceId: string,
   deviceLabel: string,
-  opts: { syncedRev?: number; now?: number } = {},
+  opts: { syncedRev?: number; now?: number; pageOrder?: number; pageOrderRev?: number } = {},
 ): Promise<ClaimResult> {
   if (!deviceId || deviceId.length < 8) {
     throw new BadRequest("device_id is required");
@@ -398,13 +464,15 @@ export async function claimWriter(
            (user_id, device_id, device_label, claimed_at, last_seen_at,
             handoff_until, transfer_prepared_at, lost_device_ack_at,
             writer_kind, cloud_edit_count, lease_state, prepare_reason,
-            prepared_rev, handoff_rev, return_state)
-         VALUES ($1, $2, $3, $4, $4, NULL, NULL, NULL, 'device', 0, 'device_live', NULL, NULL, NULL, NULL)`,
+            prepared_rev, handoff_rev, return_state, converged_rev)
+         VALUES ($1, $2, $3, $4, $4, NULL, NULL, NULL, 'device', 0, 'device_live', NULL, NULL, NULL, NULL, NULL)`,
         [userId, deviceId, label || shortId(deviceId), now],
       );
+      await tx.query(`DELETE FROM page_placements WHERE user_id = $1`, [userId]);
       return {
         claimed: true,
         status: "first",
+        converged_rev: null,
         sot_label: label || shortId(deviceId),
         sot_since: now,
       };
@@ -433,6 +501,18 @@ export async function claimWriter(
         );
       }
       const requiredRev = row.handoff_rev != null ? Number(row.handoff_rev) : 0;
+      const heads = ret === "cloud_live" ? await readyHeads(tx, userId) : [];
+      const pending =
+        ret === "cloud_live"
+          ? inForce(await loadPlacements(tx, userId, await claimEpoch(tx, userId)), heads)
+          : [];
+      if (pending.length > 0 && opts.pageOrder !== 2) {
+        throw new NotLiveWriter(
+          "Update Zetteldraw to finish this Hand back, or discard the web page edits on zetteldraw.com.",
+          currentLabel,
+          currentSince,
+        );
+      }
       if (opts.syncedRev !== undefined && opts.syncedRev < requiredRev) {
         return {
           claimed: false,
@@ -442,10 +522,26 @@ export async function claimWriter(
           sot_since: currentSince,
         };
       }
+      const orderRev = pending.reduce((max, item) => Math.max(max, item.rev), 0);
+      if (pending.length > 0 && opts.pageOrderRev !== orderRev) {
+        const converge = await convergePayload(tx, userId, pending, heads);
+        return {
+          claimed: false,
+          status: "converge_required",
+          page_order_rev: orderRev,
+          logs: converge.logs,
+          deleted: converge.deleted,
+          sot_label: "Cloud",
+          sot_since: currentSince,
+        };
+      }
       const nextLabel = label || shortId(deviceId);
+      const epochAt = Math.max(now, Number(row.claimed_at) + 1);
+      const consumed = pending.length > 0 ? orderRev : null;
       await tx.query(
         `UPDATE live_writers
-         SET device_id = $2, device_label = $3, claimed_at = $4, last_seen_at = $4,
+         SET device_id = $2, device_label = $3, claimed_at = $4, last_seen_at = $5,
+             converged_rev = $6,
              handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL,
              writer_kind = 'device', cloud_edit_count = 0,
              lease_state = 'device_live', prepare_reason = NULL, prepared_rev = NULL,
@@ -455,14 +551,16 @@ export async function claimWriter(
              cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
              cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL
          WHERE user_id = $1`,
-        [userId, deviceId, nextLabel, now],
+        [userId, deviceId, nextLabel, epochAt, now, consumed],
       );
+      await tx.query(`DELETE FROM page_placements WHERE user_id = $1`, [userId]);
       return {
         claimed: true,
         status: "claimed",
         handoff_rev: requiredRev,
+        converged_rev: consumed,
         sot_label: nextLabel,
-        sot_since: now,
+        sot_since: epochAt,
       };
     }
 
@@ -476,6 +574,7 @@ export async function claimWriter(
       return {
         claimed: true,
         status: "already",
+        converged_rev: row.converged_rev == null ? null : Number(row.converged_rev),
         sot_label: label || currentLabel,
         sot_since: currentSince,
       };
@@ -614,7 +713,7 @@ export async function sealPreparedTx(
      WHERE user_id = $1`,
     [userId, rev, now, label],
   );
-  return statusFromRow(await loadWriter(tx, userId), true, now);
+  return statusOf(tx, userId, true, now);
 }
 
 export async function ackLostDevice(
@@ -642,7 +741,7 @@ export async function ackLostDevice(
        WHERE user_id = $1`,
       [userId, rev, now],
     );
-    return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+    return statusOf(tx, userId, backupReady, now);
   });
 }
 
@@ -709,7 +808,7 @@ export async function handOff(
         [userId, now],
       );
     }
-    return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+    return statusOf(tx, userId, backupReady, now);
   });
 }
 
@@ -740,7 +839,7 @@ export async function handBack(
        WHERE user_id = $1`,
       [userId, rev, now + HANDOFF_MS],
     );
-    return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+    return statusOf(tx, userId, backupReady, now);
   });
 }
 
@@ -815,6 +914,126 @@ export async function cancelHandOff(
         [userId],
       );
     }
-    return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+    return statusOf(tx, userId, backupReady, now);
+  });
+}
+
+const SCRATCHPAD_LOG = "879af025-de31-3e36-8c0b-fc7ac9269da8";
+
+async function readyHeads(tx: SqlClient, userId: string): Promise<ReadyHead[]> {
+  const own = ownedByUserSql("notebook_logs", "l", 1);
+  const logs = await tx.query<ReadyHead & { slice_height: number }>(
+    `SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.slice_height, l.created_at, l.updated_at, l.rev
+     FROM notebook_logs l
+     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${own}
+       AND (
+         (l.notebook_id IS NULL AND l.id = '${SCRATCHPAD_LOG}')
+         OR EXISTS (
+           SELECT 1 FROM notebooks n
+           WHERE n.id = l.id AND n.id = l.notebook_id AND n.deleted_at IS NULL
+             AND ${ownedByUserSql("notebooks", "n", 1)}
+         )
+       )
+     ORDER BY l.id`,
+    [userId],
+  );
+  return logs.rows.map((log) => ({
+    id: String(log.id),
+    notebook_id: log.notebook_id,
+    ink_hash: String(log.ink_hash),
+    ink_bytes: Number(log.ink_bytes ?? 0),
+    created_at: Number(log.created_at ?? 0),
+    updated_at: Number(log.updated_at ?? 0),
+    rev: Number(log.rev),
+  }));
+}
+
+async function convergePayload(
+  tx: SqlClient,
+  userId: string,
+  rows: PlacementRow[],
+  heads: ReadyHead[],
+): Promise<{ logs: ConvergeLog[]; deleted: string[] }> {
+  const touched = new Set<string>();
+  for (const row of rows) {
+    touched.add(row.home_log);
+    touched.add(row.log_id);
+  }
+  const missing: BlobStore = {
+    has: async () => false,
+    put: async () => "exists",
+    get: async () => {
+      throw new BadRequest("page index missing");
+    },
+  };
+  const view = await libraryView(tx, { kind: "user", userId }, missing, heads, true);
+  const headRows = await tx.query<ConvergeHead>(
+    `SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.slice_height, l.created_at, l.updated_at, l.rev
+     FROM notebook_logs l WHERE l.id = ANY($1::uuid[])`,
+    [[...touched]],
+  );
+  const byId = new Map(headRows.rows.map((head) => [String(head.id), head]));
+  const logs: ConvergeLog[] = [];
+  for (const id of [...touched].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const head = heads.find((item) => item.id === id);
+    const row = byId.get(id);
+    if (!head || !row) throw new BadRequest("notebook log not found");
+    const base = view.bases.get(id);
+    if (!base) throw new BadRequest("page index missing");
+    logs.push({
+      log_id: id,
+      notebook_id: head.notebook_id ?? "scratchpad",
+      base_hash: head.ink_hash,
+      base_page_ids: base,
+      page_ids: listOf(view, id).map((page) => page.id),
+      head: {
+        id,
+        notebook_id: head.notebook_id,
+        ink_hash: head.ink_hash,
+        ink_bytes: Number(row.ink_bytes),
+        slice_height: Number(row.slice_height),
+        created_at: Number(row.created_at),
+        updated_at: Number(row.updated_at),
+        rev: Number(row.rev),
+      },
+    });
+  }
+  return {
+    logs,
+    deleted: rows
+      .filter((row) => row.deleted_at != null)
+      .map((row) => row.page_id)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  };
+}
+
+/** Drop every placement row. Ink and lease state stay as they are. */
+export async function discardPageEdits(
+  db: SqlRunner,
+  userId: string,
+  now = Date.now(),
+): Promise<WriterStatus> {
+  return withUserLock(db, { kind: "user", userId }, async (tx) => {
+    const raw = await loadWriter(tx, userId);
+    if (!raw) throw new BadRequest("Discard is available only while the cloud holds the lease.");
+    const row = await materializeExpiredHandoffTx(tx, raw, now);
+    const ls = leaseStateOf(row, now);
+    const allowed = ls === "cloud_live" || (ls === "handoff_open" && returnStateOf(row) === "cloud_live");
+    if (!allowed) throw new BadRequest("Discard is available only while the cloud holds the lease.");
+    const rows = await tx.query<PlacementRow>(
+      `SELECT page_id, home_log, home_hash, log_id, log_hash, position, deleted_at, rev
+       FROM page_placements WHERE user_id = $1`,
+      [userId],
+    );
+    for (const item of rows.rows) {
+      await tx.query(
+        `INSERT INTO structure_ops (id, user_id, kind, page_id, payload, created_at)
+         VALUES ($1, $2, 'discard', $3, $4::jsonb, $5)`,
+        [crypto.randomUUID(), userId, String(item.page_id), JSON.stringify(item), now],
+      );
+    }
+    await tx.query(`DELETE FROM page_placements WHERE user_id = $1`, [userId]);
+    await tx.query(`UPDATE live_writers SET cloud_undo_page = NULL WHERE user_id = $1`, [userId]);
+    return statusOf(tx, userId, true, now);
   });
 }

@@ -42,11 +42,11 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
     fetcher,
     { refreshInterval: open ? 8_000 : 0 },
   );
-  const [busy, setBusy] = useState<"hand-off" | "cancel" | "lost-device" | "hand-back" | null>(null);
+  const [busy, setBusy] = useState<"hand-off" | "cancel" | "lost-device" | "hand-back" | "discard" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmLost, setConfirmLost] = useState(false);
 
-  async function run(action: "hand-off" | "cancel" | "lost-device" | "hand-back") {
+  async function run(action: "hand-off" | "cancel" | "lost-device" | "hand-back" | "discard") {
     setBusy(action);
     setActionError(null);
     try {
@@ -57,7 +57,9 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
             ? await api.cancelHandOff()
             : action === "hand-back"
               ? await api.handBackWriter()
-              : await api.ackLostDevice();
+              : action === "discard"
+                ? await api.discardPageEdits()
+                : await api.ackLostDevice();
       await mutate(next, { revalidate: false });
       if (action === "lost-device") setConfirmLost(false);
     } catch (err) {
@@ -131,6 +133,21 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
                 : data.state === "handoff_open"
                   ? "Make cloud the writer"
                   : "Hand off"}
+            </Button>
+          )}
+          {(data?.page_edits ?? 0) > 0 && (
+            <Button
+              variant="outline"
+              disabled={busy !== null}
+              onClick={() => {
+                const n = data?.page_edits ?? 0;
+                const ok = window.confirm(
+                  `Discard ${n} page edits made on the web? Deleted pages come back, moved pages return, and page order goes back to what your Boox has. Ink is not affected.`,
+                );
+                if (ok) void run("discard");
+              }}
+            >
+              {busy === "discard" ? "Discarding…" : `Discard web page edits (${data?.page_edits ?? 0})`}
             </Button>
           )}
           {data?.can_hand_back && (

@@ -23,7 +23,7 @@ import {
   type SyncScope,
 } from "./sync.js";
 import { BadRequest, parsePushBody } from "./validate.js";
-import { Busy } from "@zetteldraw/sync";
+import { Busy, NeedsSync } from "@zetteldraw/sync";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { assertCanPush, claimWriter, NotLiveWriter } from "./writer.js";
 import {
@@ -191,6 +191,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (err instanceof Busy || (err instanceof Error && err.name === "Busy")) {
       return reply.code(409).send({ error: "busy", message: err.message });
     }
+    if (err instanceof NeedsSync || (err instanceof Error && err.name === "NeedsSync")) {
+      return reply.code(409).send({ error: "needs_sync", message: err.message });
+    }
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {
       return reply.code(status).send({ error: "bad_request", message: (err as Error).message });
@@ -213,21 +216,29 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return reply.send({ ok: true });
   });
 
-  app.post<{ Body: { device_id?: unknown; device_label?: unknown; synced_rev?: unknown } }>(
-    "/sync/claim-writer",
-    async (req) => {
-      if (req.principal?.kind !== "google") {
-        throw new Forbidden("Google sign-in required to claim the live writer");
-      }
-      const { deviceId, deviceLabel } = parseDeviceBody(req.body);
-      const syncedRev =
-        typeof req.body?.synced_rev === "number" && Number.isFinite(req.body.synced_rev)
-          ? req.body.synced_rev
-          : undefined;
-      const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel, { syncedRev });
-      return { ok: true, ...result };
-    },
-  );
+  app.post<{
+    Body: { device_id?: unknown; device_label?: unknown; synced_rev?: unknown; page_order?: unknown; page_order_rev?: unknown };
+  }>("/sync/claim-writer", async (req) => {
+    if (req.principal?.kind !== "google") {
+      throw new Forbidden("Google sign-in required to claim the live writer");
+    }
+    const { deviceId, deviceLabel } = parseDeviceBody(req.body);
+    const syncedRev =
+      typeof req.body?.synced_rev === "number" && Number.isFinite(req.body.synced_rev)
+        ? req.body.synced_rev
+        : undefined;
+    const pageOrder = typeof req.body?.page_order === "number" ? req.body.page_order : undefined;
+    const pageOrderRev =
+      typeof req.body?.page_order_rev === "number" && Number.isFinite(req.body.page_order_rev)
+        ? req.body.page_order_rev
+        : undefined;
+    const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel, {
+      syncedRev,
+      pageOrder,
+      pageOrderRev,
+    });
+    return { ok: true, ...result };
+  });
 
   /** Live Boox: drain outbox on device, then atomically reconcile & seal under per-user lock. */
   app.post<{

@@ -18,6 +18,7 @@ import {
   HANDOFF_MS,
   handBack,
   handOff,
+  listPages,
   movePage,
   NotLiveWriter,
   placeNotebook,
@@ -33,9 +34,9 @@ import { FakePostgres, makeZdlBlob, MemoryR2Store } from "./harness.js";
 const USER = { kind: "user", userId: "fuzz-user" } as const;
 const DEVICES = ["device-alpha1", "device-bravo2", "device-charlie3"] as const;
 const LOG_IDS = [
-  "11111111-1111-4111-8111-111111111111",
-  "22222222-2222-4222-8222-222222222222",
-  "33333333-3333-4333-8333-333333333333",
+  "aaaaaaa0-0000-4000-8000-000000000000",
+  "aaaaaaa1-0000-4000-8000-000000000001",
+  "aaaaaaa2-0000-4000-8000-000000000002",
 ] as const;
 
 function mulberry32(seed: number): () => number {
@@ -99,6 +100,7 @@ async function runFuzzSeed(seed: number, steps: number) {
   const committedHashes = new Set<string>();
   // Track the exact expected cloud pages per log after every accepted server write!
   const expectedCloudPages = new Map<string, string[]>();
+  const baseCloudPages = new Map<string, string[]>();
 
   // Seed initial live device & logs.
   const firstDev = devices.get(DEVICES[0])!;
@@ -107,17 +109,30 @@ async function runFuzzSeed(seed: number, steps: number) {
     const pages = [pageUuid(i, 1), pageUuid(i, 2), pageUuid(i, 3)];
     const blob = await makeZdlBlob(pages, strokeSeq++, 2);
     await r2.put(blob.hash, blob.bytes);
+    const notebookId = `aaaaaaa${i}-0000-4000-8000-00000000000${i}`;
     const res = await push(
       db,
       r2,
       {
         schema_version: SCHEMA_VERSION,
         device_id: firstDev.id,
-        notebooks: [],
+        notebooks: [
+          {
+            id: notebookId,
+            title: `NB ${i}`,
+            position: `a${i}`,
+            parent_id: null,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
         logs: [
           {
             id: LOG_IDS[i],
-            notebook_id: null,
+            notebook_id: notebookId,
             ink_hash: blob.hash,
             ink_bytes: blob.bytes.byteLength,
             slice_height: 1420,
@@ -138,6 +153,33 @@ async function runFuzzSeed(seed: number, steps: number) {
     firstDev.cursor = Math.max(firstDev.cursor, res[0].rev);
     committedHashes.add(blob.hash);
     expectedCloudPages.set(LOG_IDS[i], pages);
+    baseCloudPages.set(LOG_IDS[i], pages);
+  }
+
+  async function claimWithConverge(dev: DeviceModel, at: number) {
+    let pageOrderRev: number | undefined;
+    for (let n = 0; n < 3; n++) {
+      const res = await claimWriter(db, USER.userId, dev.id, dev.id, {
+        syncedRev: dev.cursor,
+        pageOrder: 2,
+        pageOrderRev,
+        now: at,
+      });
+      if (res.status !== "converge_required") return res;
+      pageOrderRev = res.page_order_rev;
+      for (const log of res.logs ?? []) {
+        const local = dev.logs.get(log.log_id);
+        if (!local) continue;
+        if (local.pages.join() !== log.page_ids.join()) {
+          const blob = await makeZdlBlob(log.page_ids, strokeSeq++, 1);
+          local.hash = blob.hash;
+          local.bytes = blob.bytes;
+          local.dirty = true;
+        }
+        local.pages = log.page_ids.slice();
+      }
+    }
+    throw new Error("converge did not settle");
   }
 
   async function pullDeviceToLatest(dev: DeviceModel, crashEarly: boolean) {
@@ -174,7 +216,7 @@ async function runFuzzSeed(seed: number, steps: number) {
         expect(bytes, `step ${step}: live log ${l.id} missing blob ${l.ink_hash}`).toBeDefined();
         const slices = readSliceIndex(bytes!).map((s) => s.id);
         expect(slices.length, `step ${step}: empty notebook ${l.id}`).toBeGreaterThanOrEqual(1);
-        expect(slices, `step ${step}: cloud page set diverged on ${l.id}`).toEqual(expectedCloudPages.get(l.id));
+        expect(slices, `step ${step}: base page set diverged on ${l.id}`).toEqual(baseCloudPages.get(l.id));
       }
     }
 
@@ -255,7 +297,7 @@ async function runFuzzSeed(seed: number, steps: number) {
               logs: [
                 {
                   id: logId,
-                  notebook_id: null,
+                  notebook_id: `aaaaaaa${LOG_IDS.indexOf(logId)}-0000-4000-8000-00000000000${LOG_IDS.indexOf(logId)}`,
                   ink_hash: local.hash,
                   ink_bytes: local.bytes.byteLength,
                   slice_height: 1420,
@@ -281,7 +323,9 @@ async function runFuzzSeed(seed: number, steps: number) {
             local.dirty = false;
             dev.cursor = Math.max(dev.cursor, res[0].rev);
             committedHashes.add(local.hash);
-            expectedCloudPages.set(logId, local.pages);
+            const pushedIds = readSliceIndex(local.bytes).map((s) => s.id);
+            expectedCloudPages.set(logId, pushedIds);
+            baseCloudPages.set(logId, pushedIds);
             // I-4: mutating push MUST invalidate device_prepared!
             if (wasPrepared && prevHash !== local.hash) {
               expect((await getWriterStatus(db, USER.userId, undefined, now)).lease_state).toBe("device_live");
@@ -312,7 +356,7 @@ async function runFuzzSeed(seed: number, steps: number) {
               logs: [
                 {
                   id: logId,
-                  notebook_id: null,
+                  notebook_id: `aaaaaaa${LOG_IDS.indexOf(logId)}-0000-4000-8000-00000000000${LOG_IDS.indexOf(logId)}`,
                   ink_hash: local.hash,
                   ink_bytes: local.bytes.byteLength,
                   slice_height: 1420,
@@ -334,7 +378,9 @@ async function runFuzzSeed(seed: number, steps: number) {
             local.dirty = false;
             dev.cursor = Math.max(dev.cursor, res[0].rev);
             committedHashes.add(local.hash);
-            expectedCloudPages.set(logId, local.pages);
+            const pushedIds = readSliceIndex(local.bytes).map((s) => s.id);
+            expectedCloudPages.set(logId, pushedIds);
+            baseCloudPages.set(logId, pushedIds);
           }
         }
       }
@@ -368,6 +414,7 @@ async function runFuzzSeed(seed: number, steps: number) {
         ).toBe(true);
         expect(res.lease_state).toBe(target === "cloud" ? "cloud_live" : "handoff_open");
         stats.handOffs++;
+        for (const id of LOG_IDS) expectedCloudPages.set(id, baseCloudPages.get(id) ?? []);
       } catch {
         // Refused when not device_prepared (and not finishing a legacy device handoff window).
       }
@@ -402,15 +449,19 @@ async function runFuzzSeed(seed: number, steps: number) {
       if (sub === 0 && pages.length > 1) {
         const victim = pick(pages);
         try {
-          const r = await deletePage(db, r2, USER, victim, now);
+          const r = await deletePage(db, r2, USER, victim, now, `aaaaaaa${LOG_IDS.indexOf(logId)}-0000-4000-8000-00000000000${LOG_IDS.indexOf(logId)}`);
           expect(writerBefore.lease_state).toBe("cloud_live");
           if (r.deleted) {
             stats.cloudDeletes++;
-            expectedCloudPages.set(logId, pages.filter((p) => p !== victim));
+            expectedCloudPages.set(
+              logId,
+              (await listPages(db, `aaaaaaa${LOG_IDS.indexOf(logId)}-0000-4000-8000-00000000000${LOG_IDS.indexOf(logId)}`, USER, r2, false)).map((page) => page.id),
+            );
             committedHashes.add(db.state.notebook_logs.get(logId)!.ink_hash!);
           }
         } catch (err) {
           if (writerBefore.lease_state !== "cloud_live") expect(err).toBeInstanceOf(NotLiveWriter);
+          else throw err;
         }
       } else if (sub === 1 && db.state.live_writers.get(USER.userId)?.cloud_undo_page) {
         const undoPage = db.state.live_writers.get(USER.userId)!.cloud_undo_page!;
@@ -421,9 +472,12 @@ async function runFuzzSeed(seed: number, steps: number) {
           expect(writerBefore.lease_state).toBe("cloud_live");
           if (r.restored) {
             stats.cloudUndos++;
-            const restoredPages = readSliceIndex(await r2.get(undoPrev)).map((s) => s.id);
-            expectedCloudPages.set(undoLogId, restoredPages);
-            committedHashes.add(undoPrev);
+            void undoLogId;
+            for (let i = 0; i < LOG_IDS.length; i++) {
+              const nb = `aaaaaaa${i}-0000-4000-8000-00000000000${i}`;
+              expectedCloudPages.set(LOG_IDS[i], (await listPages(db, nb, USER, r2, false)).map((page) => page.id));
+            }
+            if (undoPrev) committedHashes.add(undoPrev);
           }
         } catch {
           // Refused when not cloud_live or log moved on.
@@ -432,7 +486,15 @@ async function runFuzzSeed(seed: number, steps: number) {
         const moved = pick(pages);
         const after = rng() < 0.35 ? null : pick(pages);
         try {
-          const r = await reorderPage(db, r2, USER, moved, after, now);
+          const r = await reorderPage(
+            db,
+            r2,
+            USER,
+            moved,
+            after,
+            now,
+            `aaaaaaa${LOG_IDS.indexOf(logId)}-0000-4000-8000-00000000000${LOG_IDS.indexOf(logId)}`,
+          );
           expect(writerBefore.lease_state).toBe("cloud_live");
           stats.cloudReorders++;
           expectedCloudPages.set(logId, r.order);
@@ -445,7 +507,7 @@ async function runFuzzSeed(seed: number, steps: number) {
       // Device claim flow with pull-before-claim (I-7) + occasional simulated crash mid-pull!
       let first: Awaited<ReturnType<typeof claimWriter>> | null = null;
       try {
-        first = await claimWriter(db, USER.userId, dev.id, dev.id, { syncedRev: dev.cursor, now });
+        first = await claimWithConverge(dev, now);
       } catch (err) {
         expect(err).toBeInstanceOf(NotLiveWriter);
         stats.nonWriterRefusals++;
@@ -455,14 +517,15 @@ async function runFuzzSeed(seed: number, steps: number) {
         const crashMidPull = rng() < 0.4;
         await pullDeviceToLatest(dev, crashMidPull);
         if (!crashMidPull) {
-          const commit = await claimWriter(db, USER.userId, dev.id, dev.id, { syncedRev: dev.cursor, now: now + 1 });
+          const commit = await claimWithConverge(dev, now + 1);
           expect(commit.status).toBe("claimed");
           stats.claims++;
-          // B2/B3 CHECK: Newly claimed live device MUST hold the exact latest cloud pages on all clean logs!
+          // After claim the device holds the converged lists. Server heads stay the base until the push.
           for (const logId of LOG_IDS) {
             if (!dev.logs.get(logId)?.dirty) {
-              expect(dev.logs.get(logId)?.pages).toEqual(expectedCloudPages.get(logId));
+              expect(dev.logs.get(logId)?.pages, logId).toEqual(expectedCloudPages.get(logId));
             }
+            expectedCloudPages.set(logId, baseCloudPages.get(logId) ?? []);
           }
         } else {
           // Crashed mid-pull: server MUST still be handoff_open!
@@ -475,6 +538,7 @@ async function runFuzzSeed(seed: number, steps: number) {
           if (!dev.logs.get(logId)?.dirty) {
             expect(dev.logs.get(logId)?.pages).toEqual(expectedCloudPages.get(logId));
           }
+          expectedCloudPages.set(logId, baseCloudPages.get(logId) ?? []);
         }
       }
     } else if (op === 8) {
@@ -499,7 +563,7 @@ async function runFuzzSeed(seed: number, steps: number) {
               logs: [
                 {
                   id: logId,
-                  notebook_id: null,
+                  notebook_id: `aaaaaaa${LOG_IDS.indexOf(logId)}-0000-4000-8000-00000000000${LOG_IDS.indexOf(logId)}`,
                   ink_hash: blob.hash,
                   ink_bytes: blob.bytes.byteLength,
                   slice_height: 1420,
@@ -530,6 +594,7 @@ async function runFuzzSeed(seed: number, steps: number) {
           liveDev.cursor = Math.max(liveDev.cursor, pRes.value[0].rev);
           committedHashes.add(blob.hash);
           expectedCloudPages.set(logId, nextPages);
+          baseCloudPages.set(logId, readSliceIndex(blob.bytes).map((s) => s.id));
         }
       }
     } else if (op === 9) {
@@ -540,8 +605,8 @@ async function runFuzzSeed(seed: number, steps: number) {
         await pullDeviceToLatest(dB, false);
         await pullDeviceToLatest(dC, false);
         const [cB, cC] = await Promise.allSettled([
-          claimWriter(db, USER.userId, dB.id, "B", { syncedRev: dB.cursor, now }),
-          claimWriter(db, USER.userId, dC.id, "C", { syncedRev: dC.cursor, now }),
+          claimWithConverge(dB, now),
+          claimWithConverge(dC, now),
         ]);
         // At most ONE device can win the claim!
         const winners = [cB, cC].filter((r) => r.status === "fulfilled" && r.value.status === "claimed");
@@ -620,11 +685,7 @@ describe("randomized property/fuzz sync & lease state machine", () => {
     let pageCounter = 20;
 
     // Seed live device with 3 notebooks + 3 logs so movePage and placeNotebook exercise real cross-notebook ops.
-    const NB_IDS = [
-      "aaaa0001-0000-4000-8000-000000000001",
-      "aaaa0002-0000-4000-8000-000000000002",
-      "aaaa0003-0000-4000-8000-000000000003",
-    ] as const;
+    const NB_IDS = LOG_IDS;
     await claimWriter(db, USER.userId, DEVICES[0], "Boox A", { now: ++now });
     const expectedPages = new Map<string, string[]>();
     const allCommittedHashes = new Set<string>();
@@ -727,16 +788,34 @@ describe("randomized property/fuzz sync & lease state machine", () => {
         // Bring back to cloud_live after a handBack -> pull -> claim -> push -> prepare -> handOff cycle.
         if (w.lease_state === "handoff_open") {
           const pulled = await pull(db, r2, SCHEMA_VERSION, 0, 40, USER);
-          // Every pulled log must match expectedPages!
+          // Pulled heads are the frozen base. The web lists are the placement overlay.
           for (const l of pulled.logs) {
             if (l.deleted_at === null && l.ink_hash) {
               const ids = readSliceIndex(await r2.get(l.ink_hash)).map((s) => s.id);
-              expect(ids).toEqual(expectedPages.get(l.id));
+              expect(ids.length).toBeGreaterThan(0);
             }
           }
           const claimant = pick(DEVICES);
-          const claimed = await claimWriter(db, USER.userId, claimant, claimant, { syncedRev: pulled.cursor, now: ++now });
+          const claimDev = { id: claimant, cursor: pulled.cursor, logs: new Map() };
+          let claimed = await claimWriter(db, USER.userId, claimant, claimant, {
+            syncedRev: pulled.cursor,
+            pageOrder: 2,
+            now: ++now,
+          });
+          if (claimed.status === "converge_required") {
+            claimed = await claimWriter(db, USER.userId, claimant, claimant, {
+              syncedRev: pulled.cursor,
+              pageOrder: 2,
+              pageOrderRev: claimed.page_order_rev,
+              now: ++now,
+            });
+          }
           expect(claimed.status).toBe("claimed");
+          void claimDev;
+          for (const logId of LOG_IDS) {
+            const hash = db.state.notebook_logs.get(logId)!.ink_hash!;
+            expectedPages.set(logId, readSliceIndex(await r2.get(hash)).map((s) => s.id));
+          }
 
           // Replenish notebooks 0 & 1 when they drop below 3 pages; keep notebook 2 at 1 page so last-page refusal fires.
           for (let i = 0; i < 2; i++) {
@@ -861,11 +940,11 @@ describe("randomized property/fuzz sync & lease state machine", () => {
         // Undo is only the open page delete. Move, reorder, and place leave no undo slot.
         if (lastUndo?.kind === "delete") {
           r2.resetCounts();
-          const curHash = db.state.notebook_logs.get(lastUndo.logId)!.ink_hash!;
-          if (curHash === lastUndo.afterHash) {
+          if (db.state.live_writers.get(USER.userId)?.cloud_undo_page === lastUndo.pageId) {
             const r = await undoDelete(db, r2, USER, lastUndo.pageId, now);
             expect(r.restored).toBe(true);
             expect(r2.counts.get).toBe(0);
+            expect(r2.counts.put).toBe(0);
             undos++;
             expectedPages.set(lastUndo.logId, lastUndo.prevPages);
             lastUndo = null;
@@ -946,10 +1025,15 @@ describe("randomized property/fuzz sync & lease state machine", () => {
           curParent = db.state.notebooks.get(curParent)?.parent_id ?? null;
         }
       }
-      for (const logId of LOG_IDS) {
+      for (let i = 0; i < LOG_IDS.length; i++) {
+        const logId = LOG_IDS[i];
         const hash = db.state.notebook_logs.get(logId)!.ink_hash!;
         const ids = readSliceIndex(await r2.get(hash)).map((s) => s.id);
-        expect(ids).toEqual(expectedPages.get(logId));
+        expect(ids.length).toBeGreaterThan(0);
+        const listed = (await listPages(db, NB_IDS[i], USER, r2, false)).map((page) => page.id);
+        if ((await getWriterStatus(db, USER.userId, undefined, now)).lease_state === "cloud_live") {
+          expect(listed).toEqual(expectedPages.get(logId));
+        }
       }
       for (const h of allCommittedHashes) {
         expect(r2.blobs.has(h)).toBe(true);

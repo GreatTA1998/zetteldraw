@@ -21,6 +21,7 @@ import {
   placeNotebook,
   positionBetween,
   prepareSeal,
+  listPages,
   pull,
   push,
   reorderPage,
@@ -32,7 +33,7 @@ import { FakePostgres, makeZdlBlob, MemoryR2Store } from "./harness.js";
 const USER = { kind: "user", userId: "user-elton" } as const;
 const DEV_A = "device-boox-a";
 const DEV_B = "device-boox-b";
-const LOG_1 = "11111111-1111-4111-8111-111111111111";
+const LOG_1 = "879af025-de31-3e36-8c0b-fc7ac9269da8";
 const LOG_2 = "22222222-2222-4222-8222-222222222222";
 const PAGE_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PAGE_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -333,20 +334,18 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
 
     const del = await deletePage(db, r2, USER, PAGE_2, 160);
     expect(del.deleted).toBe(true);
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_1)!.ink_hash!)).map((s) => s.id)).toEqual([
-      PAGE_1,
-      PAGE_3,
-    ]);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(initial.hash);
+    expect((await listPages(db, "scratchpad", USER, r2, false)).map((page) => page.id)).toEqual([PAGE_1, PAGE_3]);
 
     // Cancel MUST be refused after cloud edit (I-6)!
     await expect(cancelHandOff(db, USER.userId, true, 165)).rejects.toThrow(/edited pages/i);
 
-    // Undo uses storage.size() — ZERO storage.get() calls!
+    // Undo touches no log bytes.
     r2.resetCounts();
     const undone = await undoDelete(db, r2, USER, PAGE_2, 170);
     expect(undone.restored).toBe(true);
     expect(r2.counts.get).toBe(0);
-    expect(r2.counts.size).toBe(1);
+    expect(r2.counts.put).toBe(0);
 
     // Reorder PAGE_3 to front -> rev advances.
     const reordered = await reorderPage(db, r2, USER, PAGE_3, null, 180);
@@ -360,9 +359,15 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(back.handoff_rev).toBe(latestRev);
     expect(back.handoff_until).toBe(190 + HANDOFF_MS);
 
-    // I-7: Device B with stale syncedRev inside the 48h window gets pull_required and server stays handoff_open!
+    // An old client cannot finish Hand back while placement rows exist.
+    await expect(
+      claimWriter(db, USER.userId, DEV_B, "Boox B", { syncedRev: latestRev, now: 190 + 500 }),
+    ).rejects.toThrow(/Update Zetteldraw/);
+
+    // I-7: a capable device with a stale syncedRev gets pull_required and the server stays handoff_open.
     const needPull = await claimWriter(db, USER.userId, DEV_B, "Boox B", {
       syncedRev: latestRev - 1,
+      pageOrder: 2,
       now: 190 + 1000,
     });
     expect(needPull.status).toBe("pull_required");
@@ -370,14 +375,23 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(needPull.handoff_rev).toBe(latestRev);
     expect((await getWriterStatus(db, USER.userId, undefined, 190 + 1000)).lease_state).toBe("handoff_open");
 
-    // Device B pulls to latestRev, then claims -> succeeds!
     const pulled = await pull(db, r2, SCHEMA_VERSION, 0, 40, USER);
     expect(pulled.cursor).toBe(latestRev);
+    const converge = await claimWriter(db, USER.userId, DEV_B, "Boox B", {
+      syncedRev: pulled.cursor,
+      pageOrder: 2,
+      now: 190 + 1500,
+    });
+    expect(converge.status).toBe("converge_required");
+    expect(converge.logs?.[0]?.page_ids).toEqual([PAGE_3, PAGE_1, PAGE_2]);
     const claimed = await claimWriter(db, USER.userId, DEV_B, "Boox B", {
       syncedRev: pulled.cursor,
+      pageOrder: 2,
+      pageOrderRev: converge.page_order_rev,
       now: 190 + 2000,
     });
     expect(claimed.status).toBe("claimed");
+    expect(db.state.page_placements.size).toBe(0);
     expect((await getWriterStatus(db, USER.userId, undefined, 190 + 2000)).lease_state).toBe("device_live");
   });
 
@@ -837,12 +851,12 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
       ),
     ).rejects.toBeInstanceOf(NotLiveWriter);
 
-    // Existing undo token still works with 0 blob GETs and keeps cloud_edit_count >= 4 (cancel stays closed).
+    // A hash undo slot from the old writer is not replayed. The head stays the migrated hash.
     r2.resetCounts();
     const undone = await undoDelete(db, r2, USER, PAGE_2, 2_020);
-    expect(undone).toEqual({ ok: true, restored: true, page_id: PAGE_2 });
-    expect(r2.counts.get).toBe(0);
-    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(b1.hash);
+    expect(undone).toEqual({ ok: true, restored: false, page_id: PAGE_2 });
+    expect(r2.counts.put).toBe(0);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(bAfterDel.hash);
     expect((await getWriterStatus(db, USER.userId, undefined, 2_030)).cloud_edit_count).toBe(4);
   });
 
@@ -870,8 +884,8 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
           { id: NB_C, title: "C", position: "a2", parent_id: NB_A, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
         ],
         logs: [
-          { id: LOG_1, notebook_id: NB_A, ink_hash: bA.hash, ink_bytes: bA.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
-          { id: LOG_2, notebook_id: NB_B, ink_hash: bB.hash, ink_bytes: bB.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: NB_A, notebook_id: NB_A, ink_hash: bA.hash, ink_bytes: bA.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: NB_B, notebook_id: NB_B, ink_hash: bB.hash, ink_bytes: bB.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
         ],
         links: [],
         blobs: {},
@@ -891,8 +905,8 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
       DEV_A,
       "GoColor7_2",
       [
-        { id: LOG_1, ink_hash: bA.hash },
-        { id: LOG_2, ink_hash: bB.hash },
+        { id: NB_A, ink_hash: bA.hash },
+        { id: NB_B, ink_hash: bB.hash },
       ],
       1_100,
     );
@@ -901,16 +915,20 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     // Move PAGE_2 from NB_A -> NB_B (before PAGE_3).
     const moved = await movePage(db, r2, USER, PAGE_2, NB_B, PAGE_3, 1_300);
     expect(moved).toEqual({ ok: true, page_id: PAGE_2, notebook_id: NB_B });
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_1)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_1]);
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_2, PAGE_3]);
-    expect(db.state.notebook_log_versions.map((v) => v.source)).toEqual(["cloud_move_dest", "cloud_move_src"]);
+    expect(db.state.notebook_logs.get(NB_A)!.ink_hash).toBe(bA.hash);
+    expect(db.state.notebook_logs.get(NB_B)!.ink_hash).toBe(bB.hash);
+    expect((await listPages(db, NB_A, USER, r2, false)).map((page) => page.id)).toEqual([PAGE_1]);
+    expect((await listPages(db, NB_B, USER, r2, false)).map((page) => page.id)).toEqual([PAGE_2, PAGE_3]);
+    expect((await listPages(db, NB_B, USER, r2, false)).find((page) => page.id === PAGE_2)?.ink_notebook_id).toBe(NB_A);
+    expect(db.state.notebook_log_versions).toEqual([]);
 
-    // Move has no undo. Putting the page back is a second move.
-    await expect(undoDelete(db, r2, USER, PAGE_2, 1_400)).rejects.toThrow();
+    // Move has no undo. A live page stays where the move put it.
+    expect((await undoDelete(db, r2, USER, PAGE_2, 1_400)).restored).toBe(false);
+    expect((await listPages(db, NB_B, USER, r2, false)).map((page) => page.id)).toEqual([PAGE_2, PAGE_3]);
     const movedBack = await movePage(db, r2, USER, PAGE_2, NB_A, null, 1_410);
     expect(movedBack.notebook_id).toBe(NB_A);
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_1)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_1, PAGE_2]);
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_3]);
+    expect((await listPages(db, NB_A, USER, r2, false)).map((page) => page.id)).toEqual([PAGE_1, PAGE_2]);
+    expect((await listPages(db, NB_B, USER, r2, false)).map((page) => page.id)).toEqual([PAGE_3]);
 
     // Cycle guards on placeNotebook: cannot place NB_A under itself or under its child NB_C!
     await expect(placeNotebook(db, USER, NB_A, NB_A, null, 1_500)).rejects.toThrow(/under itself/i);
@@ -923,7 +941,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(placed.parent_id).toBeNull();
     expect(placed.position < "a0").toBe(true);
     expect(db.state.notebooks.get(NB_B)!.position).toBe(placed.position);
-    await expect(undoDelete(db, r2, USER, NB_B, 1_700)).rejects.toThrow();
+    expect((await undoDelete(db, r2, USER, NB_B, 1_700)).restored).toBe(false);
     const undone = await undoDelete(db, r2, USER, PAGE_2, 1_710);
     expect(undone.restored).toBe(true);
 
@@ -938,10 +956,11 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     // Deleting the last page of a notebook is allowed, and undo restores that log.
     const only = await deletePage(db, r2, USER, PAGE_3, 1_900);
     expect(only.deleted).toBe(true);
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!))).toEqual([]);
+    expect(await listPages(db, NB_B, USER, r2, false)).toEqual([]);
+    expect(db.state.notebook_logs.get(NB_B)!.ink_hash).toBe(bB.hash);
     const restoredOnly = await undoDelete(db, r2, USER, PAGE_3, 1_910);
     expect(restoredOnly.restored).toBe(true);
-    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_3]);
+    expect((await listPages(db, NB_B, USER, r2, false)).map((page) => page.id)).toEqual([PAGE_3]);
 
     // Base-62 fractional indexing sanity check.
     expect(positionBetween(null, null)).toBe("a0");

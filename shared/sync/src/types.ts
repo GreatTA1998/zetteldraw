@@ -28,12 +28,19 @@ export interface BlobStore {
   has(hash: string): Promise<boolean>;
   get(hash: string): Promise<Uint8Array>;
   put(hash: string, bytes: Uint8Array): Promise<unknown>;
-  /** Store head followed by tail. Workers can stream this without joining the buffers. */
-  putJoined?(hash: string, head: Uint8Array, tail: Uint8Array): Promise<unknown>;
   /** Cheap byte length without loading the body (R2 HEAD). */
   size?(hash: string): Promise<number | null>;
+  /** Stream the object. Used to index page ids without holding the log. */
+  open?(hash: string): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null>;
   /** Single-list presence index (R2 list) so backupStatus / prepareSeal use O(1) subrequests. */
   listHashes?(): Promise<Set<string>>;
+}
+
+export class NeedsSync extends Error {
+  constructor(message = "This page needs a Boox sync before it can be edited on the web.") {
+    super(message);
+    this.name = "NeedsSync";
+  }
 }
 
 export class BadRequest extends Error {

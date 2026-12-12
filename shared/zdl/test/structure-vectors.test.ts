@@ -1,16 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  appendPageDelete,
-  encodeCompact,
-  movePageLogs,
   readSliceIndex,
-  reorderPageLog,
   replayZdl,
   strokesForSlice,
   type PaperStroke,
   type ZdlPaper,
 } from "../src/zdl.ts";
+import { appendPageDelete, encodeCompact, movePageLogs, reorderPageLog } from "./ink-writer.ts";
 
 interface PageVector {
   name: string;

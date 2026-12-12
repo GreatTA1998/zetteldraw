@@ -4,7 +4,8 @@
  * and exact R2 operation counters.
  */
 
-import { encodeCompact, PAGE_WIDTH_PX, type PaperStroke, type ZdlPaper } from "@zetteldraw/zdl";
+import { PAGE_WIDTH_PX, type PaperStroke, type ZdlPaper } from "@zetteldraw/zdl";
+import { encodeCompact } from "../../zdl/test/ink-writer.ts";
 import {
   sha256Hex,
   type BlobStore,
@@ -48,6 +49,21 @@ interface DbState {
   row_owners: Map<string, string>; // `${table}:${row_id}` -> user_id
   notebook_log_versions: LogVersionRow[];
   structure_ops: StructureOpRow[];
+  log_pages: Map<string, string[]>;
+  page_placements: Map<string, PlacementRow>;
+}
+
+export interface PlacementRow {
+  user_id: string;
+  page_id: string;
+  epoch?: number;
+  home_log: string;
+  home_hash: string;
+  log_id: string;
+  log_hash: string;
+  position: string;
+  deleted_at: number | null;
+  rev: number;
 }
 
 function cloneState(s: DbState): DbState {
@@ -61,6 +77,8 @@ function cloneState(s: DbState): DbState {
     row_owners: new Map(s.row_owners),
     notebook_log_versions: s.notebook_log_versions.map((r) => ({ ...r })),
     structure_ops: s.structure_ops.map((r) => ({ ...r })),
+    log_pages: new Map([...s.log_pages.entries()].map(([k, v]) => [k, v.slice()])),
+    page_placements: new Map([...s.page_placements.entries()].map(([k, v]) => [k, { ...v }])),
   };
 }
 
@@ -88,13 +106,6 @@ export class MemoryR2Store implements BlobStore {
     const b = this.blobs.get(hash);
     if (!b) throw new Error(`missing ink/${hash}`);
     return b.slice();
-  }
-
-  async putJoined(hash: string, head: Uint8Array, tail: Uint8Array): Promise<"created" | "exists"> {
-    const bytes = new Uint8Array(head.byteLength + tail.byteLength);
-    bytes.set(head, 0);
-    bytes.set(tail, head.byteLength);
-    return this.put(hash, bytes);
   }
 
   async put(hash: string, bytes: Uint8Array): Promise<"created" | "exists"> {
@@ -155,6 +166,8 @@ export class FakePostgres implements SqlRunner {
     row_owners: new Map(),
     notebook_log_versions: [],
     structure_ops: [],
+    log_pages: new Map(),
+    page_placements: new Map(),
   };
 
   private readonly lockQueues = new Map<string, Promise<void>>();
@@ -210,6 +223,16 @@ export class FakePostgres implements SqlRunner {
       const row = st.live_writers.get(String(params[0]));
       return { rows: row ? [{ ...row }] : [] };
     }
+    if (sql === "SELECT claimed_at FROM live_writers WHERE user_id = $1") {
+      const row = st.live_writers.get(String(params[0]));
+      return { rows: row ? [{ claimed_at: row.claimed_at }] : [] };
+    }
+    if (sql.startsWith("SELECT count(*)::int AS n FROM page_placements")) {
+      const uid = String(params[0]);
+      const epoch = Number(params[1]);
+      const n = [...st.page_placements.values()].filter((row) => row.user_id === uid && Number(row.epoch) === epoch).length;
+      return { rows: [{ n }] };
+    }
 
     if (sql.startsWith("INSERT INTO live_writers")) {
       const [user_id, device_id, device_label, now] = params as [string, string, string, number];
@@ -250,13 +273,21 @@ export class FakePostgres implements SqlRunner {
       if (!row) return { rows: [] };
 
       if (sql.includes("SET device_id = $2")) {
-        const [, device_id, device_label, now] = params as [string, string, string, number];
+        const [, device_id, device_label, epochAt, seen, consumed] = params as [
+          string,
+          string,
+          string,
+          number,
+          number,
+          number | null,
+        ];
         st.live_writers.set(userId, {
           ...row,
           device_id,
           device_label,
-          claimed_at: now,
-          last_seen_at: now,
+          claimed_at: Math.max(Number(epochAt), Number(row.claimed_at) + 1),
+          last_seen_at: Number(seen ?? epochAt),
+          converged_rev: consumed == null ? null : Number(consumed),
           handoff_until: null,
           transfer_prepared_at: null,
           lost_device_ack_at: null,
@@ -331,6 +362,15 @@ export class FakePostgres implements SqlRunner {
         row.cloud_undo_nb_after_parent = null;
         row.cloud_undo_nb_after_position = null;
         row.last_seen_at = Number(params[1]);
+        if (sql.includes("cloud_session = nextval")) {
+          st.seq += 1;
+          row.cloud_session = st.seq;
+        }
+      } else if (sql.includes("cloud_session = nextval('sync_rev')")) {
+        if (row.cloud_session == null) {
+          st.seq += 1;
+          row.cloud_session = st.seq;
+        }
       } else if (sql.includes("lease_state = 'cloud_live'") && sql.includes("return_state = NULL")) {
         row.lease_state = "cloud_live";
         row.return_state = null;
@@ -389,6 +429,16 @@ export class FakePostgres implements SqlRunner {
         row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
       } else if (sql.includes("cloud_edit_count = cloud_edit_count + 1") && !sql.includes("cloud_undo")) {
         row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
+      } else if (sql.includes("cloud_undo_page = $2")) {
+        row.cloud_undo_page = String(params[1]);
+        if (sql.includes("cloud_edit_count = cloud_edit_count + 1")) {
+          row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
+        }
+      } else if (sql.includes("cloud_undo_page = NULL") && !sql.includes("cloud_undo_log = NULL")) {
+        row.cloud_undo_page = null;
+        if (sql.includes("cloud_edit_count = cloud_edit_count + 1")) {
+          row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
+        }
       } else if (sql.includes("cloud_undo_log = NULL")) {
         row.cloud_undo_log = null;
         row.cloud_undo_prev = null;
@@ -572,13 +622,23 @@ export class FakePostgres implements SqlRunner {
       return { rows };
     }
 
+    if (sql.includes("FROM notebook_logs l WHERE l.id = ANY")) {
+      const ids = new Set((params[0] as string[]).map(String));
+      return {
+        rows: [...st.notebook_logs.values()]
+          .filter((l) => ids.has(l.id))
+          .map((l) => ({ ...l, ink_bytes: Number(l.ink_bytes ?? 0), slice_height: Number(l.slice_height ?? 0) })),
+      };
+    }
+
     if (sql.startsWith("SELECT l.id, l.ink_hash FROM notebook_logs l") ||
         sql.startsWith("SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.rev FROM notebook_logs l") ||
         sql.startsWith("SELECT l.id, l.ink_hash, l.ink_bytes, l.notebook_id, l.slice_height") ||
         sql.startsWith("SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.slice_height")) {
       const uid = params.length > 0 ? String(params[0]) : null;
-      const filterNullNb = sql.includes("l.notebook_id IS NULL");
+      const filterNullNb = sql.includes("l.notebook_id IS NULL") && !sql.includes("EXISTS");
       const filterNbId = sql.includes("l.notebook_id = $2") ? String(params[1]) : undefined;
+      const bySheet = sql.includes("879af025-de31-3e36-8c0b-fc7ac9269da8") || sql.includes("l.id = $");
       const rows = [...st.notebook_logs.values()]
         .filter(
           (l) =>
@@ -587,7 +647,8 @@ export class FakePostgres implements SqlRunner {
             l.ink_hash !== null &&
             this.isOwned(st, "notebook_logs", l.id, uid) &&
             (!filterNullNb || l.notebook_id === null) &&
-            (filterNbId === undefined || l.notebook_id === filterNbId),
+            (filterNbId === undefined || l.notebook_id === filterNbId) &&
+            (!bySheet || (l.notebook_id == null ? l.id === "879af025-de31-3e36-8c0b-fc7ac9269da8" : l.id === l.notebook_id)),
         )
         .sort((a, b) => (b.updated_at - a.updated_at) || (b.rev - a.rev) || a.id.localeCompare(b.id))
         .map((l) => ({ ...l }));
@@ -629,6 +690,126 @@ export class FakePostgres implements SqlRunner {
         .sort((a, b) => a.rev - b.rev)
         .map((r) => ({ ...r }));
       return { rows };
+    }
+
+    if (sql.startsWith("SELECT ink_hash, page_ids FROM log_pages WHERE ink_hash = ANY")) {
+      const hashes = (params[0] as string[]).map(String);
+      return { rows: hashes.filter((hash) => st.log_pages.has(hash)).map((hash) => ({ ink_hash: hash, page_ids: st.log_pages.get(hash)!.slice() })) };
+    }
+    if (sql.startsWith("SELECT page_ids FROM log_pages WHERE ink_hash = $1")) {
+      const ids = st.log_pages.get(String(params[0]));
+      return { rows: ids ? [{ page_ids: ids.slice() }] : [] };
+    }
+
+    if (sql.startsWith("INSERT INTO log_pages")) {
+      const hash = String(params[0]);
+      if (!st.log_pages.has(hash)) st.log_pages.set(hash, (params[1] as string[]).map(String));
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("SELECT page_id, home_log, home_hash, log_id, log_hash, position, deleted_at, rev FROM page_placements")) {
+      const uid = String(params[0]);
+      const epoch = params.length > 1 ? Number(params[1]) : null;
+      return {
+        rows: [...st.page_placements.values()]
+          .filter((row) => row.user_id === uid && (epoch == null || Number(row.epoch) === epoch))
+          .map((row) => ({ ...row })),
+      };
+    }
+
+    if (sql.startsWith("INSERT INTO page_placements")) {
+      const key = `${params[0]}:${params[1]}`;
+      st.seq += 1;
+      st.page_placements.set(key, {
+        user_id: String(params[0]),
+        page_id: String(params[1]),
+        epoch: Number(params[2]),
+        home_log: String(params[3]),
+        home_hash: String(params[4]),
+        log_id: String(params[5]),
+        log_hash: String(params[6]),
+        position: String(params[7]),
+        deleted_at: params[8] == null ? null : Number(params[8]),
+        rev: st.seq,
+      });
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("UPDATE page_placements SET deleted_at = NULL")) {
+      const key = `${params[0]}:${params[1]}`;
+      const row = st.page_placements.get(key);
+      if (row) {
+        st.seq += 1;
+        row.deleted_at = null;
+        row.rev = st.seq;
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("DELETE FROM page_placements WHERE user_id = $1")) {
+      const uid = String(params[0]);
+      for (const [key, row] of st.page_placements) {
+        if (row.user_id === uid) st.page_placements.delete(key);
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("SELECT n.id FROM notebooks n WHERE n.id =")) {
+      const id = String(params[params.length - 1]);
+      const row = st.notebooks.get(id);
+      const uid = params.length > 1 ? String(params[0]) : null;
+      return { rows: row && row.deleted_at === null && this.isOwned(st, "notebooks", id, uid) ? [{ id }] : [] };
+    }
+
+    if (sql.startsWith("SELECT n.* FROM notebooks n")) {
+      const uid = params.length > 0 ? String(params[0]) : null;
+      const rows = [...st.notebooks.values()]
+        .filter((n) => n.deleted_at === null && this.isOwned(st, "notebooks", n.id, uid))
+        .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id.localeCompare(b.id)))
+        .map((n) => ({ ...n }));
+      return { rows };
+    }
+
+    if (sql.startsWith("SELECT n.id, n.title FROM notebooks n")) {
+      const ids = new Set((params[params.length - 1] as string[]) ?? []);
+      const uid = params.length > 1 ? String(params[0]) : null;
+      const rows = [...st.notebooks.values()]
+        .filter((n) => ids.has(n.id) && n.deleted_at === null && this.isOwned(st, "notebooks", n.id, uid))
+        .map((n) => ({ id: n.id, title: n.title }));
+      return { rows };
+    }
+
+    if (sql.startsWith("SELECT k.id, k.source_id, k.target_id FROM page_links k")) {
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("SELECT DISTINCT ON (l.notebook_id) l.*") || sql.startsWith("SELECT l.* FROM notebook_logs l")) {
+      const uid = params.length > 0 ? String(params[0]) : null;
+      const filterNullNb = sql.includes("l.notebook_id IS NULL") && !sql.includes("EXISTS");
+      const filterNbId = sql.includes("l.notebook_id = $2") ? String(params[1]) : undefined;
+      const bySheet = sql.includes("879af025-de31-3e36-8c0b-fc7ac9269da8") || sql.includes("l.id = $");
+      const rows = [...st.notebook_logs.values()]
+        .filter(
+          (l) =>
+            l.deleted_at === null &&
+            l.conflict_of === null &&
+            this.isOwned(st, "notebook_logs", l.id, uid) &&
+            (!filterNullNb || l.notebook_id === null) &&
+            (filterNbId === undefined || l.notebook_id === filterNbId) &&
+            (!bySheet || (l.notebook_id == null ? l.id === "879af025-de31-3e36-8c0b-fc7ac9269da8" : l.id === l.notebook_id)),
+        )
+        .sort((a, b) => (b.updated_at - a.updated_at) || (b.rev - a.rev) || a.id.localeCompare(b.id))
+        .map((l) => ({ ...l }));
+      if (sql.startsWith("SELECT l.* FROM notebook_logs l")) return { rows: rows.slice(0, sql.includes("LIMIT 1") ? 1 : rows.length) };
+      const seen = new Set<string>();
+      const distinct = [];
+      for (const row of rows.sort((a, b) => String(a.notebook_id).localeCompare(String(b.notebook_id)) || b.updated_at - a.updated_at || b.rev - a.rev)) {
+        const key = row.notebook_id ?? "";
+        if (seen.has(key)) continue;
+        seen.add(key);
+        distinct.push(row);
+      }
+      return { rows: distinct };
     }
 
     throw new Error(`FakePostgres: unhandled SQL: ${sql}`);

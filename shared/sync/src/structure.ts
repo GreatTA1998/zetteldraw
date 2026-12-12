@@ -1,21 +1,29 @@
 /**
- * Shared cloud-live structure mutations (delete, undo, reorder, cross-notebook move, notebook place).
- * Serialized on the same per-user lock as lease & push (I-1), records replaced
- * log hashes in notebook_log_versions (I-5), and uses storage.size() on undo
- * to avoid buffering large blobs in Worker isolate RAM.
+ * Cloud-live page structure. Ink and notebook_logs heads stay frozen.
+ * Each op upserts one page_placements row inside the lease transaction.
  */
 
-import { movePageLogs, pageDeleteTear, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
 import { positionBetween } from "./order.js";
 import { isAbove, shownParent } from "./tree.js";
-import { recordLogVersionTx } from "./sync-core.js";
+import {
+  claimEpoch,
+  cleanBase,
+  inForce,
+  libraryView,
+  listOf,
+  loadPlacements,
+  type LibraryView,
+  type PlacementRow,
+  type PlacedPage,
+  type ReadyHead,
+} from "./placements.js";
 import {
   BadRequest,
+  NeedsSync,
   NotFound,
   NotLiveWriter,
   ownedByUserSql,
-  sha256Hex,
   UUID,
   type BlobStore,
   type SqlClient,
@@ -23,23 +31,8 @@ import {
   type SyncScope,
 } from "./types.js";
 
-/** One Ready log. The free sync instance OOMs if a write downloads the whole library. */
-export const STRUCTURE_LOG_BUDGET = 48 * 1024 * 1024;
-
-interface ReadyLog {
-  logId: string;
-  hash: string;
-  bytes: number;
-  rev: number;
-  ids: string[];
-  notebookId: string | null;
-  log: Uint8Array;
-}
-
-const CLEAR_UNDO_SQL = `cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL,
-  cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
-  cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
-  cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL`;
+const SCRATCHPAD_LOG = "879af025-de31-3e36-8c0b-fc7ac9269da8";
+const HEADS = `SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.rev FROM notebook_logs l`;
 
 function parseUuid(raw: string, label: string): string {
   if (!UUID.test(raw)) throw new NotFound(`${label} not found`);
@@ -51,185 +44,121 @@ function notebookKey(raw: string): string | null {
   return parseUuid(raw, "notebook");
 }
 
-function assertLogBudget(bytes: number): void {
-  if (bytes > STRUCTURE_LOG_BUDGET) {
-    throw new BadRequest("Notebook log is too large to rewrite on this server.");
-  }
-}
-
-async function findLog(
-  tx: SqlClient,
-  storage: BlobStore,
-  userId: string,
-  pageId: string,
-  notebook?: string | null,
-): Promise<ReadyLog> {
-  if (notebook !== undefined) {
-    const ready = await logForNotebook(tx, storage, userId, notebookKey(notebook ?? "scratchpad"));
-    if (!ready.ids.includes(pageId)) throw new NotFound("page not found");
-    return ready;
-  }
-  const own = ownedByUserSql("notebook_logs", "l", 1);
-  const logs = await tx.query<{
-    id: string;
-    notebook_id: string | null;
-    ink_hash: string;
-    ink_bytes: number;
-    rev: number;
-  }>(
-    `SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.rev FROM notebook_logs l
-     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${own}`,
-    [userId],
-  );
-  for (const log of logs.rows) {
-    assertLogBudget(Number(log.ink_bytes ?? 0));
-    const bytes = await storage.get(log.ink_hash);
-    const ids = readSliceIndex(bytes).map((s) => s.id);
-    if (ids.includes(pageId)) {
-      return {
-        logId: log.id,
-        hash: log.ink_hash,
-        bytes: Number(log.ink_bytes ?? 0),
-        rev: Number(log.rev),
-        ids,
-        notebookId: log.notebook_id,
-        log: bytes,
-      };
-    }
-  }
-  throw new NotFound("page not found");
-}
-
-async function logForNotebook(
-  tx: SqlClient,
-  storage: BlobStore,
-  userId: string,
-  notebookId: string | null,
-): Promise<ReadyLog> {
-  const own = ownedByUserSql("notebook_logs", "l", 1);
-  const logs = await tx.query<{
-    id: string;
-    notebook_id: string | null;
-    ink_hash: string;
-    ink_bytes: number;
-    rev: number;
-  }>(
-    notebookId === null
-      ? `SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.rev FROM notebook_logs l
-         WHERE l.notebook_id IS NULL AND l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${own}
-         ORDER BY l.updated_at DESC, l.rev DESC`
-      : `SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.rev FROM notebook_logs l
-         WHERE l.notebook_id = $2 AND l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${own}
-         ORDER BY l.updated_at DESC, l.rev DESC`,
-    notebookId === null ? [userId] : [userId, notebookId],
-  );
-  const log = logs.rows[0];
-  if (!log) throw new NotFound("notebook log not found");
-  assertLogBudget(Number(log.ink_bytes ?? 0));
-  const logBytes = await storage.get(log.ink_hash);
-  const ids = readSliceIndex(logBytes).map((s) => s.id);
-  return {
-    logId: log.id,
-    hash: log.ink_hash,
-    bytes: Number(log.ink_bytes ?? 0),
-    rev: Number(log.rev),
-    ids,
-    notebookId: log.notebook_id,
-    log: logBytes,
-  };
-}
-
-async function putLog(
-  tx: SqlClient,
-  storage: BlobStore,
-  userId: string,
-  ready: ReadyLog,
-  out: Uint8Array,
-  source: "cloud_move_dest" | "cloud_move_src" | "cloud_structure",
-  now: number,
-): Promise<{ hash: string; out: Uint8Array }> {
-  const hash = await sha256Hex(out);
-  await storage.put(hash, out);
-  await recordLogVersionTx(tx, {
-    logId: ready.logId,
-    userId,
-    inkHash: ready.hash,
-    inkBytes: ready.bytes,
-    replacedByHash: hash,
-    source,
-    rev: ready.rev,
-    now,
-  });
-  await tx.query(
-    `UPDATE notebook_logs SET ink_hash = $2, ink_bytes = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
-    [ready.logId, hash, out.byteLength, now],
-  );
-  return { hash, out };
-}
-
-async function restoreLogTx(
-  tx: SqlClient,
-  storage: BlobStore,
-  userId: string,
-  logId: string,
-  expectedAfter: string | null,
-  prevHash: string,
-  refusedMsg: string,
-  now: number,
-): Promise<void> {
-  const log = (
-    await tx.query<{ ink_hash: string | null; ink_bytes: number; rev: number }>(
-      "SELECT ink_hash, ink_bytes, rev FROM notebook_logs WHERE id = $1",
-      [logId],
-    )
-  ).rows[0];
-  if (log?.ink_hash !== expectedAfter) throw new BadRequest(refusedMsg);
-  const prevBytes = storage.size
-    ? await storage.size(prevHash)
-    : (await storage.get(prevHash)).byteLength;
-  if (prevBytes === null) {
-    throw new BadRequest("Undo refused: previous ink blob missing from storage.");
-  }
-  await recordLogVersionTx(tx, {
-    logId,
-    userId,
-    inkHash: log.ink_hash!,
-    inkBytes: Number(log.ink_bytes ?? 0),
-    replacedByHash: prevHash,
-    source: "cloud_undo",
-    rev: Number(log.rev),
-    now,
-  });
-  await tx.query(
-    `UPDATE notebook_logs SET ink_hash = $2, ink_bytes = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
-    [logId, prevHash, prevBytes, now],
-  );
-}
-
-async function sha256Joined(head: Uint8Array, tail: Uint8Array): Promise<string> {
-  const Digest = (globalThis as { DigestStream?: new (algorithm: string) => {
-    digest: Promise<ArrayBuffer>;
-    getWriter(): { write(chunk: Uint8Array): Promise<void>; close(): Promise<void> };
-  } }).DigestStream;
-  if (!Digest) {
-    const out = new Uint8Array(head.byteLength + tail.byteLength);
-    out.set(head, 0);
-    out.set(tail, head.byteLength);
-    return sha256Hex(out);
-  }
-  const digest = new Digest("SHA-256");
-  const writer = digest.getWriter();
-  await writer.write(head);
-  await writer.write(tail);
-  await writer.close();
-  return [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 async function audit(tx: SqlClient, userId: string, kind: string, pageId: string, payload: unknown, now: number) {
   await tx.query(
     `INSERT INTO structure_ops (id, user_id, kind, page_id, payload, created_at)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
     [crypto.randomUUID(), userId, kind, pageId, JSON.stringify(payload), now],
+  );
+}
+
+async function readyHeads(tx: SqlClient, userId: string): Promise<ReadyHead[]> {
+  const own = ownedByUserSql("notebook_logs", "l", 1);
+  const logs = await tx.query<ReadyHead & { created_at: number; updated_at: number }>(
+    `${HEADS}
+     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${own}
+       AND (
+         (l.notebook_id IS NULL AND l.id = '${SCRATCHPAD_LOG}')
+         OR EXISTS (
+           SELECT 1 FROM notebooks n
+           WHERE n.id = l.id AND n.id = l.notebook_id AND n.deleted_at IS NULL
+             AND ${ownedByUserSql("notebooks", "n", 1)}
+         )
+       )
+     ORDER BY l.id`,
+    [userId],
+  );
+  const heads: ReadyHead[] = [];
+  for (const log of logs.rows) {
+    heads.push({
+      id: String(log.id),
+      notebook_id: log.notebook_id,
+      ink_hash: String(log.ink_hash),
+      ink_bytes: Number(log.ink_bytes ?? 0),
+      created_at: Number(log.created_at ?? 0),
+      updated_at: Number(log.updated_at ?? 0),
+      rev: Number(log.rev),
+    });
+  }
+  return heads;
+}
+
+function readyOf(heads: ReadyHead[], notebookId: string | null): ReadyHead {
+  const id = notebookId ?? SCRATCHPAD_LOG;
+  const log = heads.find((row) => row.id === id && row.notebook_id === notebookId);
+  if (!log) throw new NotFound("notebook log not found");
+  return log;
+}
+
+async function forceRow(tx: SqlClient, userId: string, pageId: string, heads: ReadyHead[]): Promise<PlacementRow | undefined> {
+  const rows = inForce(await loadPlacements(tx, userId, await claimEpoch(tx, userId)), heads);
+  return rows.find((row) => row.page_id === pageId);
+}
+
+function requireEditable(view: LibraryView, pageId: string, logIds: string[]): void {
+  for (const logId of logIds) {
+    if (!cleanBase(view.bases.get(logId) ?? [])) throw new NeedsSync();
+  }
+  const homes = [...view.bases.values()].filter((ids) => ids.includes(pageId)).length;
+  if (homes !== 1) throw new NeedsSync();
+}
+
+async function viewOf(tx: SqlClient, storage: BlobStore, userId: string, now: number): Promise<LibraryView> {
+  const heads = await readyHeads(tx, userId);
+  return libraryView(tx, { kind: "user", userId }, storage, heads, true, now);
+}
+
+function uniquePage(view: LibraryView, pageId: string): PlacedPage {
+  const hits = view.pages.filter((page) => page.id === pageId);
+  if (hits.length !== 1) {
+    if (hits.length > 1) throw new NeedsSync();
+    throw new NotFound("page not found");
+  }
+  return hits[0];
+}
+
+function pageOn(view: LibraryView, pageId: string, notebookId: string | null): PlacedPage {
+  const log = readyOf(view.logs, notebookId);
+  const page = listOf(view, log.id).find((row) => row.id === pageId);
+  if (!page) throw new NotFound("page not found");
+  uniquePage(view, pageId);
+  return page;
+}
+
+async function upsertPlace(
+  tx: SqlClient,
+  userId: string,
+  page: PlacedPage,
+  heads: ReadyHead[],
+  next: { log_id: string; position: string; deleted_at: number | null },
+): Promise<void> {
+  const home = heads.find((log) => log.id === page.home_log);
+  const dest = heads.find((log) => log.id === next.log_id);
+  if (!home || !dest) throw new NotFound("notebook log not found");
+  const epoch = await claimEpoch(tx, userId);
+  await tx.query(
+    `INSERT INTO page_placements
+       (user_id, page_id, epoch, home_log, home_hash, log_id, log_hash, position, deleted_at, rev)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, nextval('sync_rev'))
+     ON CONFLICT (user_id, page_id) DO UPDATE SET
+       epoch = EXCLUDED.epoch,
+       home_log = EXCLUDED.home_log,
+       home_hash = EXCLUDED.home_hash,
+       log_id = EXCLUDED.log_id,
+       log_hash = EXCLUDED.log_hash,
+       position = EXCLUDED.position,
+       deleted_at = EXCLUDED.deleted_at,
+       rev = nextval('sync_rev')`,
+    [userId, page.id, epoch, home.id, home.ink_hash, dest.id, dest.ink_hash, next.position, next.deleted_at],
+  );
+}
+
+async function clearUndo(tx: SqlClient, userId: string, count: boolean): Promise<void> {
+  await tx.query(
+    count
+      ? `UPDATE live_writers SET cloud_undo_page = NULL, cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1`
+      : `UPDATE live_writers SET cloud_undo_page = NULL WHERE user_id = $1`,
+    [userId],
   );
 }
 
@@ -244,60 +173,35 @@ export async function deletePage(
   if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
   const id = parseUuid(rawPageId, "page");
   return withUserTryLock(db, scope, async (tx) => {
-    const writer = await requireCloudWriterTx(tx, scope.userId, now);
-    try {
-      const ready = await findLog(tx, storage, scope.userId, id, notebook);
-      const live = ready.ids.filter((x) => x !== id);
-      const tear = pageDeleteTear(ready.log, id);
-      if (live.length !== ready.ids.length - 1) {
-        throw new BadRequest("structure write refused: torn log page set mismatch");
-      }
-      const after = await sha256Joined(ready.log, tear);
-      if (storage.putJoined) await storage.putJoined(after, ready.log, tear);
-      else {
-        const out = new Uint8Array(ready.log.byteLength + tear.byteLength);
-        out.set(ready.log, 0);
-        out.set(tear, ready.log.byteLength);
-        await storage.put(after, out);
-      }
-      const outBytes = ready.log.byteLength + tear.byteLength;
-      ready.log = tear.subarray(0, 0);
-      await recordLogVersionTx(tx, {
-        logId: ready.logId,
-        userId: scope.userId,
-        inkHash: ready.hash,
-        inkBytes: ready.bytes,
-        replacedByHash: after,
-        source: "cloud_structure",
-        rev: ready.rev,
-        now,
-      });
-      await tx.query(
-        `UPDATE notebook_logs SET ink_hash = $2, ink_bytes = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
-        [ready.logId, after, outBytes, now],
-      );
-      await tx.query(
-        `UPDATE live_writers
-         SET cloud_undo_log = $2, cloud_undo_prev = $3, cloud_undo_after = $4, cloud_undo_page = $5,
-             cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
-             cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
-             cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL,
-             cloud_edit_count = cloud_edit_count + 1
-         WHERE user_id = $1`,
-        [scope.userId, ready.logId, ready.hash, after, id],
-      );
-      await audit(tx, scope.userId, "delete", id, { notebook_id: ready.notebookId }, now);
-      return { ok: true, deleted: true, page_id: id };
-    } catch (err) {
-      if (err instanceof NotFound && writer.cloud_undo_page === id && !writer.cloud_undo_dest_log) {
-        return { ok: true, deleted: false, page_id: id };
-      }
-      throw err;
-    }
+    await requireCloudWriterTx(tx, scope.userId, now);
+    const heads = await readyHeads(tx, scope.userId);
+    const existing = await forceRow(tx, scope.userId, id, heads);
+    if (existing?.deleted_at != null) return { ok: true, deleted: false, page_id: id };
+    const view = await libraryView(tx, scope, storage, heads, true, now);
+    const page =
+      notebook !== undefined
+        ? pageOn(view, id, notebookKey(notebook ?? "scratchpad"))
+        : (() => {
+            const found = uniquePage(view, id);
+            if (found.deleted) throw new NotFound("page not found");
+            return found;
+          })();
+    requireEditable(view, id, [page.log_id, page.home_log]);
+    await upsertPlace(tx, scope.userId, page, view.logs, {
+      log_id: page.log_id,
+      position: page.position,
+      deleted_at: now,
+    });
+    await tx.query(
+      `UPDATE live_writers SET cloud_undo_page = $2, cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1`,
+      [scope.userId, id],
+    );
+    await audit(tx, scope.userId, "delete", id, { notebook_id: page.notebook_id }, now);
+    return { ok: true, deleted: true, page_id: id };
   });
 }
 
-/** Undo the open page-delete slot. Move, reorder, and place do not leave an undo. */
+/** Undo the open page-delete slot. Move and reorder do not leave an undo. */
 export async function undoDelete(
   db: SqlRunner,
   storage: BlobStore,
@@ -309,35 +213,17 @@ export async function undoDelete(
   const id = parseUuid(rawId, "page");
   return withUserTryLock(db, scope, async (tx) => {
     const undo = await requireCloudWriterTx(tx, scope.userId, now);
+    const heads = await readyHeads(tx, scope.userId);
+    const row = await forceRow(tx, scope.userId, id, heads);
+    if (!row || row.deleted_at == null) return { ok: true, restored: false, page_id: id };
     if (undo.cloud_undo_page !== id) throw new NotFound("page not found");
-    if (undo.cloud_undo_dest_log || undo.cloud_undo_nb_position != null || undo.cloud_undo_nb_after_position != null) {
-      throw new NotFound("page not found");
-    }
-    if (!undo.cloud_undo_log || !undo.cloud_undo_prev) throw new NotFound("page not found");
-    const src = (
-      await tx.query<{ ink_hash: string | null; ink_bytes: number; rev: number }>(
-        "SELECT ink_hash, ink_bytes, rev FROM notebook_logs WHERE id = $1",
-        [undo.cloud_undo_log],
-      )
-    ).rows[0];
-    if (src?.ink_hash === undo.cloud_undo_prev) {
-      return { ok: true, restored: false, page_id: id };
-    }
-    if (src?.ink_hash !== undo.cloud_undo_after) {
-      throw new BadRequest("Undo refused: the notebook changed after this delete.");
-    }
-    await restoreLogTx(
-      tx,
-      storage,
-      scope.userId,
-      undo.cloud_undo_log,
-      undo.cloud_undo_after ?? null,
-      undo.cloud_undo_prev,
-      "Undo refused: the notebook changed after this delete.",
-      now,
+    const view = await libraryView(tx, scope, storage, heads, true, now);
+    requireEditable(view, id, [row.home_log, row.log_id]);
+    await tx.query(
+      `UPDATE page_placements SET deleted_at = NULL, rev = nextval('sync_rev') WHERE user_id = $1 AND page_id = $2`,
+      [scope.userId, id],
     );
-
-    await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
+    await clearUndo(tx, scope.userId, false);
     await audit(tx, scope.userId, "undo", id, {}, now);
     return { ok: true, restored: true, page_id: id };
   });
@@ -358,40 +244,43 @@ export async function reorderPage(
   if (afterId && !after) throw new BadRequest("after_id must be a page id or null");
   return withUserTryLock(db, scope, async (tx) => {
     await requireCloudWriterTx(tx, scope.userId, now);
-    const ready = await findLog(tx, storage, scope.userId, id, notebook);
-    if (after && !ready.ids.includes(after)) throw new NotFound("after page not found");
-    if (after === id) {
-      await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
-      return { ok: true, page_id: id, after_id: after, order: ready.ids };
+    const view = await viewOf(tx, storage, scope.userId, now);
+    const page =
+      notebook !== undefined
+        ? pageOn(view, id, notebookKey(notebook ?? "scratchpad"))
+        : (() => {
+            const found = uniquePage(view, id);
+            if (found.deleted) throw new NotFound("page not found");
+            return found;
+          })();
+    const list = listOf(view, page.log_id);
+    const index = list.findIndex((row) => row.id === id);
+    const already = after === id || (after === null ? index === 0 : index > 0 && list[index - 1]?.id === after);
+    if (already) {
+      await clearUndo(tx, scope.userId, false);
+      return { ok: true, page_id: id, after_id: after, order: list.map((row) => row.id) };
     }
-    const without = ready.ids.filter((x) => x !== id);
-    const at = after === null ? 0 : without.indexOf(after) + 1;
+    requireEditable(view, id, [page.log_id, page.home_log]);
+    if (after && !list.some((row) => row.id === after)) throw new NotFound("after page not found");
+    const without = list.filter((row) => row.id !== id);
+    const at = after === null ? 0 : without.findIndex((row) => row.id === after) + 1;
     const next = without.slice();
-    next.splice(at, 0, id);
-    if (next.join() === ready.ids.join()) {
-      await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
-      return { ok: true, page_id: id, after_id: after, order: ready.ids };
-    }
-    const out = reorderPageLog(ready.log, id, next.indexOf(id));
-    ready.log = out.subarray(0, 0);
-    const ids = readSliceIndex(out).map((s) => s.id);
-    if (ids.length !== next.length || ids.some((page, i) => page !== next[i])) {
-      throw new BadRequest("structure write refused: torn log page set mismatch");
-    }
-    await putLog(tx, storage, scope.userId, ready, out, "cloud_structure", now);
-    await tx.query(
-      `UPDATE live_writers
-       SET ${CLEAR_UNDO_SQL},
-           cloud_edit_count = cloud_edit_count + 1
-       WHERE user_id = $1`,
-      [scope.userId],
-    );
-    await audit(tx, scope.userId, "reorder", id, { after_id: after, order: next }, now);
-    return { ok: true, page_id: id, after_id: after, order: next };
+    next.splice(at, 0, page);
+    const order = next.map((row) => row.id);
+    const left = at > 0 ? next[at - 1].position : null;
+    const right = at + 1 < next.length ? next[at + 1].position : null;
+    await upsertPlace(tx, scope.userId, page, view.logs, {
+      log_id: page.log_id,
+      position: positionBetween(left, right),
+      deleted_at: null,
+    });
+    await clearUndo(tx, scope.userId, true);
+    await audit(tx, scope.userId, "reorder", id, { after_id: after, order }, now);
+    return { ok: true, page_id: id, after_id: after, order };
   });
 }
 
-/** Move one page to another notebook. Destination is written before source loses the page. */
+/** File one page under another notebook. Ink stays in the home log. */
 export async function movePage(
   db: SqlRunner,
   storage: BlobStore,
@@ -411,30 +300,37 @@ export async function movePage(
   if (beforeId && !before) throw new BadRequest("before_id must be a page id or null");
   return withUserTryLock(db, scope, async (tx) => {
     await requireCloudWriterTx(tx, scope.userId, now);
-    const source = await findLog(tx, storage, scope.userId, id, sourceNotebook);
-    if (source.notebookId === destId) throw new BadRequest("Move needs a different notebook.");
-    const dest = await logForNotebook(tx, storage, scope.userId, destId);
-    if (before && !dest.ids.includes(before)) throw new NotFound("before page not found");
-
-    const moved = movePageLogs(source.log, dest.log, id, before);
-    source.log = moved.source.subarray(0, 0);
-    dest.log = moved.dest.subarray(0, 0);
-    const destPut = await putLog(tx, storage, scope.userId, dest, moved.dest, "cloud_move_dest", now);
-    const sourcePut = await putLog(tx, storage, scope.userId, source, moved.source, "cloud_move_src", now);
-    const destIds = readSliceIndex(destPut.out).map((s) => s.id);
-    const sourceIds = readSliceIndex(sourcePut.out).map((s) => s.id);
-    if (!destIds.includes(id) || sourceIds.includes(id)) {
-      throw new BadRequest("Move refused: page did not land in the destination.");
+    const view = await viewOf(tx, storage, scope.userId, now);
+    const dest = readyOf(view.logs, destId);
+    if (sourceNotebook !== undefined) {
+      const sourceId = notebookKey(sourceNotebook ?? "scratchpad");
+      const source = readyOf(view.logs, sourceId);
+      const onDest = listOf(view, dest.id).some((row) => row.id === id);
+      const onSource = listOf(view, source.id).some((row) => row.id === id);
+      if (onDest && !onSource) return { ok: true, page_id: id, notebook_id: destId ?? "scratchpad" };
     }
-
-    await tx.query(
-      `UPDATE live_writers
-       SET ${CLEAR_UNDO_SQL},
-           cloud_edit_count = cloud_edit_count + 1
-       WHERE user_id = $1`,
-      [scope.userId],
-    );
-    await audit(tx, scope.userId, "move", id, { from: source.notebookId, to: destId, before_id: before }, now);
+    const page =
+      sourceNotebook !== undefined
+        ? pageOn(view, id, notebookKey(sourceNotebook ?? "scratchpad"))
+        : (() => {
+            const found = uniquePage(view, id);
+            if (found.deleted) throw new NotFound("page not found");
+            return found;
+          })();
+    requireEditable(view, id, [page.log_id, page.home_log, dest.id]);
+    if (page.notebook_id === destId) throw new BadRequest("Move needs a different notebook.");
+    const destList = listOf(view, dest.id);
+    if (before && !destList.some((row) => row.id === before)) throw new NotFound("before page not found");
+    const at = before == null ? destList.length : destList.findIndex((row) => row.id === before);
+    const left = at > 0 ? destList[at - 1].position : null;
+    const right = at < destList.length ? destList[at].position : null;
+    await upsertPlace(tx, scope.userId, page, view.logs, {
+      log_id: dest.id,
+      position: positionBetween(left, right),
+      deleted_at: null,
+    });
+    await clearUndo(tx, scope.userId, true);
+    await audit(tx, scope.userId, "move", id, { from: page.notebook_id, to: destId, before_id: before }, now);
     return { ok: true, page_id: id, notebook_id: destId ?? "scratchpad" };
   });
 }

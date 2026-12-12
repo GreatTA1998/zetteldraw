@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  Busy,
   claimWriter,
   deletePage,
   handOff,
+  listPages,
   prepareSeal,
   push,
   SCHEMA_VERSION,
-  STRUCTURE_LOG_BUDGET,
 } from "../src/index.js";
 import { FakePostgres, makeZdlBlob, MemoryR2Store } from "./harness.js";
 
@@ -15,8 +14,8 @@ const USER = { kind: "user", userId: "user-budget" } as const;
 const DEV = "device-budget";
 const NB_A = "aaaa1111-1111-4111-8111-111111111111";
 const NB_B = "bbbb2222-2222-4222-8222-222222222222";
-const LOG_1 = "11111111-1111-4111-8111-111111111111";
-const LOG_2 = "22222222-2222-4222-8222-222222222222";
+const LOG_1 = NB_A;
+const LOG_2 = NB_B;
 const PAGE_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PAGE_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const PAGE_3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -51,22 +50,20 @@ async function cloudLibrary() {
   );
   await prepareSeal(db, r2, USER, DEV, "Boox", [{ id: LOG_1, ink_hash: a.hash }, { id: LOG_2, ink_hash: b.hash }], 120);
   await handOff(db, USER.userId, true, { target: "cloud", now: 130 });
-  return { db, r2, otherHash: b.hash };
+  return { db, r2, hashA: a.hash };
 }
 
 describe("delete budget", () => {
-  it("opens only the named notebook log", async () => {
-    const { db, r2, otherHash } = await cloudLibrary();
-    const seen: string[] = [];
-    const get = r2.get.bind(r2);
-    r2.get = async (hash: string) => {
-      seen.push(hash);
-      return get(hash);
-    };
+  it("does not read log bytes after the page index exists", async () => {
+    const { db, r2, hashA } = await cloudLibrary();
+    await listPages(db, NB_A, USER, r2, false);
+    await listPages(db, NB_B, USER, r2, false);
+    r2.resetCounts();
     const del = await deletePage(db, r2, USER, PAGE_2, 200, NB_A);
     expect(del.deleted).toBe(true);
-    expect(seen).not.toContain(otherHash);
-    expect(seen.length).toBe(1);
+    expect(r2.counts.get).toBe(0);
+    expect(r2.counts.put).toBe(0);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(hashA);
   });
 
   it("refuses a second write while the first still holds the lock", async () => {
@@ -93,11 +90,13 @@ describe("delete budget", () => {
     await expect(second).resolves.toMatchObject({ deleted: true });
   });
 
-  it("refuses a log over the rewrite budget before downloading it", async () => {
-    const { db, r2 } = await cloudLibrary();
-    db.state.notebook_logs.get(LOG_1)!.ink_bytes = STRUCTURE_LOG_BUDGET + 1;
+  it("deletes a page from a large log without rewriting it", async () => {
+    const { db, r2, hashA } = await cloudLibrary();
+    db.state.notebook_logs.get(LOG_1)!.ink_bytes = 64 * 1024 * 1024;
     r2.resetCounts();
-    await expect(deletePage(db, r2, USER, PAGE_2, 200, NB_A)).rejects.toThrow(/too large/);
-    expect(r2.counts.get).toBe(0);
+    const del = await deletePage(db, r2, USER, PAGE_2, 200, NB_A);
+    expect(del.deleted).toBe(true);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(hashA);
+    expect(r2.counts.put).toBe(0);
   });
 });

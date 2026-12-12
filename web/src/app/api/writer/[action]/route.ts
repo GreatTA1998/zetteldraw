@@ -6,7 +6,7 @@ import { accessToken, serverUrl } from "@/lib/server-config";
  * intentional write path from the web companion — it moves the live-writer lease, never ink.
  */
 
-const ACTIONS = new Set(["hand-off", "cancel", "lost-device", "hand-back"]);
+const ACTIONS = new Set(["hand-off", "cancel", "lost-device", "hand-back", "discard-page-edits"]);
 
 type Ctx = { params: Promise<{ action: string }> };
 

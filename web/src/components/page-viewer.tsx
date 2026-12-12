@@ -14,11 +14,14 @@ interface Props {
   notebookTitle: string;
   /** Proxied Ready log URL for this notebook, or null when missing. */
   inkUrl: string | null;
+  /** Per-page ink URL. A moved page draws from the notebook that holds its ink. */
+  inkUrlFor?: (page: Page) => string | null;
   onIndexChange: (index: number | null) => void;
   onFollowLink: (link: PageLink) => void;
 }
 
-export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange, onFollowLink }: Props) {
+export function PageViewer({ pages, index, notebookTitle, inkUrl, inkUrlFor, onIndexChange, onFollowLink }: Props) {
+  const urlOf = (page: Page) => (inkUrlFor ? inkUrlFor(page) : inkUrl);
   const open = index !== null && index < pages.length;
   const page = open ? pages[index] : null;
   const prev = open && index > 0 ? pages[index - 1] : null;
@@ -80,7 +83,7 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange,
                 {prev ? (
                   <NeighborPeek
                     page={prev}
-                    inkUrl={inkUrl}
+                    inkUrl={urlOf(prev)}
                     side="left"
                     label={String(index)}
                     onClick={() => onIndexChange(index - 1)}
@@ -92,7 +95,7 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange,
                   className="relative h-full max-h-full min-h-0 shrink-0 overflow-hidden rounded-sm bg-white shadow-2xl"
                   style={{ aspectRatio: PAGE_ASPECT }}
                 >
-                  <PageInkCanvas key={page.id} inkUrl={inkUrl} pageId={page.id} className="absolute inset-0 size-full" />
+                  <PageInkCanvas key={page.id} inkUrl={urlOf(page)} pageId={page.id} className="absolute inset-0 size-full" />
                   {(page.links?.length ?? 0) > 0 && (
                     <div className="absolute bottom-3 left-3 z-20 flex max-w-[85%] flex-col items-start gap-0.5">
                       {(page.links ?? []).map((link) => (
@@ -112,7 +115,7 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange,
                 {next ? (
                   <NeighborPeek
                     page={next}
-                    inkUrl={inkUrl}
+                    inkUrl={urlOf(next)}
                     side="right"
                     label={String(index + 2)}
                     onClick={() => onIndexChange(index + 1)}

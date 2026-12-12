@@ -492,7 +492,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   index={i}
                   total={pages.length}
                   compact={columns >= 10}
-                  inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
+                  inkUrl={
+                    selected
+                      ? `/api/zd/notebooks/${page.ink_notebook_id ?? selected.id}/ink`
+                      : null
+                  }
                   onOpen={openAt}
                   onMove={cloudWriter ? () => setMovePageId(page.id) : undefined}
                   onDelete={
@@ -583,6 +587,9 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         index={viewerIndex}
         notebookTitle={selected?.title ?? ""}
         inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
+        inkUrlFor={(page) =>
+          selected ? `/api/zd/notebooks/${page.ink_notebook_id ?? selected.id}/ink` : null
+        }
         onIndexChange={(i) => setViewerTarget(i === null ? null : { kind: "index", index: i })}
         onFollowLink={followLink}
       />

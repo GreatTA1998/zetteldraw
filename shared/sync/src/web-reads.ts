@@ -1,5 +1,6 @@
-import { readSliceIndex, ZdlFormatError } from "../../zdl/dist/zdl.js";
+import { loadWriter, leaseStateOf, returnStateOf } from "./lease.js";
 import { shownParent } from "./tree.js";
+import { libraryView, listOf, type ReadyHead } from "./placements.js";
 import {
   NotFound,
   UUID,
@@ -10,6 +11,8 @@ import {
 } from "./types.js";
 
 export const SCRATCHPAD = "scratchpad";
+/** Java NotebookPaper.SCRATCHPAD_ID. ready(Scratchpad) is the log with this id. */
+export const SCRATCHPAD_LOG = "879af025-de31-3e36-8c0b-fc7ac9269da8";
 
 export interface WebNotebook {
   id: string;
@@ -36,6 +39,7 @@ export interface WebPageLink {
 export interface WebPage {
   id: string;
   notebook_id: string | null;
+  ink_notebook_id: string;
   position: string;
   ink_hash: string | null;
   ink_bytes: number;
@@ -54,8 +58,10 @@ export interface PagePlace {
 }
 
 type LogRow = {
+  id: string;
   notebook_id: string | null;
   ink_hash: string | null;
+  ink_bytes: number;
   created_at: number;
   updated_at: number;
   rev: number;
@@ -70,8 +76,6 @@ type NotebookRow = {
   rev: number;
 };
 
-const sliceIndexByHash = new Map<string, ReturnType<typeof readSliceIndex>>();
-
 function scopeParams(scope: SyncScope): unknown[] {
   return scope.kind === "user" ? [scope.userId] : [];
 }
@@ -82,45 +86,60 @@ function notebookParam(raw: string): string | null {
   return raw.toLowerCase();
 }
 
-async function readyLog(db: SqlClient, scope: SyncScope, notebookId: string | null): Promise<LogRow | null> {
+function webNotebook(id: string | null): string {
+  return id ?? SCRATCHPAD;
+}
+
+function readyIdSql(notebookId: string | null, params: unknown[]): string {
+  if (notebookId === null) return `l.notebook_id IS NULL AND l.id = '${SCRATCHPAD_LOG}'`;
+  params.push(notebookId);
+  return `l.notebook_id = $${params.length} AND l.id = $${params.length}`;
+}
+
+async function readyLogs(db: SqlClient, scope: SyncScope): Promise<LogRow[]> {
   const params = scopeParams(scope);
-  const nb = notebookId === null ? "l.notebook_id IS NULL" : `l.notebook_id = $${params.length + 1}`;
   const res = await db.query<LogRow>(
     `SELECT l.* FROM notebook_logs l
-     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${visibilitySql("notebook_logs", "l", scope, 1)} AND ${nb}
-     ORDER BY l.updated_at DESC, l.rev DESC
+     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL
+       AND ${visibilitySql("notebook_logs", "l", scope, 1)}
+       AND (
+         (l.notebook_id IS NULL AND l.id = '${SCRATCHPAD_LOG}')
+         OR EXISTS (
+           SELECT 1 FROM notebooks n
+           WHERE n.id = l.id AND n.id = l.notebook_id AND n.deleted_at IS NULL
+             AND ${visibilitySql("notebooks", "n", scope, 1)}
+         )
+       )
+     ORDER BY l.id`,
+    params,
+  );
+  return res.rows;
+}
+
+async function readyLog(db: SqlClient, scope: SyncScope, notebookId: string | null): Promise<LogRow | null> {
+  const params = scopeParams(scope);
+  const id = readyIdSql(notebookId, params);
+  const res = await db.query<LogRow>(
+    `SELECT l.* FROM notebook_logs l
+     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL
+       AND ${visibilitySql("notebook_logs", "l", scope, 1)} AND ${id}
      LIMIT 1`,
-    notebookId === null ? params : [...params, notebookId],
+    params,
   );
   return res.rows[0] ?? null;
 }
 
-async function slicesOf(storage: BlobStore, hash: string) {
-  const cached = sliceIndexByHash.get(hash);
-  if (cached) return cached;
-  const slices = readSliceIndex(await storage.get(hash));
-  sliceIndexByHash.set(hash, slices);
-  return slices;
-}
-
-async function pagesFromReadyLog(storage: BlobStore, log: LogRow, notebookId: string | null) {
-  if (!log.ink_hash) return [];
-  try {
-    const slices = await slicesOf(storage, log.ink_hash);
-    return slices.map((slice, i) => ({
-      id: slice.id,
-      notebook_id: notebookId,
-      position: String(i).padStart(10, "0"),
-      ink_hash: null,
-      ink_bytes: 0,
-      created_at: Number(log.created_at),
-      updated_at: Number(log.updated_at),
-      rev: Number(log.rev),
-    }));
-  } catch (err) {
-    if (err instanceof ZdlFormatError) return null;
-    throw err;
-  }
+function asHead(log: LogRow): ReadyHead | null {
+  if (!log.ink_hash) return null;
+  return {
+    id: String(log.id),
+    notebook_id: log.notebook_id,
+    ink_hash: log.ink_hash,
+    ink_bytes: Number(log.ink_bytes ?? 0),
+    created_at: Number(log.created_at),
+    updated_at: Number(log.updated_at),
+    rev: Number(log.rev),
+  };
 }
 
 async function liveNotebook(db: SqlClient, id: string, scope: SyncScope): Promise<void> {
@@ -132,6 +151,19 @@ async function liveNotebook(db: SqlClient, id: string, scope: SyncScope): Promis
   if (res.rows.length === 0) throw new NotFound("notebook not found");
 }
 
+async function viewOf(db: SqlClient, scope: SyncScope, storage: BlobStore, now = Date.now()) {
+  const logs = (await readyLogs(db, scope)).map(asHead).filter((log): log is ReadyHead => log !== null);
+  let apply = false;
+  if (scope.kind === "user") {
+    const row = await loadWriter(db, scope.userId);
+    const state = row ? leaseStateOf(row, now) : null;
+    apply =
+      state === "cloud_live" ||
+      (state === "handoff_open" && row != null && returnStateOf(row) === "cloud_live");
+  }
+  return libraryView(db, scope, storage, logs, apply, now);
+}
+
 export async function placesOf(
   db: SqlClient,
   pageIds: string[],
@@ -141,13 +173,9 @@ export async function placesOf(
   const out = new Map<string, PagePlace>();
   if (pageIds.length === 0 || !storage) return out;
   const want = new Set(pageIds.map((id) => id.toLowerCase()));
+  const view = await viewOf(db, scope, storage);
   const params = scopeParams(scope);
-  const logs = await db.query<LogRow>(
-    `SELECT l.* FROM notebook_logs l
-     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${visibilitySql("notebook_logs", "l", scope, 1)}`,
-    params,
-  );
-  const nbIds = [...new Set(logs.rows.map((l) => l.notebook_id).filter((id): id is string => id !== null))];
+  const nbIds = [...new Set(view.logs.map((log) => log.notebook_id).filter((id): id is string => id !== null))];
   const titles = new Map<string, string>();
   if (nbIds.length > 0) {
     const named = await db.query<{ id: string; title: string }>(
@@ -157,19 +185,16 @@ export async function placesOf(
     );
     for (const n of named.rows) titles.set(n.id, n.title);
   }
-  for (const log of logs.rows) {
-    if (out.size >= want.size || !log.ink_hash) break;
-    const nb = log.notebook_id;
-    if (nb !== null && !titles.has(nb)) continue;
-    const pages = await pagesFromReadyLog(storage, log, nb);
-    if (!pages) continue;
+  for (const log of view.logs) {
+    if (log.notebook_id !== null && !titles.has(log.notebook_id)) continue;
+    const pages = listOf(view, log.id);
     pages.forEach((page, i) => {
       const id = page.id.toLowerCase();
       if (!want.has(id) || out.has(id)) return;
       out.set(id, {
         page_id: page.id,
-        notebook_id: nb === null ? SCRATCHPAD : nb,
-        notebook_title: nb === null ? "Scratchpad" : titles.get(nb)!,
+        notebook_id: webNotebook(page.notebook_id),
+        notebook_title: page.notebook_id === null ? "Scratchpad" : titles.get(page.notebook_id)!,
         index: i + 1,
         count: pages.length,
       });
@@ -233,18 +258,12 @@ export async function listNotebooks(
   );
   const ready = new Map<string | null, { page_count: number; last_edited_at: number | null }>();
   if (storage) {
-    const logs = await db.query<LogRow>(
-      `SELECT DISTINCT ON (l.notebook_id) l.*
-       FROM notebook_logs l
-       WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${visibilitySql("notebook_logs", "l", scope, 1)}
-       ORDER BY l.notebook_id, l.updated_at DESC, l.rev DESC`,
-      params,
-    );
-    for (const log of logs.rows) {
-      if (!log.ink_hash) continue;
-      const cached = sliceIndexByHash.get(log.ink_hash);
+    const logs = await readyLogs(db, scope);
+    const view = await viewOf(db, scope, storage);
+    for (const log of logs) {
+      const head = asHead(log);
       ready.set(log.notebook_id, {
-        page_count: cached ? cached.length : -1,
+        page_count: head ? listOf(view, head.id).length : 0,
         last_edited_at: Number(log.updated_at),
       });
     }
@@ -292,7 +311,20 @@ export async function listPages(
   if (notebookId !== null) await liveNotebook(db, notebookId, scope);
   if (!storage) return [];
   const log = await readyLog(db, scope, notebookId);
-  const rows = log ? ((await pagesFromReadyLog(storage, log, notebookId)) ?? []) : [];
+  const head = log ? asHead(log) : null;
+  const view = head ? await viewOf(db, scope, storage) : null;
+  const listed = view && head ? listOf(view, head.id) : [];
+  const rows = listed.map((page) => ({
+    id: page.id,
+    notebook_id: notebookId,
+    ink_notebook_id: webNotebook(page.home_notebook_id),
+    position: page.position,
+    ink_hash: null,
+    ink_bytes: 0,
+    created_at: Number(log!.created_at),
+    updated_at: Number(log!.updated_at),
+    rev: Number(log!.rev),
+  }));
   if (!includeLinks) return rows.map((row) => ({ ...row, links: [] }));
   const links = await linksForPages(
     db,
