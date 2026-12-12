@@ -87,9 +87,10 @@ describe("delete budget", () => {
     };
     const first = deletePage(db, r2, USER, PAGE_2, 200, NB_A);
     await started;
-    await expect(deletePage(db, r2, USER, PAGE_1, 201, NB_A)).rejects.toBeInstanceOf(Busy);
+    const second = deletePage(db, r2, USER, PAGE_1, 201, NB_A);
     release();
     await expect(first).resolves.toMatchObject({ deleted: true });
+    await expect(second).resolves.toMatchObject({ deleted: true });
   });
 
   it("refuses a log over the rewrite budget before downloading it", async () => {
