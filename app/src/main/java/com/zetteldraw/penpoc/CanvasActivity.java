@@ -2802,20 +2802,11 @@ public final class CanvasActivity extends Activity {
 
         addSettingsAction(box, buildUiSizeSection(), dp(8));
 
-        Button sendDiag = tinyButton(getString(R.string.settings_send_diagnostics), 13);
-        styleButton(sendDiag, false);
-        onTap(sendDiag, v -> {
-            com.zetteldraw.penpoc.sync.DiagnosticsUploader.sendNow(this);
-            showFeedback(getString(R.string.settings_send_diagnostics));
-        });
+        CheckBox sendDiag = inkCheck(R.string.settings_send_diagnostics);
+        sendDiag.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
+        sendDiag.setOnCheckedChangeListener((b, on) ->
+                com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on));
         addSettingsAction(box, sendDiag, dp(8));
-        long diagAt = com.zetteldraw.penpoc.sync.DiagnosticsPrefs.lastUploadAt(this);
-        String diagLast = diagAt <= 0
-                ? getString(R.string.settings_diagnostics_never)
-                : getString(R.string.settings_diagnostics_last,
-                        new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-                                .format(new java.util.Date(diagAt)));
-        addSettingsAction(box, panelText(diagLast, 11), dp(2));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
@@ -3592,6 +3583,14 @@ public final class CanvasActivity extends Activity {
         text.setTypeface(Typeface.MONOSPACE);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         text.setTextIsSelectable(true);
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!text.isAttachedToWindow()) {
+                return;
+            }
+            text.setText(LaunchLog.forViewer(2));
+            main.postDelayed(tick[0], 400);
+        };
         ScrollView scroll = new ScrollView(this);
         scroll.addView(text);
         box.addView(scroll, new LinearLayout.LayoutParams(
@@ -3604,6 +3603,7 @@ public final class CanvasActivity extends Activity {
         lp.rightMargin = dp(8);
         lp.topMargin = topBar.getBottom();
         showOverlay(box, lp, root);
+        main.post(tick[0]);
     }
 
     /** The one frame of a menu or form; its rows and buttons are borderless. */

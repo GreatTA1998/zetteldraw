@@ -17,117 +17,112 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Background upload of Launch log + crash archive + structured diags to
- * {@code POST /sync/diag}. Wi‑Fi/unmetered + signed-in; size-bounded; deduped
- * by launch id. Never sends ink, tokens, or notebook titles.
+ * Streams Launch log + crash/ANR to {@code POST /sync/diag} while the Settings
+ * checkbox is on and the network is unmetered. Cursor skips accepted lines.
  */
 public final class DiagnosticsUploader {
     private static final String TAG = "zd-diag-up";
-    private static final int LAUNCH_LOG_MAX = 48 * 1024;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "zd-diag-upload");
         t.setDaemon(true);
         return t;
     });
-    private static final AtomicBoolean inflight = new AtomicBoolean(false);
+    private static final AtomicBoolean looping = new AtomicBoolean(false);
+    private static volatile Context app;
+    private static long waitMs = 15_000L;
 
     private DiagnosticsUploader() {
     }
 
-    /** Call after app start and after sync; best-effort. */
+    static boolean streaming() {
+        return app != null && DiagnosticsPrefs.enabled(app) && unmeteredWifi(app);
+    }
+
     public static void schedule(Context ctx) {
-        Context app = ctx.getApplicationContext();
-        IO.execute(() -> runOnce(app, false));
-    }
-
-    /** Settings → Send diagnostics. Sends immediately, including off Wi-Fi. */
-    public static void sendNow(Context ctx) {
-        Context app = ctx.getApplicationContext();
-        IO.execute(() -> runOnce(app, true));
-    }
-
-    private static void runOnce(Context app, boolean force) {
-        if (!inflight.compareAndSet(false, true)) {
-            return;
+        app = ctx.getApplicationContext();
+        if (looping.compareAndSet(false, true)) {
+            IO.execute(DiagnosticsUploader::loop);
         }
-        try {
-            SyncConfig config = SyncConfig.load(app);
-            if (!config.hasGoogleAccount() || config.accessToken().isEmpty()) {
-                return;
-            }
-            if (!force && !unmeteredWifi(app)) {
-                return;
-            }
-            SyncClient client = new SyncClient(config, ZettelDatabase.SCHEMA_VERSION);
-            int launch = LaunchLog.launchNumber();
+    }
 
-            String crash = CrashArchive.readPending(app);
-            if (crash != null && !crash.isEmpty()) {
-                postBody(client, config, "crash", launch, crash);
+    private static void loop() {
+        while (true) {
+            boolean ok = true;
+            try {
+                if (app != null) {
+                    ok = tick(app);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "diagnostics stream failed", t);
+                ok = false;
+            }
+            waitMs = ok ? 15_000L : Math.min(Math.max(waitMs, 15_000L) * 2, 300_000L);
+            try {
+                Thread.sleep(waitMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static boolean tick(Context app) {
+        SyncConfig config = SyncConfig.load(app);
+        boolean signedIn = config.hasGoogleAccount() && !config.accessToken().isEmpty();
+        if (!allow(DiagnosticsPrefs.enabled(app), signedIn, unmeteredWifi(app))) {
+            return true;
+        }
+        SyncClient client = new SyncClient(config, ZettelDatabase.SCHEMA_VERSION);
+        int launch = LaunchLog.launchNumber();
+        boolean ok = true;
+        String crash = CrashArchive.readPending(app);
+        if (crash != null && !crash.isEmpty()) {
+            ok = postBody(client, config, "crash", launch, crash);
+            if (ok) {
                 CrashArchive.clearPending(app);
             }
-
-            if (force || !DiagnosticsPrefs.launchAlreadyUploaded(app, launch) || LaunchLog.hasUnsent()) {
-                String text = LaunchLog.all();
-                if (text.length() > LAUNCH_LOG_MAX) {
-                    text = text.substring(text.length() - LAUNCH_LOG_MAX);
-                }
-                if (!text.isEmpty()) {
-                    postBody(client, config, "launch_log", launch, text);
-                    LaunchLog.markSent(launch, LaunchLog.lineCount());
-                    DiagnosticsPrefs.markUploaded(app, launch);
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "diagnostics upload failed", t);
-            LaunchLog.mark("diagnostics upload failed: " + t.getMessage());
-        } finally {
-            inflight.set(false);
         }
+        String all = LaunchLog.all();
+        int cursor = DiagBatch.clamp(all, DiagnosticsPrefs.cursor(app));
+        String batch = DiagBatch.next(all, cursor);
+        if (!batch.isEmpty()) {
+            boolean sent = postBody(client, config, "launch_log", launch, batch);
+            if (sent) {
+                DiagnosticsPrefs.setCursor(app, cursor + batch.length());
+            }
+            ok = ok && sent;
+        }
+        return ok;
     }
 
-    private static void postBody(SyncClient client, SyncConfig config, String phase,
-                                 int launch, String body) {
+    private static boolean postBody(SyncClient client, SyncConfig config, String phase,
+                                    int launch, String body) {
         try {
-            JSONObject json = new JSONObject()
+            return client.postDiag(new JSONObject()
                     .put("device_id", config.deviceId())
                     .put("app_version", BuildConfig.VERSION_CODE)
                     .put("launch_id", launch)
                     .put("phase", phase)
-                    .put("body", body)
-                    .put("counts", memoryCounts());
-            client.postDiagBestEffort(json);
+                    .put("body", body));
         } catch (Exception e) {
             Log.w(TAG, "post " + phase + " failed", e);
+            return false;
         }
     }
 
-    static JSONObject memoryCounts() {
-        Runtime rt = Runtime.getRuntime();
-        try {
-            return new JSONObject()
-                    .put("mem_max", rt.maxMemory())
-                    .put("mem_total", rt.totalMemory())
-                    .put("mem_free", rt.freeMemory());
-        } catch (Exception e) {
-            return new JSONObject();
-        }
+    static boolean allow(boolean enabled, boolean signedIn, boolean unmetered) {
+        return enabled && signedIn && unmetered;
     }
 
-    private static boolean unmeteredWifi(Context ctx) {
+    static boolean unmeteredWifi(Context ctx) {
         ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
         if (cm == null) {
             return false;
         }
         Network net = cm.getActiveNetwork();
-        if (net == null) {
-            return false;
-        }
-        NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-        if (caps == null) {
-            return false;
-        }
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        NetworkCapabilities caps = net == null ? null : cm.getNetworkCapabilities(net);
+        return caps != null
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
     }
 }

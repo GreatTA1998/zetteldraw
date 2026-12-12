@@ -115,4 +115,13 @@ export async function insertSyncDiag(sql: Sql, row: SyncDiagRow): Promise<void> 
     VALUES
       (${row.userId}, ${row.deviceId}, ${row.appVersion}, ${row.launchId}, ${row.phase},
        ${lastError}::jsonb, ${counts}::jsonb, ${row.bytes}, ${row.elapsedMs}, ${row.door}, ${row.body})`;
+  await sql`
+    DELETE FROM sync_diag
+    WHERE created_at < now() - interval '14 days'
+       OR id IN (
+         SELECT id FROM sync_diag
+         WHERE device_id = ${row.deviceId}
+         ORDER BY created_at DESC
+         OFFSET 400
+       )`;
 }

@@ -327,23 +327,19 @@ public final class SyncClient {
         }
     }
 
-    /** The on-device launch log, so it can be read from the server. */
-    public void uploadDeviceLog(JSONObject body) throws IOException {
-        request("POST", "/sync/device-log", body.toString().getBytes(StandardCharsets.UTF_8));
-    }
-
     /**
      * Best-effort restore/sync / launch-log diag. Never throws. Caps body at 64 KiB.
      * Uses a short timeout so a hung diag never stalls WorkManager.
+     * {@code true} when the Worker accepted the row (cursor may advance).
      */
-    public void postDiagBestEffort(JSONObject body) {
+    public boolean postDiag(JSONObject body) {
         if (body == null) {
-            return;
+            return false;
         }
         try {
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             if (bytes.length > 64 * 1024) {
-                return;
+                return false;
             }
             HttpURLConnection conn = open("POST", "/sync/diag", 8_000);
             try {
@@ -355,13 +351,14 @@ public final class SyncClient {
                 try (OutputStream out = conn.getOutputStream()) {
                     out.write(bytes);
                 }
-                // Drain; ignore status — diag must never affect sync.
-                readAll(conn.getResponseCode() >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                int code = conn.getResponseCode();
+                readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                return code >= 200 && code < 300;
             } finally {
                 conn.disconnect();
             }
         } catch (Exception ignored) {
-            // swallow
+            return false;
         }
     }
 

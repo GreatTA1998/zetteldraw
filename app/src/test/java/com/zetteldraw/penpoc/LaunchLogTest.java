@@ -31,4 +31,13 @@ public class LaunchLogTest {
         assertTrue("capped launch still keeps the crash, last",
                 text.endsWith(" FATAL process crash on main\njava.lang.OutOfMemoryError: boom\n"));
     }
+
+    @Test
+    public void viewerSeesANewMarkWithoutRestart() {
+        Application app = RuntimeEnvironment.getApplication();
+        LaunchLog.start(app);
+        // Earlier tests in this class can fill the per-launch cap; fatal still appends.
+        LaunchLog.fatal("live viewer line");
+        assertTrue(LaunchLog.forViewer(0).contains("live viewer line"));
+    }
 }

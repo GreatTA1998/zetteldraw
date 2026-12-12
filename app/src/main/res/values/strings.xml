@@ -70,8 +70,6 @@
     <string name="settings">Settings</string>
     <string name="settings_launch_log">Launch log</string>
     <string name="settings_send_diagnostics">Send diagnostics</string>
-    <string name="settings_diagnostics_last">Last diagnostics upload: %1$s</string>
-    <string name="settings_diagnostics_never">Last diagnostics upload: never</string>
     <string name="settings_sign_in_google">Sign in with Google</string>
     <string name="settings_sign_out">Sign out</string>
     <string name="settings_signed_in_as">Signed in as %1$s</string>
