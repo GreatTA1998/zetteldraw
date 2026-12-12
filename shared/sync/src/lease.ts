@@ -87,22 +87,37 @@ export interface ClaimResult {
 }
 
 /** Single per-user transaction lock serializing every lease & data mutation (I-1). */
-/** One in-flight write per user. A second caller gets Busy instead of holding a pool connection. */
+/** Bound a lock-holding transaction so a killed Worker cannot leave the lock forever. */
+async function boundLockTx(tx: SqlClient): Promise<void> {
+  await tx.query("SET LOCAL idle_in_transaction_session_timeout = '30s'");
+  await tx.query("SET LOCAL transaction_timeout = '45s'");
+}
+
+/** One in-flight write per user. Wait briefly for the holder, then Busy. */
 export async function withUserTryLock<T>(
   db: SqlRunner,
   scope: SyncScope,
   fn: (tx: SqlClient) => Promise<T>,
 ): Promise<T> {
-  return db.transaction(async (tx) => {
-    const sql =
-      scope.kind === "user"
-        ? "SELECT pg_try_advisory_xact_lock(7144, hashtext($1)) AS locked"
-        : "SELECT pg_try_advisory_xact_lock(7144, 0) AS locked";
-    const params = scope.kind === "user" ? [scope.userId] : [];
-    const got = await tx.query<{ locked: boolean }>(sql, params);
-    if (!got.rows[0]?.locked) throw new Busy();
-    return fn(tx);
-  });
+  const deadline = Date.now() + 12_000;
+  for (;;) {
+    try {
+      return await db.transaction(async (tx) => {
+        await boundLockTx(tx);
+        const sql =
+          scope.kind === "user"
+            ? "SELECT pg_try_advisory_xact_lock(7144, hashtext($1)) AS locked"
+            : "SELECT pg_try_advisory_xact_lock(7144, 0) AS locked";
+        const params = scope.kind === "user" ? [scope.userId] : [];
+        const got = await tx.query<{ locked: boolean }>(sql, params);
+        if (!got.rows[0]?.locked) throw new Busy();
+        return fn(tx);
+      });
+    } catch (e) {
+      if (!(e instanceof Busy) || Date.now() >= deadline) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
 }
 
 export async function withUserLock<T>(
@@ -111,6 +126,7 @@ export async function withUserLock<T>(
   fn: (tx: SqlClient) => Promise<T>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
+    await boundLockTx(tx);
     if (scope.kind === "user") {
       await tx.query("SELECT pg_advisory_xact_lock(7144, hashtext($1))", [scope.userId]);
     } else {
