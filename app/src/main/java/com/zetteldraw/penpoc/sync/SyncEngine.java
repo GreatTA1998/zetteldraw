@@ -22,8 +22,8 @@ import java.util.function.LongSupplier;
 /**
  * One sync pass: claim lease, push (live only), pull, optional length catch-up.
  *
- * <p>Live writer: ink is push-only — pull must not adopt remote over local.
- * Non-writer / first restore: catch-up adopt via {@link InkLogSync}.
+ * <p>Live writer: ink is push-only. Ordinary Prepare does not pull.
+ * Non-writer stays read-only. First restore and a handoff take still pull.
  */
 public final class SyncEngine {
     private static final String TAG = "SyncEngine";
@@ -43,8 +43,7 @@ public final class SyncEngine {
     private final SyncClient client;
     private final SyncConfig config;
     private final LongSupplier clock;
-    private final InkLogSync inkLogSync;
-    /** Prepare only: post-push pull may hit orphan conflict blobs after storage cutover. */
+    /** Prepare only: a handoff pull may hit orphan conflict blobs after storage cutover. */
     private boolean tolerateMissingInkPull;
     /** Prepare UI line; null outside {@link #prepareTransfer}. */
     private Consumer<String> progress;
@@ -56,7 +55,6 @@ public final class SyncEngine {
         this.client = client;
         this.config = config;
         this.clock = clock;
-        this.inkLogSync = new InkLogSync(store, client);
     }
 
     public static final class Result {
@@ -159,7 +157,10 @@ public final class SyncEngine {
                 diag.phase("non_writer_frozen");
             }
             IOException pullError = null;
-            if (!result.restoredFromCloud && live) {
+            // Lease holder Prepare already has the library. Pulling here only
+            // replays this device's own rev bumps. Handoff take and ordinary
+            // sync still pull. Frozen non-writer never enters this branch.
+            if (!result.restoredFromCloud && live && (progress == null || handoffTake)) {
                 try {
                     pull(result, null, null, 0);
                 } catch (IOException e) {

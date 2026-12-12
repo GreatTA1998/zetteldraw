@@ -61,11 +61,16 @@ public class PrepareDrainTest {
         device.close();
     }
 
+    private final AtomicInteger pulls = new AtomicInteger();
+
     @Test
     public void onePrepareDrainsAPushThatAppliedNothingTheFirstTime() throws Exception {
         AtomicInteger pushes = new AtomicInteger();
         AtomicInteger seals = new AtomicInteger();
         server = new TinyServer((path, body) -> {
+            if (path.startsWith("/sync/pull")) {
+                pulls.incrementAndGet();
+            }
             if (path.startsWith("/sync/push")) {
                 if (pushes.incrementAndGet() == 1) {
                     return "{\"results\":[]}";
@@ -82,6 +87,32 @@ public class PrepareDrainTest {
         prepare(false);
         assertEquals(0, device.repo.outboxSize());
         assertTrue("first push left the queue", pushes.get() >= 2);
+        assertEquals(1, seals.get());
+        assertEquals("lease holder Prepare does not pull", 0, pulls.get());
+    }
+
+    @Test
+    public void handoffTakeStillPullsBeforeItPushes() throws Exception {
+        AtomicInteger seals = new AtomicInteger();
+        server = new TinyServer((path, body) -> {
+            if (path.startsWith("/sync/claim-writer")) {
+                return "{\"ok\":true,\"status\":\"claimed\"}";
+            }
+            if (path.startsWith("/sync/pull")) {
+                pulls.incrementAndGet();
+                return route(path);
+            }
+            if (path.startsWith("/sync/push")) {
+                return applied(body);
+            }
+            if (path.startsWith("/sync/prepare-transfer")) {
+                seals.incrementAndGet();
+                return "{\"ok\":true}";
+            }
+            return route(path);
+        });
+        prepare(false);
+        assertTrue("handoff take pulls the cloud copy", pulls.get() > 0);
         assertEquals(1, seals.get());
     }
 
