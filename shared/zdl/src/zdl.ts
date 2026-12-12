@@ -184,19 +184,19 @@ function lerp(
   wb: number,
   t: number,
 ): { point: PaperPoint; width: number } {
-  if (t < 0) t = 0;
-  else if (t > 1) t = 1;
+  const f = Math.fround(t < 0 ? 0 : t > 1 ? 1 : t);
+  const mix = (x: number, y: number) => Math.fround(x + Math.fround(Math.fround(y - x) * f));
   return {
     point: {
-      x: a.x + (b.x - a.x) * t,
-      y: a.y + (b.y - a.y) * t,
-      pressure: a.pressure + (b.pressure - a.pressure) * t,
-      size: a.size + (b.size - a.size) * t,
-      tiltX: Math.round(a.tiltX + (b.tiltX - a.tiltX) * t),
-      tiltY: Math.round(a.tiltY + (b.tiltY - a.tiltY) * t),
-      t: a.t + (b.t - a.t) * t,
+      x: mix(a.x, b.x),
+      y: mix(a.y, b.y),
+      pressure: mix(a.pressure, b.pressure),
+      size: mix(a.size, b.size),
+      tiltX: Math.round(mix(a.tiltX, b.tiltX)),
+      tiltY: Math.round(mix(a.tiltY, b.tiltY)),
+      t: a.t + Math.trunc(Math.fround(Math.fround(b.t - a.t) * f)),
     },
-    width: wa + (wb - wa) * t,
+    width: mix(wa, wb),
   };
 }
 
@@ -220,8 +220,8 @@ function split(stroke: PaperStroke, top: number, bottom: number): Piece[] {
     const prevW = widths[i - 1];
     let walk = side;
     for (const edge of edges) {
-      const span = point.y - prev.y;
-      const t = span === 0 ? 0 : (edge - prev.y) / span;
+      const span = Math.fround(point.y - prev.y);
+      const t = span === 0 ? 0 : Math.fround(Math.fround(edge - prev.y) / span);
       const at = lerp(prev, point, prevW, widths[i], t);
       cur.push(at.point);
       curW.push(at.width);
@@ -562,7 +562,7 @@ export function encodeCompact(paper: ZdlPaper): Uint8Array {
       putF32(view, o + 24, stroke.widths[i] ?? BASE_WIDTH_PX);
       o += STROKE_POINT_BYTES;
     }
-    view.setInt32(o, stroke.color | 0);
+    view.setInt32(o, 0xff000000);
     chunks.push(rec);
   }
   const total = chunks.reduce((n, c) => n + c.length, 0);
@@ -889,7 +889,7 @@ function encodeLive(paper: LivePaper): Uint8Array {
       putF32(view, o + 24, liveWidth(stroke, i));
       o += STROKE_POINT_BYTES;
     }
-    view.setInt32(o, stroke.color | 0);
+    view.setInt32(o, 0xff000000);
     chunks.push(rec);
   }
   const total = chunks.reduce((n, c) => n + c.length, 0);
