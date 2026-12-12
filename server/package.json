@@ -8,16 +8,21 @@
     "node": ">=22"
   },
   "scripts": {
+    "prebuild": "npm ci --include=dev --prefix ../shared/zdl && npm run build --prefix ../shared/zdl",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "predev": "npm ci --include=dev --prefix ../shared/zdl && npm run build --prefix ../shared/zdl",
     "dev": "tsx watch src/index.ts",
+    "pretypecheck": "npm ci --include=dev --prefix ../shared/zdl && npm run build --prefix ../shared/zdl",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm ci --include=dev --prefix ../shared/zdl && npm run build --prefix ../shared/zdl",
     "test": "vitest run test/unit",
     "test:integration": "bash scripts/integration.sh",
     "smoke:prod": "bash scripts/smoke-sync-prod.sh"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1141.0",
+    "@zetteldraw/zdl": "file:../shared/zdl",
     "fastify": "^5.12.5",
     "fractional-indexing": "^4.0.0",
     "google-auth-library": "^10.9.1",

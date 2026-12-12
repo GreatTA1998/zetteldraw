@@ -5,7 +5,8 @@ import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
 import type { InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
-import { ackLostDevice, cancelHandOff, getWriterStatus, handOff } from "./writer.js";
+import { deletePage, reorderPage, undoDelete } from "./structure.js";
+import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 import { readSliceIndex, ZdlFormatError } from "./zdl.js";
 /**
  * Read endpoints for the web overview. Notebook/page mutations are refused —
@@ -695,15 +696,66 @@ export function registerWebRoutes(
         throw new Forbidden("Google sign-in required");
       }
       const backup = await backupStatus(pool, storage, scope);
-      return cancelHandOff(pool, scope.userId, backup.ready_for_device_restore);
+      try {
+        return await cancelHandOff(pool, scope.userId, backup.ready_for_device_restore);
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "Cancel failed");
+      }
+    });
+
+    app.post("/web/writer/hand-back", async (req) => {
+      const scope = scopeOf(req);
+      if (scope.kind !== "user") {
+        throw new Forbidden("Google sign-in required");
+      }
+      const backup = await backupStatus(pool, storage, scope);
+      try {
+        return await handBack(pool, scope.userId, backup.ready_for_device_restore);
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "Hand back failed");
+      }
     });
   }
+
+  app.post<{ Params: { id: string } }>("/web/pages/:id/delete", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    try {
+      return await deletePage(pool, storage, scopeOf(req), req.params.id);
+    } catch (err) {
+      if (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter")) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Delete failed");
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/web/pages/:id/undo", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    try {
+      return await undoDelete(pool, storage, scopeOf(req), req.params.id);
+    } catch (err) {
+      if (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter")) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Undo failed");
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { after_id?: unknown } }>("/web/pages/:id/reorder", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    const after = req.body?.after_id;
+    if (after !== null && after !== undefined && typeof after !== "string") {
+      throw new BadRequest("after_id must be a page id or null");
+    }
+    try {
+      return await reorderPage(pool, storage, scopeOf(req), req.params.id, after ?? null);
+    } catch (err) {
+      if (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter")) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Reorder failed");
+    }
+  });
 
   app.patch("/web/notebooks/:id", async (_req, reply) =>
     reply.code(405).send({ error: "read_only", message: "The web companion cannot rename notebooks." }),
   );
 
   app.post("/web/pages/:id/move", async (_req, reply) =>
-    reply.code(405).send({ error: "read_only", message: "The web companion cannot move or reorder pages." }),
+    reply.code(405).send({ error: "read_only", message: "The web companion cannot move pages between notebooks." }),
   );
 }
