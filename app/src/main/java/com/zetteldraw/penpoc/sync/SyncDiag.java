@@ -88,7 +88,9 @@ public final class SyncDiag {
                 if (last != null) {
                     body.put("last_error", last);
                 }
-                client.postDiag(body);
+                if (client.postDiag(body) && DiagnosticsUploader.appContext() != null) {
+                    DiagnosticsPrefs.markSent(DiagnosticsUploader.appContext());
+                }
             } catch (JSONException | RuntimeException e) {
                 Log.w(TAG, "diag skipped", e);
             }

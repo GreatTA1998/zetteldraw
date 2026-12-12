@@ -7,7 +7,7 @@ Tip bakes `https://zetteldraw-sync.eltonlin1998.workers.dev`.
 ## When the app uploads
 
 - Signed in (Google access token)
-- Settings → **Send diagnostics** checkbox (default **off**, remembered)
+- Settings → **Stream diagnostics automatically (Wi-Fi only)** checkbox (default **off**, remembered). The line under it reads Off, Not signed in, Waiting for Wi-Fi, or Streaming - last sent HH:MM.
 - Unmetered network (Wi‑Fi / not metered)
 - Continuous while the checkbox is on: new launch-log lines after the stored
   cursor, crash/ANR pending file, and `SyncDiag` phase rows

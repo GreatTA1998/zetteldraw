@@ -28,7 +28,7 @@ public class DiagnosticsPrefsTest {
         assertFalse(DiagnosticsPrefs.enabled(ctx));
         DiagnosticsPrefs.setCursor(ctx, 12);
         assertEquals(12, DiagnosticsPrefs.cursor(ctx));
-        assertEquals("Send diagnostics",
+        assertEquals("Stream diagnostics automatically (Wi-Fi only)",
                 ctx.getString(com.zetteldraw.penpoc.R.string.settings_send_diagnostics));
     }
 }
