@@ -106,8 +106,11 @@
     <string name="settings_restore_blob_mismatch">Downloaded ink did not match the cloud hash.</string>
     <string name="settings_restore_blob_http">Could not download notebook ink from the cloud.</string>
     <string name="settings_prepare_transfer">Prepare transfer</string>
-    <string name="settings_prepare_transfer_working">Preparing transfer — syncing until caught up…</string>
-    <string name="settings_prepare_transfer_done">Backup complete. Ready to hand off on the web.</string>
+    <string name="settings_prepare_transfer_working">Preparing transfer…</string>
+    <string name="settings_prepare_transfer_done">Backup complete. On the web, open Hand off when you are ready.</string>
+    <string name="settings_prepare_cancelled">Prepare transfer cancelled.</string>
+    <string name="settings_prepare_cancelling">Cancelling…</string>
+    <string name="settings_prepare_close">Close</string>
     <string name="settings_prepare_ready">Ready to hand off, synced %1$s</string>
     <string name="settings_prepare_transfer_failed">Couldn\'t prepare transfer. Try again.</string>
     <string name="settings_prepare_unreachable">Couldn\'t reach the server. Try again.</string>

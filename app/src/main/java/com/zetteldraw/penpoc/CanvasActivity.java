@@ -119,6 +119,11 @@ public final class CanvasActivity extends Activity {
     private FrameLayout overlay;
     /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean prepareCancel = new AtomicBoolean(false);
+    /** Prepare dialog stays up until Close or Cancel finishes; scrim taps do nothing. */
+    private boolean prepareDialogOpen;
+    private TextView prepareDialogLine;
+    private Button prepareDialogAction;
     private final AtomicBoolean cloudRestoreInFlight = new AtomicBoolean(false);
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
     /** Blocks overlapping page-share renders. */
@@ -2850,18 +2855,10 @@ public final class CanvasActivity extends Activity {
         }
         String writerBlock = SyncConfig.writerBlockMessage(this);
         boolean sessionExpired = SyncConfig.sessionExpired(this);
-        String prepareBlockReason = sessionExpired
-                ? getString(R.string.settings_sign_in_expired)
-                : !config.hasGoogleAccount()
-                ? getString(R.string.settings_prepare_need_sign_in)
-                : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
-                : !SyncConfig.liveWriter(this)
-                ? getString(R.string.settings_prepare_need_live)
-                : !PrepareGate.restoreComplete(restoreFrozen(), lastOk,
-                        syncStore.pullCursor(), lastRestoreAt)
-                ? getString(R.string.settings_prepare_need_restore)
-                : getString(R.string.settings_prepare_hint_ready);
-        boolean canPrepare = getString(R.string.settings_prepare_hint_ready).equals(prepareBlockReason);
+        boolean canPrepare = !sessionExpired && config.hasGoogleAccount() && config.enabled()
+                && SyncConfig.liveWriter(this)
+                && PrepareGate.restoreComplete(restoreFrozen(), lastOk,
+                        syncStore.pullCursor(), lastRestoreAt);
 
         if (sessionExpired) {
             statusLine.setVisibility(View.VISIBLE);
@@ -2920,8 +2917,6 @@ public final class CanvasActivity extends Activity {
         footLp.topMargin = dp(14);
         footLp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(footer, footLp);
-        addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
-
         int maxW = Math.max(dp(280), root.getWidth() - dp(12));
         footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         int footW = footer.getMeasuredWidth();
@@ -3412,106 +3407,102 @@ public final class CanvasActivity extends Activity {
                 .format(new java.util.Date(atMs));
     }
 
-    /**
-     * Settings Compact / Prepare progress — same status line (not navbar, not a
-     * second snackbar formatter). Falls back to the bottom chip only if Settings closed.
-     */
+    /** Compact progress on the Settings status line. */
     private void settingsProgress(TextView statusLine, int generation, String message) {
-        if (message == null || message.isEmpty()) {
-            return;
-        }
+        if (message == null || message.isEmpty()) return;
         runOnUiThread(() -> {
-            if (isDestroyed()) {
-                return;
-            }
-            if (generation == settingsGeneration) {
-                statusLine.setVisibility(View.VISIBLE);
-                statusLine.setText(message);
-            } else {
-                showFeedback(message, 120_000);
-            }
+            if (isDestroyed() || generation != settingsGeneration) return;
+            statusLine.setVisibility(View.VISIBLE);
+            statusLine.setText(message);
         });
     }
 
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
-        statusLine.setVisibility(View.VISIBLE);
-        statusLine.setText(R.string.settings_prepare_transfer_working);
         if (!prepareTransferInFlight.compareAndSet(false, true)) return;
-        final int generation = settingsGeneration;
-        prepare.setEnabled(false);
+        prepareCancel.set(false);
+        showPrepareDialog();
         UiExecutors.loader.execute(() -> {
             String err = null;
-            boolean blocked = false;
             boolean expired = false;
             try {
-                SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                SyncStore store = ZettelData.repository(CanvasActivity.this);
-                PrepareGate.heal(store, SyncConfig.lastRestoreAt(CanvasActivity.this),
-                        System.currentTimeMillis());
+                SyncConfig cfg = SyncConfig.load(this);
+                SyncStore store = ZettelData.repository(this);
+                PrepareGate.heal(store, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
                 store.ensureUnsyncedQueued();
-                SyncEngine.Result r = new SyncEngine(
-                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis).prepareTransfer(line ->
-                        settingsProgress(statusLine, generation, line));
+                SyncEngine.Result r = new SyncEngine(store,
+                        new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION), cfg,
+                        System::currentTimeMillis).prepareTransfer(line -> runOnUiThread(() -> {
+                            if (!isDestroyed() && prepareDialogLine != null && line != null) {
+                                prepareDialogLine.setText(line);
+                            }
+                        }), prepareCancel::get);
                 if (r.blockedAsNonWriter) {
-                    blocked = true;
                     noteSyncLease(r);
                     err = getString(R.string.settings_not_live_writer);
                 }
             } catch (SyncClient.SessionExpired e) {
-                SyncConfig.markSessionExpired(CanvasActivity.this);
+                SyncConfig.markSessionExpired(this);
                 expired = true;
                 err = getString(R.string.settings_sign_in_expired);
             } catch (Throwable e) {
-                // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
                 LaunchLog.mark("prepare failed: " + SyncUserCopy.prepareFailureDetail(e));
-                err = SyncUserCopy.prepareFailure(CanvasActivity.this, e);
+                err = SyncUserCopy.prepareFailure(this, e);
             }
-            String message = err;
-            boolean wasBlocked = blocked;
-            boolean needReauth = expired;
+            final String message = err;
+            final boolean needReauth = expired;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
+                if (isDestroyed()) return;
+                if (prepareCancel.get() && message != null) {
+                    finishPrepareDialog(getString(R.string.settings_prepare_cancelled));
+                    return;
+                }
                 if (needReauth) {
-                    if (isDestroyed() || generation != settingsGeneration) {
-                        showFeedback(getString(R.string.settings_sign_in_expired));
-                        return;
-                    }
-                    statusLine.setText(R.string.settings_sign_in_expired);
-                    prepare.setEnabled(false);
-                    prepare.setAlpha(0.35f);
-                    beginGoogleSignIn(null, statusLine,
-                            () -> startPrepareTransfer(prepare, statusLine));
+                    finishPrepareDialog(message);
+                    beginGoogleSignIn(null, statusLine, null);
                     return;
                 }
                 long now = System.currentTimeMillis();
                 if (message == null) {
-                    PrepareOutcome.markSuccess(CanvasActivity.this, now,
-                            ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt());
+                    PrepareOutcome.markSuccess(this, now, ZettelData.repository(this).maxOutboxQueuedAt());
+                    finishPrepareDialog(getString(R.string.settings_prepare_transfer_done));
                 } else {
-                    PrepareOutcome.markFailure(CanvasActivity.this, now, message);
+                    PrepareOutcome.markFailure(this, now, message);
+                    finishPrepareDialog(message);
                 }
-                String shown = message == null
-                        ? PrepareOutcome.line(CanvasActivity.this,
-                        ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt(), true)
-                        : message;
-                if (shown == null) {
-                    shown = getString(R.string.settings_prepare_transfer_done);
-                }
-                boolean errUi = message != null;
-                if (isDestroyed() || generation != settingsGeneration) {
-                    showFeedback(shown);
-                    return;
-                }
-                statusLine.setTextColor(0xFF666666);
-                statusLine.setText(shown);
-                showFeedback(shown, errUi ? 8000 : 5000);
-                prepare.setEnabled(errUi && !wasBlocked);
-                prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
-                if (errUi && wasBlocked) { dismissOverlay(); showSettings(); }
+                prepare.setEnabled(message != null);
+                prepare.setAlpha(message != null ? 1f : 0.35f);
             });
         });
+    }
+
+    private void showPrepareDialog() {
+        prepareDialogOpen = false;
+        dismissOverlay();
+        prepareDialogOpen = true;
+        LinearLayout box = panel();
+        prepareDialogLine = panelText(getString(R.string.settings_prepare_transfer_working), 14);
+        box.addView(prepareDialogLine);
+        prepareDialogAction = tinyButton(getString(R.string.cancel), 15);
+        onTap(prepareDialogAction, v -> {
+            if (prepareTransferInFlight.get()) {
+                prepareCancel.set(true);
+                prepareDialogLine.setText(R.string.settings_prepare_cancelling);
+                prepareDialogAction.setEnabled(false);
+                return;
+            }
+            prepareDialogOpen = false;
+            dismissOverlay();
+        });
+        box.addView(prepareDialogAction);
+        showOverlay(box, centeredLp(), root);
+    }
+
+    private void finishPrepareDialog(String message) {
+        prepareDialogLine.setText(message);
+        prepareDialogAction.setEnabled(true);
+        prepareDialogAction.setText(R.string.settings_prepare_close);
     }
 
     private void startCompactBackup(Button button, TextView statusLine, TextView lastBackup) {
@@ -3737,6 +3728,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void dismissOverlay() {
+        if (prepareDialogOpen) {
+            return;
+        }
         FrameLayout scrim = overlay;
         if (scrim == null) {
             return;

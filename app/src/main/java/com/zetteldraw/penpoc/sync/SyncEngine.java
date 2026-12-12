@@ -48,6 +48,8 @@ public final class SyncEngine {
     private boolean tolerateMissingInkPull;
     /** Prepare UI line; null outside {@link #prepareTransfer}. */
     private Consumer<String> progress;
+    /** Cancel button during Prepare; null outside that pass. */
+    private java.util.function.BooleanSupplier prepareCancelled;
 
     public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, LongSupplier clock) {
         this.store = store;
@@ -232,50 +234,49 @@ public final class SyncEngine {
      *
      * @param onProgress optional UI line (e.g. bottom snackbar); may be called off the main thread
      */
-    public Result prepareTransfer(Consumer<String> onProgress) throws IOException {
+    /** Flush every queued change, including writes that land mid-pass, then seal. */
+    public Result prepareTransfer(Consumer<String> onProgress,
+                                  java.util.function.BooleanSupplier cancelled) throws IOException {
         GATE.lock();
         tolerateMissingInkPull = true;
         progress = onProgress;
+        prepareCancelled = cancelled;
         store.clearRemoteInkHashes();
         try {
-            if (!PrepareGate.restoreComplete(store.isRestoring(), store.lastSyncedAt(),
-                    store.pullCursor(), 0L)) {
+            if (!PrepareGate.restoreComplete(store.isRestoring(), store.lastSyncedAt(), store.pullCursor(), 0L)) {
                 throw new IOException("Restore in progress");
             }
-            // Boox SoT: drop local Ready rows with no file, repair hashes, PUT blobs,
-            // push meta, then tell the server which logs this device still holds.
             emit(onProgress, "Queuing notebooks…");
             int gone = store.tombstoneLiveLogsMissingFiles();
-            if (gone > 0) {
-                LaunchLog.mark("prepare tombstoned " + gone + " live log(s) with no file");
+            if (gone > 0) LaunchLog.mark("prepare tombstoned " + gone + " live log(s) with no file");
+            Result result = null;
+            for (int pass = 0; pass < 12; pass++) {
+                checkPrepareCancelled();
+                store.queueAllLiveLogsForUpload();
+                uploadLocalInkBlobs(onProgress);
+                emit(onProgress, "Syncing changes…");
+                result = runLocked(null);
+                if (result.blockedAsNonWriter) return result;
+                if (store.outboxSize() == 0) { uploadLocalInkBlobs(onProgress); if (store.outboxSize() == 0) break; }
             }
-            java.util.List<SyncStore.HeldLiveLog> held = store.heldLiveLogs();
-            store.queueAllLiveLogsForUpload();
-            uploadLocalInkBlobs(onProgress);
-            emit(onProgress, "Syncing changes…");
-            long syncAt = System.nanoTime();
-            Result result = runLocked(null);
-            LaunchLog.mark("prepare Syncing changes done pushed=" + result.pushed
-                    + " pulledNotebooks=" + result.pulledNotebooks
-                    + " ms=" + msSince(syncAt));
-            if (result.blockedAsNonWriter) {
-                return result;
-            }
-            held = store.heldLiveLogs();
-            uploadLocalInkBlobs(onProgress);
             if (store.outboxSize() != 0) {
-                throw new IOException("Sync still has " + store.outboxSize()
-                        + " change(s) waiting. Wait until caught up, then Prepare transfer again.");
+                throw new IOException("Couldn't finish uploading " + store.outboxSize() + " remaining change(s). Check Wi-Fi, then tap Prepare transfer.");
             }
+            checkPrepareCancelled();
             emit(onProgress, "Confirming backup…");
-            client.prepareTransfer(config.deviceId(), deviceLabel(), held);
+            client.prepareTransfer(config.deviceId(), deviceLabel(), store.heldLiveLogs());
             return result;
         } finally {
             progress = null;
+            prepareCancelled = null;
             store.clearRemoteInkHashes();
             tolerateMissingInkPull = false;
             GATE.unlock();
         }
+    }
+
+    private void checkPrepareCancelled() throws IOException {
+        if (prepareCancelled != null && prepareCancelled.getAsBoolean()) throw new IOException("Prepare cancelled");
     }
 
     /**
@@ -354,6 +355,7 @@ public final class SyncEngine {
         int rounds = 0;
         int blobPuts = 0;
         for (int round = 0; round < MAX_ROUNDS; round++) {
+            checkPrepareCancelled();
             int before = store.outboxSize();
             SyncStore.PushBatch batch = store.pendingPush(PUSH_BATCH);
             if (batch.isEmpty()) {
@@ -381,10 +383,9 @@ public final class SyncEngine {
             }
             store.applyPushResults(batch, results);
             result.pushed += batch.notebooks.size() + batch.logs.size() + batch.links.size();
-            if (progress != null && startOutbox > 0) {
-                int done = Math.min(startOutbox, Math.max(0, startOutbox - store.outboxSize()));
-                emit(null, "Syncing changes — " + done + " of " + startOutbox + "…");
-            }
+            if (progress != null && startOutbox > 0) emit(null, "Syncing changes — "
+                    + Math.min(startOutbox, Math.max(0, startOutbox - store.outboxSize()))
+                    + " of " + startOutbox + "…");
             if (store.outboxSize() >= before) {
                 break;
             }
@@ -405,6 +406,7 @@ public final class SyncEngine {
             emit(null, "Syncing changes — pulling updates…");
         }
         for (int round = 0; round < MAX_ROUNDS; round++) {
+            checkPrepareCancelled();
             SyncStore.PullPage page;
             try {
                 page = SyncProtocol.pullPage(client.pull(store.pullCursor(), limit));

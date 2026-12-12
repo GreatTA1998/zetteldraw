@@ -39,10 +39,11 @@ public class SyncUserCopyTest {
                 .toLowerCase().contains("reach"));
         assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException("failed to connect to /192.0.2.1"))
                 .toLowerCase().contains("reach"));
-        assertEquals(
-                "Sync still has 2 change(s) waiting. Wait until caught up, then Prepare transfer again.",
-                SyncUserCopy.prepareFailure(ctx, new IOException(
-                        "Sync still has 2 change(s) waiting. Wait until caught up, then Prepare transfer again.")));
+        assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException("Prepare cancelled"))
+                .toLowerCase().contains("cancel"));
+        assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException(
+                        "Couldn't finish uploading 2 remaining change(s). Check Wi-Fi, then tap Prepare transfer."))
+                .contains("2 remaining"));
     }
 
     @Test
