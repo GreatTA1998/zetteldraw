@@ -31,6 +31,8 @@ public class LeaseAnswerTest {
         SyncConfig.noteLease(ctx, true, "", "GoColor7_2", 1_704_067_200_000L);
         assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-play", "device-live", "GoColor7_2", 9L));
         assertFalse(SyncConfig.liveWriter(ctx));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "cloud", "Cloud", 10L));
+        assertFalse(SyncConfig.liveWriter(ctx));
         assertFalse(SyncConfig.writerBlockMessage(ctx).isEmpty());
     }
 

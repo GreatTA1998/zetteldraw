@@ -22,6 +22,7 @@ import {
 import { BadRequest, parsePushBody } from "./validate.js";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { backupStatus } from "./web.js";
+import { materializeCloud } from "./structure.js";
 import { assertCanPush, claimWriter, NotLiveWriter, prepareTransfer } from "./writer.js";
 import {
   insertSyncDiag,
@@ -183,7 +184,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   app.setErrorHandler((err, _req, reply) => {
-    if (err instanceof NotFound) {
+    if (err instanceof NotFound || (err instanceof Error && err.name === "NotFound")) {
       return reply.code(404).send({ error: "not_found", message: err.message });
     }
     if (err instanceof Forbidden) {
@@ -222,7 +223,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       throw new Forbidden("Google sign-in required to claim the live writer");
     }
     const { deviceId, deviceLabel } = parseDeviceBody(req.body);
-    const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel);
+    const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel, Date.now(), (client, userId) =>
+      materializeCloud(client, deps.storage, userId),
+    );
     return { ok: true, ...result };
   });
 

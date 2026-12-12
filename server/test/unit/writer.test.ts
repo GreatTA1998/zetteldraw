@@ -6,6 +6,7 @@ import {
   cancelHandOff,
   claimWriter,
   getWriterStatus,
+  handBack,
   handOff,
   HANDOFF_MS,
   NotLiveWriter,
@@ -51,6 +52,24 @@ function poolWithState(initial: QueryResult["rows"][0] | null) {
       }
       if (sql.includes("SET handoff_until = $2")) {
         if (row) row.handoff_until = params![1];
+        return { rows: [] };
+      }
+      if (sql.includes("writer_kind = 'cloud'")) {
+        if (row) {
+          row.writer_kind = "cloud";
+          row.cloud_edit_count = 0;
+          row.handoff_until = null;
+          row.last_seen_at = params![1];
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("writer_kind = 'device'") && !sql.includes("SET device_id")) {
+        if (row) {
+          row.writer_kind = "device";
+          row.handoff_until = null;
+          row.transfer_prepared_at = null;
+          row.lost_device_ack_at = null;
+        }
         return { rows: [] };
       }
       if (sql.includes("SET device_id = $2")) {
@@ -138,7 +157,27 @@ describe("live writer lease", () => {
     await expect(handOff(pool, "u1", false)).rejects.toThrow(/backup not ready/i);
   });
 
-  it("Prepare transfer unlocks Hand off; new device can claim", async () => {
+  it("cloud writer refuses every device push and claim until Hand back", async () => {
+    const now = 1_700_000_000_000;
+    const state = poolWithState(
+      liveRow({
+        device_id: "device-old1",
+        writer_kind: "cloud",
+        cloud_edit_count: 0,
+        transfer_prepared_at: now,
+      }),
+    );
+    const status = await getWriterStatus(state.pool, "u1", true, now);
+    expect(status.state).toBe("cloud_live");
+    expect(status.device_id).toBe("cloud");
+    await expect(assertCanPush(state.pool, { kind: "user", userId: "u1" }, "device-old1", now)).rejects.toBeInstanceOf(
+      NotLiveWriter,
+    );
+    await expect(claimWriter(state.pool, "u1", "device-old1", "Old", now)).rejects.toBeInstanceOf(NotLiveWriter);
+    await expect(claimWriter(state.pool, "u1", "device-new2", "New", now)).rejects.toBeInstanceOf(NotLiveWriter);
+  });
+
+  it("Prepare transfer unlocks Hand off; cloud becomes writer; Hand back lets a device claim", async () => {
     const now = 1_700_000_000_000;
     const state = poolWithState(
       liveRow({
@@ -154,12 +193,18 @@ describe("live writer lease", () => {
     expect(prepared.state).toBe("live");
 
     const opened = await handOff(state.pool, "u1", true, now + 1);
-    expect(opened.state).toBe("handoff_open");
-    expect(opened.handoff_until).toBe(now + 1 + HANDOFF_MS);
+    expect(opened.state).toBe("cloud_live");
+    expect(opened.device_id).toBe("cloud");
+    expect(opened.writer_kind).toBe("cloud");
 
-    await expect(claimWriter(state.pool, "u1", "device-old1", "Old", now + 2)).rejects.toBeInstanceOf(
+    await expect(claimWriter(state.pool, "u1", "device-new2", "Play Boox", now + 2)).rejects.toBeInstanceOf(
       NotLiveWriter,
     );
+
+    const { handBack } = await import("../../src/writer.js");
+    const back = await handBack(state.pool, "u1", true, now + 2);
+    expect(back.state).toBe("handoff_open");
+    expect(back.handoff_until).toBe(now + 2 + HANDOFF_MS);
 
     const claimed = await claimWriter(state.pool, "u1", "device-new2", "Play Boox", now + 3);
     expect(claimed.status).toBe("claimed");
@@ -182,7 +227,7 @@ describe("live writer lease", () => {
     expect(acked.lost_device_ack).toBe(true);
     expect(acked.can_hand_off).toBe(true);
     const opened = await handOff(state.pool, "u1", true, now + 1);
-    expect(opened.state).toBe("handoff_open");
+    expect(opened.state).toBe("cloud_live");
   });
 
   it("cancel clears Hand off and prepare / lost-device flags", async () => {

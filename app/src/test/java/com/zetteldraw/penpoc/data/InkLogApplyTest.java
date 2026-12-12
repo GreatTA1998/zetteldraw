@@ -126,6 +126,19 @@ public class InkLogApplyTest {
     }
 
     @Test
+    @Test
+    public void claimAdoptTakesShorterCloudBody() {
+        InkLogApply.Facts f = new InkLogApply.Facts(
+                false, false, true, true,
+                40, 22,
+                17_000_000L, 500_000L,
+                10L, 20L,
+                false, false, false, 100L, 200L,
+                true);
+        assertEquals(InkLogApply.Decision.LWW_REPLACE, InkLogApply.decide(f));
+        assertTrue(InkLogApply.writesPrimaryBody(InkLogApply.decide(f)));
+    }
+
     public void logLengthPredicatesRemainMonotonic() {
         assertTrue(LogLength.remoteShortens(40, 22));
         assertFalse(LogLength.remoteShortens(22, 40));

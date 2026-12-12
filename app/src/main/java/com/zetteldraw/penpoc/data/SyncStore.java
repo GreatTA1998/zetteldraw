@@ -184,6 +184,8 @@ public interface SyncStore {
     enum InkPullPolicy {
         CATCH_UP,
         LIVE_PUSH_ONLY,
+        /** Hand-back claim: cloud body is SoT even when shorter than local. */
+        CLAIM_ADOPT,
     }
 
     default void setInkPullPolicy(InkPullPolicy policy) {
@@ -194,7 +196,8 @@ public interface SyncStore {
     }
 
     default boolean allowRemoteInkAdopt() {
-        return inkPullPolicy() == InkPullPolicy.CATCH_UP;
+        return inkPullPolicy() == InkPullPolicy.CATCH_UP
+                || inkPullPolicy() == InkPullPolicy.CLAIM_ADOPT;
     }
 
     /**

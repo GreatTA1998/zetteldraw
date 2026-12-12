@@ -6,11 +6,15 @@ import { accessToken, serverUrl } from "@/lib/server-config";
  * intentional write path from the web companion — it moves the live-writer lease, never ink.
  */
 
-const ACTIONS = new Set(["hand-off", "cancel", "lost-device"]);
+const ACTIONS = new Set(["hand-off", "cancel", "lost-device", "hand-back"]);
 
 type Ctx = { params: Promise<{ action: string }> };
 
 export async function POST(request: NextRequest, ctx: Ctx) {
+  const site = request.headers.get("sec-fetch-site");
+  if (site != null && site !== "same-origin" && site !== "none") {
+    return Response.json({ error: "forbidden", message: "Cross-site write refused." }, { status: 403 });
+  }
   const { action } = await ctx.params;
   if (!ACTIONS.has(action)) {
     return Response.json({ error: "not_found" }, { status: 404 });

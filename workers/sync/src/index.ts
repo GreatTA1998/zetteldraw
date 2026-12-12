@@ -6,6 +6,7 @@ import {
   type Principal,
 } from "./auth";
 import { backupStatus } from "./backup";
+import { deletePage, materializeCloud, NotFound, reorderPage, undoDelete } from "./structure";
 import { handoffHtml } from "./handoff-page";
 import { R2InkStore, SHA256, sha256Hex } from "./ink";
 import {
@@ -25,8 +26,10 @@ import {
   assertCanPush,
   cancelHandOff,
   claimWriter,
+  ensureCloudWriter,
   getLibraryClaimer,
   getWriterStatus,
+  handBack,
   handOff,
   prepareTransfer,
   upsertUser,
@@ -186,7 +189,10 @@ export default {
         const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
         const deviceLabel = typeof body.device_label === "string" ? body.device_label.trim() : "";
         if (!deviceId) return finish(json({ error: "bad_request", message: "device_id is required" }, 400));
-        const result = await claimWriter(sql, uid, deviceId, deviceLabel);
+        await ensureCloudWriter(sql);
+        const result = await claimWriter(sql, uid, deviceId, deviceLabel, Date.now(), (tx, userId) =>
+          materializeCloud(tx, ink, userId),
+        );
         return finish(json({ ok: true, ...result }));
       }
 
@@ -324,12 +330,14 @@ export default {
 
       if (request.method === "GET" && path === "/web/writer") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        await ensureCloudWriter(sql);
         const backup = await backupStatus(sql, ink, uid);
         return finish(json(await getWriterStatus(sql, uid, backup.ready_for_device_restore)));
       }
 
       if (request.method === "POST" && path === "/web/writer/hand-off") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        await ensureCloudWriter(sql);
         const backup = await backupStatus(sql, ink, uid);
         try {
           return finish(json(await handOff(sql, uid, backup.ready_for_device_restore)));
@@ -348,8 +356,45 @@ export default {
       }
       if (request.method === "POST" && path === "/web/writer/cancel") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        await ensureCloudWriter(sql);
         const backup = await backupStatus(sql, ink, uid);
-        return finish(json(await cancelHandOff(sql, uid, backup.ready_for_device_restore)));
+        try {
+          return finish(json(await cancelHandOff(sql, uid, backup.ready_for_device_restore)));
+        } catch (e) {
+          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
+        }
+      }
+      if (request.method === "POST" && path === "/web/writer/hand-back") {
+        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        await ensureCloudWriter(sql);
+        const backup = await backupStatus(sql, ink, uid);
+        try {
+          return finish(json(await handBack(sql, uid, backup.ready_for_device_restore)));
+        } catch (e) {
+          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
+        }
+      }
+
+      const pageWrite = path.match(/^\/web\/pages\/([^/]+)\/(delete|undo|reorder)$/);
+      if (request.method === "POST" && pageWrite) {
+        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        await ensureCloudWriter(sql);
+        const pageId = pageWrite[1];
+        const action = pageWrite[2];
+        try {
+          if (action === "delete") return finish(json(await deletePage(sql, ink, uid, pageId)));
+          if (action === "undo") return finish(json(await undoDelete(sql, uid, pageId)));
+          const body = (await readJson(request).catch(() => ({}))) as { after_id?: unknown };
+          const after = body.after_id;
+          if (after !== null && after !== undefined && typeof after !== "string") {
+            return finish(json({ error: "bad_request", message: "after_id must be a page id or null" }, 400));
+          }
+          return finish(json(await reorderPage(sql, ink, uid, pageId, typeof after === "string" ? after : null)));
+        } catch (e) {
+          if (e instanceof NotLiveWriter) return finish(json({ error: "not_live_writer", message: e.message }, 403));
+          if (e instanceof NotFound) return finish(json({ error: "not_found", message: e.message }, 404));
+          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
+        }
       }
 
       return finish(text("not found", 404));

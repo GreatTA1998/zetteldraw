@@ -1,13 +1,14 @@
 "use client";
 
 import { AlertCircle, Grid2x2, Grid3x3, Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
+import { SortablePages } from "@/components/sortable-pages";
+import { prefetchPaper } from "@/components/page-ink-canvas";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
-import { SwitchBanner } from "@/components/switch-banner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -73,13 +74,6 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
       <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center">
         <Loader2 className="size-5 animate-spin text-foreground" aria-label="Loading" />
         <p className="text-sm text-foreground">Loading zetteldraw…</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
-          Prepare transfer runs in the Boox app, not here. For Hand off on a computer, open{" "}
-          <a className="underline underline-offset-2" href="/transfer">
-            /transfer
-          </a>
-          .
-        </p>
       </div>
     );
   }
@@ -125,13 +119,36 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   });
   const notebooks = notebooksRes.data?.notebooks;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
-  const pagesKey = selected ? api.pagesKey(selected.id) : null;
+  const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
+  const enrichingLinks = useRef(false);
   const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    onSuccess: (data) => {
+      if (!selected || data.notebook_id !== selected.id) return;
+      prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
+      if (enrichingLinks.current) {
+        enrichingLinks.current = false;
+        return;
+      }
+      enrichingLinks.current = true;
+      void fetcher<PagesResponse>(api.pagesKey(selected.id))
+        .then((full) => {
+          if (full.notebook_id === selected.id) void pagesRes.mutate(full, { revalidate: false });
+          else enrichingLinks.current = false;
+        })
+        .catch(() => {
+          enrichingLinks.current = false;
+        });
+    },
   });
   const pages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
-  const backupRes = useSWR<BackupStatus>(api.backupStatusKey, fetcher, {
+  const [backupReady, setBackupReady] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setBackupReady(true), 0);
+    return () => window.clearTimeout(t);
+  }, []);
+  const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
   });
@@ -221,6 +238,16 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
       <div className="flex min-h-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center justify-end gap-2 border-b px-3 sm:gap-3 sm:px-4">
+          <p className="mr-auto truncate text-xs text-muted-foreground">
+            {writerRes.data?.state === "cloud_live" ||
+            (writerRes.data?.state === "handoff_open" && writerRes.data.writer_kind === "cloud")
+              ? "Source of truth: Cloud"
+              : writerRes.data?.state === "live"
+                ? `Source of truth: ${writerRes.data.device_label || "Boox"}`
+                : writerRes.data?.state === "handoff_open"
+                  ? "Source of truth: Hand off open"
+                  : "Source of truth: none"}
+          </p>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -247,7 +274,28 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
         <div className="flex-1 overflow-y-auto bg-muted/40 p-2 sm:p-3">
           {backupRes.data ? (
-            <SwitchBanner backup={backupRes.data} writer={writerRes.data} />
+            <Alert
+              variant={backupRes.data.ready_for_device_restore ? "default" : "destructive"}
+              className="mb-3"
+            >
+              <AlertCircle />
+              <AlertTitle>
+                {backupRes.data.ready_for_device_restore
+                  ? "Cloud backup ready for a fresh device restore"
+                  : "Cloud backup incomplete — do not uninstall the Boox"}
+              </AlertTitle>
+              <AlertDescription>
+                {backupRes.data.note}{" "}
+                {backupRes.data.logs_with_ink} notebook log(s),{" "}
+                {backupRes.data.boards_with_ink} uncovered page blob(s)
+                {backupRes.data.missing.length > 0
+                  ? `; ${backupRes.data.missing.length} missing from storage.`
+                  : "."}{" "}
+                Restore contract: cloud seeds the new Boox once, then that device is the live
+                source of truth (offline drawing wins). Seeing page titles alone is not enough
+                for a Play cutover.
+              </AlertDescription>
+            </Alert>
           ) : null}
           {notebooksRes.error && !unauthorized ? (
             <LoadError error={notebooksRes.error} onRetry={() => refreshAll()} />
@@ -260,6 +308,19 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           ) : pages.length === 0 ? (
             <EmptyNotebook title={selected?.title ?? "this notebook"} />
           ) : (
+            writerRes.data?.state === "cloud_live" ? (
+              <SortablePages
+                pages={pages}
+                columns={columns}
+                inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
+                onOpen={openAt}
+                onChanged={() => {
+                  pagesRes.mutate();
+                  notebooksRes.mutate();
+                  writerRes.mutate();
+                }}
+              />
+            ) : (
             <div className="grid" style={gridStyle(columns)}>
               {pages.map((page, i) => (
                 <PageCard
@@ -273,6 +334,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                 />
               ))}
             </div>
+            )
           )}
         </div>
       </div>

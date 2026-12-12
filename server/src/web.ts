@@ -5,7 +5,8 @@ import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
 import { MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
-import { ackLostDevice, cancelHandOff, getWriterStatus, handOff } from "./writer.js";
+import { applyOverlay, deletePage, materializeCloud, reorderPage, undoDelete } from "./structure.js";
+import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 import { readSliceIndex, ZdlFormatError } from "./zdl.js";
 /**
  * Read endpoints for the web overview. Notebook/page mutations are refused —
@@ -243,8 +244,9 @@ export async function placesOf(
     if (out.size >= want.size) break;
     const nb = log.notebook_id;
     if (nb !== null && !titles.has(nb)) continue;
-    const pages = await pagesFromReadyLog(storage, log, nb);
-    if (!pages) continue;
+    const raw = await pagesFromReadyLog(storage, log, nb);
+    if (!raw) continue;
+    const pages = await applyOverlay(pool, scope, nb, raw);
     placeFromPages(
       pages,
       nb === null ? SCRATCHPAD : nb,
@@ -375,8 +377,9 @@ export async function listNotebooks(
     if (!pages) {
       return { page_count: 0, last_edited_at: null };
     }
+    const shown = await applyOverlay(pool, scope, notebookId, pages);
     return {
-      page_count: pages.length,
+      page_count: shown.length,
       last_edited_at: log.updated_at,
     };
   };
@@ -441,8 +444,8 @@ async function pagesIn(
   if (!log) {
     return [];
   }
-  const fromReady = await pagesFromReadyLog(storage, log, notebookId);
-  return fromReady ?? [];
+    const fromReady = await pagesFromReadyLog(storage, log, notebookId);
+  return applyOverlay(db, scope, notebookId, fromReady ?? []);
 }
 
 export async function listPages(
@@ -681,9 +684,59 @@ export function registerWebRoutes(
         throw new Forbidden("Google sign-in required");
       }
       const backup = await backupStatus(pool, storage, scope);
-      return cancelHandOff(pool, scope.userId, backup.ready_for_device_restore);
+      try {
+        return await cancelHandOff(pool, scope.userId, backup.ready_for_device_restore);
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "Cancel failed");
+      }
+    });
+
+    app.post("/web/writer/hand-back", async (req) => {
+      const scope = scopeOf(req);
+      if (scope.kind !== "user") {
+        throw new Forbidden("Google sign-in required");
+      }
+      const backup = await backupStatus(pool, storage, scope);
+      try {
+        return await handBack(pool, scope.userId, backup.ready_for_device_restore);
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "Hand back failed");
+      }
     });
   }
+
+  app.post<{ Params: { id: string } }>("/web/pages/:id/delete", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    try {
+      return await deletePage(pool, storage, scopeOf(req), req.params.id);
+    } catch (err) {
+      if (err instanceof NotFound || (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter"))) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Delete failed");
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/web/pages/:id/undo", async (req) => {
+    try {
+      return await undoDelete(pool, scopeOf(req), req.params.id);
+    } catch (err) {
+      if (err instanceof NotFound || (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter"))) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Undo failed");
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { after_id?: unknown } }>("/web/pages/:id/reorder", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    const after = req.body?.after_id;
+    if (after !== null && after !== undefined && typeof after !== "string") {
+      throw new BadRequest("after_id must be a page id or null");
+    }
+    try {
+      return await reorderPage(pool, storage, scopeOf(req), req.params.id, after ?? null);
+    } catch (err) {
+      if (err instanceof NotFound || (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter"))) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Reorder failed");
+    }
+  });
 
   app.patch("/web/notebooks/:id", async (_req, reply) =>
     reply.code(405).send({ error: "read_only", message: "The web companion cannot rename notebooks." }),

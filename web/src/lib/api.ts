@@ -109,6 +109,22 @@ export const api = {
   handOffWriter: () => request<WriterStatus>("/api/writer/hand-off", { method: "POST", body: "{}" }),
   cancelHandOff: () => request<WriterStatus>("/api/writer/cancel", { method: "POST", body: "{}" }),
   ackLostDevice: () => request<WriterStatus>("/api/writer/lost-device", { method: "POST", body: "{}" }),
+  handBackWriter: () => request<WriterStatus>("/api/writer/hand-back", { method: "POST", body: "{}" }),
+  deletePage: (pageId: string) =>
+    request<{ ok: true; deleted: boolean; page_id: string }>(`/api/zd/pages/${pageId}/delete`, {
+      method: "POST",
+      body: "{}",
+    }),
+  undoDeletePage: (pageId: string) =>
+    request<{ ok: true; restored: boolean; page_id: string }>(`/api/zd/pages/${pageId}/undo`, {
+      method: "POST",
+      body: "{}",
+    }),
+  reorderPage: (pageId: string, afterId: string | null) =>
+    request<{ ok: true; order: string[] }>(`/api/zd/pages/${pageId}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ after_id: afterId }),
+    }),
 };
 
 export interface BackupStatus {
@@ -124,7 +140,11 @@ export interface BackupStatus {
 
 /** Live-writer (source of truth) lease for Play / new-device cutover. */
 export interface WriterStatus {
-  state: "live" | "handoff_open" | "none";
+  state: "live" | "cloud_live" | "handoff_open" | "none";
+  writer_kind?: "device" | "cloud" | null;
+  can_hand_back?: boolean;
+  can_cancel_cloud?: boolean;
+  cloud_edit_count?: number;
   device_id: string | null;
   device_label: string;
   claimed_at: number | null;

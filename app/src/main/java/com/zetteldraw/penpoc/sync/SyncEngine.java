@@ -139,7 +139,7 @@ public final class SyncEngine {
             boolean handoffTake = live && "claimed".equals(result.claimStatus);
             if (live) {
                 store.setInkPullPolicy(handoffTake
-                        ? SyncStore.InkPullPolicy.CATCH_UP
+                        ? SyncStore.InkPullPolicy.CLAIM_ADOPT
                         : SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
                 if (result.restoredFromCloud) {
                     store.queuePlaceholderSeedsForUpload();

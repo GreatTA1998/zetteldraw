@@ -3,6 +3,7 @@ import type { GoogleUser } from "./auth";
 
 export const HANDOFF_MS = 48 * 60 * 60 * 1000;
 export const SCHEMA_VERSION = 5;
+export const CLOUD_DEVICE_ID = "cloud";
 
 export class NotLiveWriter extends Error {
   constructor(message: string) {
@@ -12,7 +13,7 @@ export class NotLiveWriter extends Error {
 }
 
 export interface WriterStatus {
-  state: "live" | "handoff_open" | "none";
+  state: "live" | "cloud_live" | "handoff_open" | "none";
   device_id: string | null;
   device_label: string;
   claimed_at: number | null;
@@ -24,6 +25,10 @@ export interface WriterStatus {
   lost_device_ack: boolean;
   lost_device_ack_at: number | null;
   can_hand_off: boolean;
+  can_hand_back: boolean;
+  can_cancel_cloud: boolean;
+  writer_kind: "device" | "cloud" | null;
+  cloud_edit_count: number;
   backup_ready: boolean;
   note: string;
 }
@@ -37,14 +42,26 @@ type Row = {
   handoff_until: number | null;
   transfer_prepared_at: number | null;
   lost_device_ack_at: number | null;
+  writer_kind?: string | null;
+  cloud_edit_count?: number | null;
 };
 
 type Sql = ReturnType<typeof postgres>;
+export type Materialize = (tx: Sql, userId: string) => Promise<void>;
 
 function num(v: unknown): number | null {
   if (v == null) return null;
   const n = typeof v === "number" ? v : Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+function kindOf(row: Row | null): "device" | "cloud" {
+  return row?.writer_kind === "cloud" ? "cloud" : "device";
+}
+
+function editsOf(row: Row | null): number {
+  const n = num(row?.cloud_edit_count);
+  return n ?? 0;
 }
 
 async function load(sql: Sql, userId: string): Promise<Row | null> {
@@ -58,6 +75,7 @@ async function load(sql: Sql, userId: string): Promise<Row | null> {
     handoff_until: num(row.handoff_until),
     transfer_prepared_at: num(row.transfer_prepared_at),
     lost_device_ack_at: num(row.lost_device_ack_at),
+    cloud_edit_count: num(row.cloud_edit_count) ?? 0,
   };
 }
 
@@ -73,6 +91,63 @@ function shortId(id: string): string {
   return id.length <= 8 ? id : id.slice(0, 8);
 }
 
+function statusOf(
+  state: WriterStatus["state"],
+  row: Row | null,
+  backupReady: boolean,
+  open: boolean,
+  canHandOff: boolean,
+  note: string,
+  cloudFacing: boolean,
+): WriterStatus {
+  const kind = row ? kindOf(row) : null;
+  return {
+    state,
+    device_id: cloudFacing ? CLOUD_DEVICE_ID : row?.device_id ?? null,
+    device_label: cloudFacing ? "Cloud" : row ? row.device_label || shortId(row.device_id) : "",
+    claimed_at: row?.claimed_at ?? null,
+    last_seen_at: row?.last_seen_at ?? null,
+    handoff_until: open ? row?.handoff_until ?? null : null,
+    handoff_open: open,
+    transfer_prepared: row?.transfer_prepared_at != null,
+    transfer_prepared_at: row?.transfer_prepared_at ?? null,
+    lost_device_ack: row?.lost_device_ack_at != null,
+    lost_device_ack_at: row?.lost_device_ack_at ?? null,
+    can_hand_off: canHandOff,
+    can_hand_back: kind === "cloud" && !open,
+    can_cancel_cloud: kind === "cloud" && !open && editsOf(row) === 0,
+    writer_kind: kind,
+    cloud_edit_count: editsOf(row),
+    backup_ready: backupReady,
+    note,
+  };
+}
+
+/** Additive schema so Worker can serve cloud-live before Render migrate runs. */
+export async function ensureCloudWriter(sql: Sql): Promise<void> {
+  await sql.unsafe(`
+    ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS writer_kind text NOT NULL DEFAULT 'device';
+    ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_edit_count integer NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS page_placements (
+      user_id text NOT NULL,
+      page_id uuid NOT NULL,
+      notebook_id uuid,
+      position text NOT NULL,
+      deleted_at bigint,
+      updated_at bigint NOT NULL,
+      PRIMARY KEY (user_id, page_id)
+    );
+    CREATE TABLE IF NOT EXISTS structure_ops (
+      id uuid PRIMARY KEY,
+      user_id text NOT NULL,
+      kind text NOT NULL,
+      page_id uuid NOT NULL,
+      payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+      created_at bigint NOT NULL
+    );
+  `);
+}
+
 export async function getWriterStatus(
   sql: Sql,
   userId: string,
@@ -82,70 +157,34 @@ export async function getWriterStatus(
   const row = await load(sql, userId);
   const open = handoffOpen(row, now);
   if (!row) {
-    return {
-      state: "none",
-      device_id: null,
-      device_label: "",
-      claimed_at: null,
-      last_seen_at: null,
-      handoff_until: null,
-      handoff_open: false,
-      transfer_prepared: false,
-      transfer_prepared_at: null,
-      lost_device_ack: false,
-      lost_device_ack_at: null,
-      can_hand_off: false,
-      backup_ready: backupReady,
-      note: "No live device yet. The first Boox that signs in and syncs becomes the live writer.",
-    };
+    return statusOf("none", null, backupReady, false, false,
+      "No live device yet. The first Boox that signs in and syncs becomes the live writer.", false);
+  }
+  if (kindOf(row) === "cloud" && open) {
+    return statusOf("handoff_open", row, backupReady, true, false,
+      "Hand back open. Sign in on the Boox that should become the live writer. Cloud stays the writer until that claim succeeds.", true);
+  }
+  if (kindOf(row) === "cloud") {
+    return statusOf("cloud_live", row, backupReady, false, false,
+      "Cloud is the live writer. Devices are read-only until Hand back.", true);
+  }
+  if (open) {
+    return statusOf("handoff_open", row, backupReady, true, false,
+      "Hand off is open. Install the app on the new device, sign in with the same Google account, and wait for sync.", false);
   }
   const prepared = row.transfer_prepared_at != null;
   const lostAck = row.lost_device_ack_at != null;
-  if (open) {
-    return {
-      state: "handoff_open",
-      device_id: row.device_id,
-      device_label: row.device_label || shortId(row.device_id),
-      claimed_at: row.claimed_at,
-      last_seen_at: row.last_seen_at,
-      handoff_until: row.handoff_until,
-      handoff_open: true,
-      transfer_prepared: prepared,
-      transfer_prepared_at: row.transfer_prepared_at,
-      lost_device_ack: lostAck,
-      lost_device_ack_at: row.lost_device_ack_at,
-      can_hand_off: false,
-      backup_ready: backupReady,
-      note: "Hand off is open. Install the app on the new device, sign in with the same Google account, and wait for sync.",
-    };
-  }
-  const canHandOff = backupReady && releaseReady(row);
   let note: string;
   if (!backupReady) {
     note = "Cloud backup is not ready yet. On the live Boox, finish sync, then Settings → Prepare transfer.";
   } else if (prepared) {
-    note = "Transfer prepared on the live Boox. Tap Hand off to release the writer lease for a new device.";
+    note = "Transfer prepared on the live Boox. Tap Hand off to make the cloud the live writer.";
   } else if (lostAck) {
     note = "Lost-device confirmed. Tap Hand off when cloud backup is ready.";
   } else {
     note = "On the live Boox: Settings → Prepare transfer. Web Hand off stays locked until that ack arrives.";
   }
-  return {
-    state: "live",
-    device_id: row.device_id,
-    device_label: row.device_label || shortId(row.device_id),
-    claimed_at: row.claimed_at,
-    last_seen_at: row.last_seen_at,
-    handoff_until: null,
-    handoff_open: false,
-    transfer_prepared: prepared,
-    transfer_prepared_at: row.transfer_prepared_at,
-    lost_device_ack: lostAck,
-    lost_device_ack_at: row.lost_device_ack_at,
-    can_hand_off: canHandOff,
-    backup_ready: backupReady,
-    note,
-  };
+  return statusOf("live", row, backupReady, false, backupReady && releaseReady(row), note, false);
 }
 
 export async function prepareTransfer(
@@ -162,6 +201,9 @@ export async function prepareTransfer(
   }
   const row = await load(sql, userId);
   if (!row) throw new NotLiveWriter("No live writer yet. Sync this device first.");
+  if (kindOf(row) === "cloud") {
+    throw new NotLiveWriter("Cloud is the live writer. Hand back on the web first.");
+  }
   if (handoffOpen(row, now)) throw new Error("Hand off is already open.");
   if (row.device_id !== deviceId) throw new NotLiveWriter("This device is not the live writer.");
   const label = (deviceLabel || "").slice(0, 120);
@@ -177,30 +219,64 @@ export async function prepareTransfer(
 export async function ackLostDevice(sql: Sql, userId: string, backupReady: boolean, now = Date.now()) {
   const row = await load(sql, userId);
   if (!row) throw new Error("No live device on record.");
-  if (handoffOpen(row, now)) throw new Error("Hand off is already open.");
+  if (kindOf(row) === "cloud" || handoffOpen(row, now)) throw new Error("Hand off is already open.");
   await sql`UPDATE live_writers SET lost_device_ack_at = ${now} WHERE user_id = ${userId}`;
   return getWriterStatus(sql, userId, backupReady, now);
 }
 
 export async function handOff(sql: Sql, userId: string, backupReady: boolean, now = Date.now()) {
-  const status = await getWriterStatus(sql, userId, backupReady, now);
-  if (status.state !== "live") {
-    throw new Error(status.state === "handoff_open" ? "Hand off is already open." : "No live device to hand off from.");
-  }
-  if (!status.backup_ready) throw new Error("Cloud backup is not ready.");
-  if (!status.transfer_prepared && !status.lost_device_ack) {
-    throw new Error("Hand off stays locked until Prepare transfer (or lost-device confirm).");
-  }
-  const until = now + HANDOFF_MS;
-  await sql`UPDATE live_writers SET handoff_until = ${until} WHERE user_id = ${userId}`;
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(7144)`;
+    const status = await getWriterStatus(tx as unknown as Sql, userId, backupReady, now);
+    if (status.state !== "live") {
+      throw new Error(status.state === "handoff_open" || status.state === "cloud_live" ? "Hand off is already done." : "No live device to hand off from.");
+    }
+    if (!status.backup_ready) throw new Error("Cloud backup is not ready.");
+    if (!status.transfer_prepared && !status.lost_device_ack) {
+      throw new Error("Hand off stays locked until Prepare transfer (or lost-device confirm).");
+    }
+    await tx`
+      UPDATE live_writers
+      SET writer_kind = 'cloud', cloud_edit_count = 0, handoff_until = NULL, last_seen_at = ${now}
+      WHERE user_id = ${userId}`;
+  });
+  return getWriterStatus(sql, userId, backupReady, now);
+}
+
+export async function handBack(sql: Sql, userId: string, backupReady: boolean, now = Date.now()) {
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(7144)`;
+    const row = await load(tx as unknown as Sql, userId);
+    if (!row || kindOf(row) !== "cloud") throw new Error("Cloud is not the live writer.");
+    if (handoffOpen(row, now)) throw new Error("Hand back is already open.");
+    await tx`UPDATE live_writers SET handoff_until = ${now + HANDOFF_MS} WHERE user_id = ${userId}`;
+  });
   return getWriterStatus(sql, userId, backupReady, now);
 }
 
 export async function cancelHandOff(sql: Sql, userId: string, backupReady: boolean, now = Date.now()) {
-  await sql`
-    UPDATE live_writers
-    SET handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL
-    WHERE user_id = ${userId}`;
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(7144)`;
+    const row = await load(tx as unknown as Sql, userId);
+    if (row && kindOf(row) === "cloud") {
+      if (handoffOpen(row, now)) {
+        await tx`UPDATE live_writers SET handoff_until = NULL WHERE user_id = ${userId}`;
+      } else if (editsOf(row) === 0) {
+        await tx`
+          UPDATE live_writers
+          SET writer_kind = 'device', handoff_until = NULL,
+              transfer_prepared_at = NULL, lost_device_ack_at = NULL
+          WHERE user_id = ${userId}`;
+      } else {
+        throw new Error("Cloud already edited pages. Hand back to a Boox instead of cancelling.");
+      }
+    } else {
+      await tx`
+        UPDATE live_writers
+        SET handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL
+        WHERE user_id = ${userId}`;
+    }
+  });
   return getWriterStatus(sql, userId, backupReady, now);
 }
 
@@ -210,28 +286,37 @@ export async function claimWriter(
   deviceId: string,
   deviceLabel: string,
   now = Date.now(),
+  materialize?: Materialize,
 ): Promise<{ claimed: boolean; status: "already" | "claimed" | "first" }> {
   if (!deviceId || deviceId.length < 8) throw new Error("device_id is required");
   const label = (deviceLabel || "").slice(0, 120);
   return await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(7144)`;
     const rows = await tx<Row[]>`SELECT * FROM live_writers WHERE user_id = ${userId}`;
-    const row = rows[0] ?? null;
+    const raw = rows[0] ?? null;
+    const row = raw
+      ? { ...raw, handoff_until: num(raw.handoff_until), writer_kind: raw.writer_kind, cloud_edit_count: num(raw.cloud_edit_count) }
+      : null;
     if (!row) {
       await tx`
-        INSERT INTO live_writers (user_id, device_id, device_label, claimed_at, last_seen_at, handoff_until, transfer_prepared_at, lost_device_ack_at)
-        VALUES (${userId}, ${deviceId}, ${label}, ${now}, ${now}, NULL, NULL, NULL)`;
+        INSERT INTO live_writers (user_id, device_id, device_label, claimed_at, last_seen_at, handoff_until, transfer_prepared_at, lost_device_ack_at, writer_kind, cloud_edit_count)
+        VALUES (${userId}, ${deviceId}, ${label}, ${now}, ${now}, NULL, NULL, NULL, 'device', 0)`;
       return { claimed: true, status: "first" as const };
     }
     const open = handoffOpen(row, now);
+    if (kindOf(row) === "cloud" && !open) {
+      throw new NotLiveWriter("Cloud is the live writer. On the web: Hand back, then sync this device to claim.");
+    }
     if (open) {
-      if (row.device_id === deviceId) {
+      if (kindOf(row) !== "cloud" && row.device_id === deviceId) {
         throw new NotLiveWriter("Hand off is open. Cancel Hand off on the web to keep writing from this device.");
       }
+      if (materialize) await materialize(tx as unknown as Sql, userId);
       await tx`
         UPDATE live_writers
         SET device_id = ${deviceId}, device_label = ${label || shortId(deviceId)}, claimed_at = ${now}, last_seen_at = ${now},
-            handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL
+            handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL,
+            writer_kind = 'device', cloud_edit_count = 0
         WHERE user_id = ${userId}`;
       return { claimed: true, status: "claimed" as const };
     }
@@ -253,11 +338,15 @@ export async function assertCanPush(
   now = Date.now(),
 ): Promise<void> {
   if (!userId) return;
+  await ensureCloudWriter(sql);
   const row = await load(sql, userId);
   if (!row) {
     if (!deviceId) throw new NotLiveWriter("device_id is required to become the live writer.");
     await claimWriter(sql, userId, deviceId, "", now);
     return;
+  }
+  if (kindOf(row) === "cloud") {
+    throw new NotLiveWriter("Cloud is the live writer. Devices cannot push until a Boox claims after Hand back.");
   }
   if (handoffOpen(row, now)) {
     throw new NotLiveWriter("Hand off is open. Sign in on the new device (or cancel Hand off on the web).");
@@ -266,6 +355,13 @@ export async function assertCanPush(
     throw new NotLiveWriter("This device is not the live writer. Prepare transfer, then Hand off on the web.");
   }
   await sql`UPDATE live_writers SET last_seen_at = ${now} WHERE user_id = ${userId}`;
+}
+
+export async function assertCloudLive(sql: Sql, userId: string, now = Date.now()): Promise<void> {
+  const row = await load(sql, userId);
+  if (!row || kindOf(row) !== "cloud" || handoffOpen(row, now)) {
+    throw new NotLiveWriter("Cloud is not the live writer. Hand off on the web before deleting or reordering pages.");
+  }
 }
 
 export async function upsertUser(sql: Sql, user: GoogleUser, now = Date.now()) {

@@ -161,6 +161,9 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         @Override public boolean allowRemoteInkAdopt() {
             return RoomBoardRepository.this.allowRemoteInkAdopt();
         }
+        @Override public boolean claimAdopt() {
+            return RoomBoardRepository.this.inkPullPolicy() == SyncStore.InkPullPolicy.CLAIM_ADOPT;
+        }
         @Override
         public void bindPaperToBoards(String sheetId, NotebookPaper paper) {
             for (Board board : cache.values()) {

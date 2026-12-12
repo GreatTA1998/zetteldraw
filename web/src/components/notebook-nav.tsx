@@ -89,7 +89,7 @@ export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Prop
             <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuGroup>
                 <DropdownMenuLabel className="font-normal text-muted-foreground">
-                  Read-only companion
+                  Companion
                 </DropdownMenuLabel>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />

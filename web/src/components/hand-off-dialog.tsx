@@ -42,11 +42,11 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
     fetcher,
     { refreshInterval: open ? 8_000 : 0 },
   );
-  const [busy, setBusy] = useState<"hand-off" | "cancel" | "lost-device" | null>(null);
+  const [busy, setBusy] = useState<"hand-off" | "cancel" | "lost-device" | "hand-back" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmLost, setConfirmLost] = useState(false);
 
-  async function run(action: "hand-off" | "cancel" | "lost-device") {
+  async function run(action: "hand-off" | "cancel" | "lost-device" | "hand-back") {
     setBusy(action);
     setActionError(null);
     try {
@@ -55,7 +55,9 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
           ? await api.handOffWriter()
           : action === "cancel"
             ? await api.cancelHandOff()
-            : await api.ackLostDevice();
+            : action === "hand-back"
+              ? await api.handBackWriter()
+              : await api.ackLostDevice();
       await mutate(next, { revalidate: false });
       if (action === "lost-device") setConfirmLost(false);
     } catch (err) {
@@ -106,13 +108,13 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
         ) : null}
 
         <DialogFooter className="sm:justify-between">
-          {data?.state === "handoff_open" ? (
+          {data?.state === "handoff_open" || data?.can_cancel_cloud ? (
             <Button
               variant="outline"
               disabled={busy !== null}
               onClick={() => run("cancel")}
             >
-              {busy === "cancel" ? "Cancelling…" : "Cancel Hand off"}
+              {busy === "cancel" ? "Cancelling…" : data?.state === "cloud_live" ? "Cancel — return lease to Boox" : "Cancel Hand off"}
             </Button>
           ) : (
             <span className="text-xs text-muted-foreground">
@@ -125,6 +127,11 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
               onClick={() => run("hand-off")}
             >
               {busy === "hand-off" ? "Opening…" : "Hand off"}
+            </Button>
+          )}
+          {data?.can_hand_back && (
+            <Button disabled={busy !== null} onClick={() => run("hand-back")}>
+              {busy === "hand-back" ? "Opening…" : "Hand back to a Boox"}
             </Button>
           )}
         </DialogFooter>
@@ -152,6 +159,15 @@ function Steps({ status }: { status: WriterStatus }) {
       </ol>
     );
   }
+  if (status.state === "cloud_live") {
+    return (
+      <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+        <li>Cloud is the only writer. Devices stay read-only.</li>
+        <li>Delete or drag pages on this site. Ink itself stays read-only.</li>
+        <li>To give writing back: Hand back, then sign in on the Boox and wait for sync.</li>
+      </ol>
+    );
+  }
   if (status.state === "handoff_open") {
     return (
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
@@ -170,11 +186,10 @@ function Steps({ status }: { status: WriterStatus }) {
       </li>
       <li>
         When this page shows transfer prepared + backup ready, tap{" "}
-        <span className="text-foreground">Hand off</span> — the old Boox can no longer upload.
+        <span className="text-foreground">Hand off</span> — the cloud becomes the live writer and every Boox is read-only.
       </li>
       <li>
-        Install Play (or the new tip), sign in with the same Google account, wait for sync. The new
-        device claims live writer automatically.
+        Organize on the web if you want. To write on a Boox again, Hand back, then sign in on that device and wait for sync.
       </li>
     </ol>
   );
@@ -241,6 +256,7 @@ function StatusBlock({ status }: { status: WriterStatus }) {
   return (
     <div className={cn("rounded-lg border px-3 py-2.5 text-sm", tone)}>
       <p className="font-medium text-foreground">
+        {status.state === "cloud_live" && "Source of truth: Cloud"}
         {status.state === "none" && "No live device yet"}
         {status.state === "live" &&
           (status.transfer_prepared

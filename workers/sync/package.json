@@ -8,6 +8,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "fractional-indexing": "^4.0.0",
     "jose": "^5.9.6",
     "postgres": "^3.4.5"
   },

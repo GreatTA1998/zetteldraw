@@ -153,5 +153,6 @@ describe("web is read-only", () => {
   it("refuses rename and move", async () => {
     expect((await call("PATCH", `/web/notebooks/${notebookA}`, { title: "nope" })).status).toBe(405);
     expect((await call("POST", `/web/pages/${pages[0]}/move`, { notebook_id: notebookB })).status).toBe(405);
+    expect((await call("POST", `/web/pages/${pages[0]}/delete`, {})).status).toBe(403);
   });
 });
