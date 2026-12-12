@@ -347,7 +347,7 @@ function notebookParam(raw: string): string | null {
 }
 
 export async function listNotebooks(
-  pool: pg.Pool,
+  pool: pg.Pool | pg.PoolClient,
   scope: SyncScope,
   storage?: InkStorage,
 ): Promise<WebNotebook[]> {
@@ -443,7 +443,7 @@ async function pagesIn(
 }
 
 export async function listPages(
-  pool: pg.Pool,
+  pool: pg.Pool | pg.PoolClient,
   rawNotebookId: string,
   scope: SyncScope,
   storage?: InkStorage,
@@ -602,6 +602,20 @@ async function notebookInkHash(
   return log.ink_hash;
 }
 
+/** One client, 8s statement cap, 2s lock cap. Reads fail instead of queueing behind a lock. */
+async function withWebRead<T>(pool: pg.Pool, fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query("SET statement_timeout TO 8000");
+    await db.query("SET lock_timeout TO 2000");
+    return await fn(db);
+  } finally {
+    await db.query("RESET statement_timeout").catch(() => {});
+    await db.query("RESET lock_timeout").catch(() => {});
+    db.release();
+  }
+}
+
 export function registerWebRoutes(
   app: FastifyInstance,
   pool: pg.Pool,
@@ -609,12 +623,12 @@ export function registerWebRoutes(
   storage?: InkStorage,
 ): void {
   app.get("/web/notebooks", async (req) => ({
-    notebooks: await listNotebooks(pool, scopeOf(req), storage),
+    notebooks: await withWebRead(pool, (db) => listNotebooks(db, scopeOf(req), storage)),
   }));
 
   app.get<{ Params: { id: string }; Querystring: { links?: string } }>("/web/notebooks/:id/pages", async (req) => ({
     notebook_id: req.params.id,
-    pages: await listPages(pool, req.params.id, scopeOf(req), storage, req.query.links !== "0"),
+    pages: await withWebRead(pool, (db) => listPages(db, req.params.id, scopeOf(req), storage, req.query.links !== "0")),
     ink_url: `/web/notebooks/${req.params.id}/ink`,
   }));
 
