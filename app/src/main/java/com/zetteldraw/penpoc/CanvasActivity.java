@@ -180,6 +180,7 @@ public final class CanvasActivity extends Activity {
     private PageInkView inkView;
     private PageScroller scroller;
     private LinearLayout pageColumn;
+    private TextView sotBanner;
     /** Full-width control under the last real page (or alone when empty). */
     private Button createPageButton;
     private ImageButton scratchpadTab;
@@ -270,6 +271,13 @@ public final class CanvasActivity extends Activity {
         topBar.setBackgroundColor(Color.WHITE);
         topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         column.addView(topBar, matchWrap());
+        sotBanner = new TextView(this);
+        sotBanner.setTextColor(Color.BLACK);
+        sotBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sotBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
+        sotBanner.setBackgroundColor(Color.rgb(0xEE, 0xEE, 0xEE));
+        sotBanner.setVisibility(View.GONE);
+        column.addView(sotBanner, matchWrap());
         column.addView(rule(), ruleLp());
 
         drawingArea = new FrameLayout(this) {
@@ -325,6 +333,9 @@ public final class CanvasActivity extends Activity {
         inkView.setListener(new PageInkView.Listener() {
             @Override
             public void onPageChanged(Board page) {
+                if (nonWriterFrozen()) {
+                    return;
+                }
                 // New ink ends the delete Undo window: Undo would otherwise
                 // restore the pre-tear sheet and drop this edit.
                 commitDeleteUndo();
@@ -496,6 +507,8 @@ public final class CanvasActivity extends Activity {
     protected void onResume() {
         super.onResume();
         inkView.resumeLive();
+        refreshWriterLease();
+        applySotChrome();
     }
 
     @Override
@@ -1397,7 +1410,7 @@ public final class CanvasActivity extends Activity {
         }
         pageColumn.addView(createPageButton, createLp);
         createPageButton.setEnabled(!editsBlocked());
-        createPageButton.setVisibility(restoreFrozen() ? View.GONE : View.VISIBLE);
+        createPageButton.setVisibility(restoreFrozen() || nonWriterFrozen() ? View.GONE : View.VISIBLE);
         inkView.setPages(pages, heights, gap, toScroll(targetScrollY));
         pendingScrollY = Math.max(0, targetScrollY);
         pageColumn.requestLayout();
@@ -1766,6 +1779,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void confirmLinking() {
+        if (editsBlocked()) {
+            return;
+        }
         PageSlot front = frontSlot();
         if (linkSourceId == null || front == null || front.page.id.equals(linkSourceId)) {
             refreshModeBar();
@@ -2400,6 +2416,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void confirmWipe(PageSlot slot) {
+        if (editsBlocked()) {
+            return;
+        }
         LinearLayout box = panel();
         box.addView(panelText(getString(R.string.wipe_page_title), 15));
         box.addView(panelText(getString(R.string.wipe_page_body), 13));
@@ -2414,6 +2433,9 @@ public final class CanvasActivity extends Activity {
      * the main thread (the v171–v188 delete freeze).
      */
     private void deletePage(PageSlot slot) {
+        if (editsBlocked()) {
+            return;
+        }
         String pageId = slot.page.id;
         int index = slots.indexOf(slot);
         dismissOverlay();
@@ -2483,6 +2505,9 @@ public final class CanvasActivity extends Activity {
 
     /** Archive flag only — parent pointer stays; default hierarchy hides the row. */
     private void setNotebookArchived(String id, boolean archived) {
+        if (editsBlocked()) {
+            return;
+        }
         dismissOverlay();
         repository.setNotebookArchived(id, archived);
         rebuildNotebookTabs(repository.notebooks());
@@ -2521,7 +2546,7 @@ public final class CanvasActivity extends Activity {
      * descendants omitted.
      */
     private void showPlaceUnderMenu(String notebookId) {
-        if (notebookId == null || notebookById(notebookId) == null) {
+        if (editsBlocked() || notebookId == null || notebookById(notebookId) == null) {
             return;
         }
         showNotebookHierarchyMenu(subtreeIds(notebookId), false, null,
@@ -2534,6 +2559,9 @@ public final class CanvasActivity extends Activity {
      * refusal leaves every notebook where it was; the tabs reread the truth.
      */
     private void placeNotebook(String notebookId, String parentId, String beforeId) {
+        if (editsBlocked()) {
+            return;
+        }
         if (!repository.placeNotebook(notebookId, parentId, beforeId)) {
             showFeedback(getString(R.string.place_failed));
         }
@@ -2882,6 +2910,9 @@ public final class CanvasActivity extends Activity {
      * {@code parentId} null = top-level; omit {@code moveAfter} for create/rename only.
      */
     private void showNameForm(String id, View anchor, String parentId, PageSlot moveAfter) {
+        if (editsBlocked()) {
+            return;
+        }
         LinearLayout form = panel();
         form.addView(panelText(getString(id == null ? R.string.new_notebook : R.string.rename_notebook), 15));
         EditText name = new EditText(this);
@@ -2902,6 +2933,9 @@ public final class CanvasActivity extends Activity {
         Runnable submit = () -> {
             String text = name.getText().toString();
             if (text.trim().isEmpty()) {
+                return;
+            }
+            if (editsBlocked()) {
                 return;
             }
             dismissOverlay();
@@ -2946,6 +2980,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void confirmDelete(String id, View anchor) {
+        if (editsBlocked()) {
+            return;
+        }
         // pages() is Ready-only; ensure so the count is real.
         repository.ensureSheet(id, createPageWidth(), pageHeight > 0 ? pageHeight : 800);
         int pages = repository.pages(id).size();
@@ -3146,7 +3183,8 @@ public final class CanvasActivity extends Activity {
         }
         // Empty/unseeded signed-in device: explicit Retry restore (no Sync now on Play).
         boolean needsRestore = config.hasGoogleAccount() && !sessionExpired
-                && (restoreFrozen() || lastOk <= 0);
+                && (restoreFrozen() || (lastOk <= 0
+                && ZettelData.repository(this).pullCursor() == 0L));
         if (needsRestore) {
             Button retryRestore = settingsFooterLink(footer, getString(R.string.settings_retry_restore), gap);
             onTap(retryRestore, v -> {
@@ -3383,17 +3421,19 @@ public final class CanvasActivity extends Activity {
                             }
                         }));
                 if (r.blockedAsNonWriter) {
-                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
+                    SyncConfig.noteLease(CanvasActivity.this, false, r.writerBlockMessage,
+                            r.sotLabel, r.sotSince);
                     LaunchLog.mark("cloud restore pull-ok blocked: " + r.writerBlockMessage);
                     runOnUiThread(() -> {
                         exitRestoreShell();
+                        applySotChrome();
                         showRestoreFailure(
                                 SyncUserCopy.restoreWriterBlock(this, r.writerBlockMessage),
                                 SyncUserCopy.restoreNextStepForBlock(this),
                                 () -> startCloudRestore(signInMsg));
                     });
                 } else {
-                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, "");
+                    SyncConfig.noteLease(CanvasActivity.this, true, "", r.sotLabel, r.sotSince);
                     int notebooks = r.restoreNotebooks;
                     int pages = r.restorePages;
                     long at = System.currentTimeMillis();
@@ -3430,8 +3470,66 @@ public final class CanvasActivity extends Activity {
         return repository.isRestoring();
     }
 
+    /** Signed-in copy that lost the writer lease. Local library stays viewable. */
+    private boolean nonWriterFrozen() {
+        SyncConfig cfg = SyncConfig.load(this);
+        return cfg.hasGoogleAccount()
+                && !SyncConfig.liveWriter(this)
+                && !SyncConfig.writerBlockMessage(this).isEmpty()
+                && !restoreFrozen();
+    }
+
     private boolean editsBlocked() {
-        return loading() || restoreFrozen();
+        return loading() || restoreFrozen() || nonWriterFrozen();
+    }
+
+    private void applySotChrome() {
+        SyncConfig cfg = SyncConfig.load(this);
+        boolean signed = cfg.hasGoogleAccount() && !SyncConfig.sessionExpired(this);
+        if (!signed) {
+            sotBanner.setVisibility(View.GONE);
+            if (!restoreFrozen()) {
+                inkView.release(PageInkView.Hold.RESTORING);
+            }
+            return;
+        }
+        boolean live = SyncConfig.liveWriter(this) && SyncConfig.writerBlockMessage(this).isEmpty();
+        sotBanner.setText(SyncUserCopy.sotBanner(this, live, SyncConfig.sotLabel(this),
+                SyncConfig.sotSince(this)));
+        sotBanner.setVisibility(View.VISIBLE);
+        if (restoreFrozen()) {
+            return;
+        }
+        if (nonWriterFrozen()) {
+            inkView.hold(PageInkView.Hold.RESTORING);
+            createPageButton.setVisibility(View.GONE);
+        } else {
+            inkView.release(PageInkView.Hold.RESTORING);
+        }
+    }
+
+    private void refreshWriterLease() {
+        SyncConfig cfg = SyncConfig.load(this);
+        if (!cfg.enabled() || cfg.accessToken().isEmpty()) {
+            return;
+        }
+        UiExecutors.loader.execute(() -> {
+            try {
+                SyncClient client = new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION);
+                org.json.JSONObject w = client.writerStatus();
+                String liveId = w.optString("device_id", "");
+                boolean live = cfg.deviceId().equals(liveId);
+                String block = live ? "" : "This device is not the live writer.";
+                SyncConfig.noteLease(CanvasActivity.this, live, block,
+                        w.optString("device_label", ""), w.optLong("claimed_at", 0L));
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) {
+                        applySotChrome();
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     /**
@@ -3444,7 +3542,7 @@ public final class CanvasActivity extends Activity {
             return;
         }
         SyncStore store = ZettelData.repository(this);
-        if (!store.isRestoring() && store.lastSyncedAt() == 0L) {
+        if (!store.isRestoring() && store.lastSyncedAt() == 0L && store.pullCursor() == 0L) {
             store.setRestoring(true);
         }
     }
@@ -3632,7 +3730,8 @@ public final class CanvasActivity extends Activity {
                         settingsProgress(statusLine, generation, line));
                 if (r.blockedAsNonWriter) {
                     blocked = true;
-                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
+                    SyncConfig.noteLease(CanvasActivity.this, false, r.writerBlockMessage,
+                            r.sotLabel, r.sotSince);
                     err = getString(R.string.settings_not_live_writer);
                 }
             } catch (SyncClient.SessionExpired e) {
@@ -3935,6 +4034,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void wipe(PageSlot slot) {
+        if (editsBlocked()) {
+            return;
+        }
         commitDeleteUndo();
         repository.wipePage(slot.page.id);
         inkView.invalidatePage(slot.page.id);

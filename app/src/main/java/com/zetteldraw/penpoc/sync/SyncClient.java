@@ -271,6 +271,11 @@ public final class SyncClient {
         return postDevice("/sync/claim-writer", deviceId, deviceLabel);
     }
 
+    /** Current source-of-truth device (label + claimed_at). Same Google bearer as sync. */
+    public JSONObject writerStatus() throws IOException {
+        return request("GET", "/web/writer", null);
+    }
+
     /**
      * Live Boox: after outbox is empty, mark transfer prepared so web Hand off unlocks.
      * Server also requires cloud backup-status ready.
