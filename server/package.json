@@ -8,13 +8,14 @@
     "node": ">=22"
   },
   "scripts": {
-    "prebuild": "npm run build --prefix ../shared/sync",
+    "prebuild": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "predev": "npm run build --prefix ../shared/sync",
+    "predev": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
     "dev": "tsx watch src/index.ts",
+    "pretypecheck": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pretest": "npm run build --prefix ../shared/sync",
+    "pretest": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
     "test": "vitest run test/unit",
     "test:integration": "bash scripts/integration.sh",
     "smoke:prod": "bash scripts/smoke-sync-prod.sh"

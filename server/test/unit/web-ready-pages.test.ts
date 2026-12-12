@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type pg from "pg";
+import { POOL_MAX } from "../../src/db.js";
 import { listPages, listNotebooks, placesOf } from "../../src/web.js";
 import { MissingBlobError, type InkStorage } from "../../src/storage.js";
 import { readSliceIndex } from "../../src/zdl.js";
@@ -95,7 +96,7 @@ describe("web Ready page list", () => {
     expect(queries.some((q) => q.includes("FROM boards"))).toBe(false);
   });
 
-  it("fills page_count from Ready only (no boards JOIN)", async () => {
+  it("lists notebooks with one notebook_logs query and zero blob downloads", async () => {
     const notebookId = "11111111-1111-1111-1111-111111111111";
     const pageId = "22222222-2222-2222-2222-222222222222";
     const hash = "cd".repeat(32);
@@ -103,6 +104,7 @@ describe("web Ready page list", () => {
 
     let boardQueries = 0;
     let logQueries = 0;
+    let blobGets = 0;
     const pool = {
       query: async (sql: string) => {
         if (sql.includes("FROM boards")) {
@@ -128,9 +130,6 @@ describe("web Ready page list", () => {
         }
         if (sql.includes("FROM notebook_logs")) {
           logQueries++;
-          if (sql.includes("l.notebook_id IS NULL")) {
-            return { rows: [] };
-          }
           return {
             rows: [
               {
@@ -155,15 +154,20 @@ describe("web Ready page list", () => {
     const storage: InkStorage = {
       has: async () => true,
       put: async () => {},
-      get: async () => bytes,
+      get: async () => {
+        blobGets++;
+        return bytes;
+      },
     };
 
     const notebooks = await listNotebooks(pool, { kind: "user", userId: "u1" }, storage);
     const art = notebooks.find((n) => n.id === notebookId);
-    expect(art?.page_count).toBe(1);
+    expect(art?.page_count).toBe(-1);
     expect(art?.last_edited_at).toBe(9);
-    expect(logQueries).toBeGreaterThan(0);
+    expect(logQueries).toBe(1);
+    expect(blobGets).toBe(0);
     expect(boardQueries).toBe(0);
+    expect(POOL_MAX).toBeLessThanOrEqual(4);
   });
 
   it("placesOf resolves page ids from Ready logs only", async () => {

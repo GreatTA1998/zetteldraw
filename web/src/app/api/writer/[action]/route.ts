@@ -33,6 +33,7 @@ export async function POST(request: NextRequest, ctx: Ctx) {
       },
       body: "{}",
       cache: "no-store",
+      signal: AbortSignal.timeout(90_000),
     });
   } catch {
     return Response.json({ error: "server_unreachable" }, { status: 502 });

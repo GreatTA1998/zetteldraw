@@ -12,15 +12,14 @@
   },
   "files": ["dist"],
   "scripts": {
-    "prebuild": "npm run build --prefix ../zdl",
+    "prebuild": "tsc -p ../zdl/tsconfig.json",
     "build": "tsc -p tsconfig.json",
+    "pretypecheck": "tsc -p ../zdl/tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && vitest run"
   },
-  "dependencies": {
-    "@zetteldraw/zdl": "file:../zdl"
-  },
   "devDependencies": {
+    "@zetteldraw/zdl": "file:../zdl",
     "typescript": "^5.9.3",
     "vitest": "^5.0.2"
   }

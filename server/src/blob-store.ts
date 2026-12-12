@@ -22,6 +22,7 @@ export interface BlobStore {
   has(hash: string): Promise<boolean>;
   put(hash: string, bytes: Uint8Array): Promise<PutResult>;
   get(hash: string): Promise<Uint8Array>;
+  size?(hash: string): Promise<number>;
 }
 
 export class MemoryBlobStore implements BlobStore {
@@ -43,6 +44,12 @@ export class MemoryBlobStore implements BlobStore {
     const b = this.map.get(hash);
     if (!b) throw new MissingBlobError(hash);
     return b;
+  }
+
+  async size(hash: string): Promise<number> {
+    const b = this.map.get(hash);
+    if (!b) throw new MissingBlobError(hash);
+    return b.byteLength;
   }
 }
 
@@ -97,6 +104,16 @@ export class WorkerHttpBlobStore implements BlobStore {
     if (!res.ok) throw new Error(`ink GET ${hash} -> ${res.status}`);
     return new Uint8Array(await res.arrayBuffer());
   }
+
+  async size(hash: string): Promise<number> {
+    assertHash(hash);
+    const res = await fetch(this.url(hash), { method: "HEAD", headers: this.headers() });
+    if (res.status === 404) throw new MissingBlobError(hash);
+    if (!res.ok) throw new Error(`ink HEAD ${hash} -> ${res.status}`);
+    const len = Number(res.headers.get("content-length"));
+    if (Number.isFinite(len) && len >= 0) return len;
+    return (await this.get(hash)).byteLength;
+  }
 }
 
 /** Minimal R2 surface (Workers binding or test fake). */
@@ -134,6 +151,14 @@ export class R2BlobStore implements BlobStore {
     const obj = await this.bucket.get(inkKey(hash));
     if (!obj) throw new MissingBlobError(hash);
     return new Uint8Array(await obj.arrayBuffer());
+  }
+
+  async size(hash: string): Promise<number> {
+    assertHash(hash);
+    const head = (await this.bucket.head(inkKey(hash))) as { size?: number } | null;
+    if (!head) throw new MissingBlobError(hash);
+    if (typeof head.size === "number") return head.size;
+    return (await this.get(hash)).byteLength;
   }
 }
 

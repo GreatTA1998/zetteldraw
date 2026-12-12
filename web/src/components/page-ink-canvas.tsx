@@ -39,7 +39,13 @@ function replayOffThread(bytes: ArrayBuffer): Promise<ZdlPaper> {
 
 async function fetchInk(inkUrl: string): Promise<ArrayBuffer> {
   // no-cache stores the body and revalidates with the ETag, so an unchanged log is a 304.
-  const res = await fetch(inkUrl, { cache: "no-cache" });
+  const timeout = AbortSignal.timeout(90_000);
+  let res: Response;
+  try {
+    res = await fetch(inkUrl, { cache: "no-cache", signal: timeout });
+  } catch {
+    throw new Error(timeout.aborted ? "Ink did not load in time" : "Ink fetch failed");
+  }
   if (!res.ok) {
     throw new Error(res.status === 404 ? "Ink log missing" : `Ink fetch failed (${res.status})`);
   }

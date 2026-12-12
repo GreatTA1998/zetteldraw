@@ -6,11 +6,13 @@ import type { SqlClient, SqlRunner } from "@zetteldraw/sync";
 // bigint columns are epoch millis and revs; both fit in a JS number.
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 
+/** Session pooler allows 15 clients. Worker postgres.js holds up to 4–7 idle backends. */
+export const POOL_MAX = 4;
+
 export function createPool(databaseUrl: string, caCert?: string): pg.Pool {
   return new pg.Pool({
     connectionString: databaseUrl,
-    // Keep total connections (Render 6 + Worker 4 = 10) safely under Supabase Session Pooler's 15-conn cap.
-    max: 6,
+    max: POOL_MAX,
     ...(caCert ? { ssl: { ca: caCert, rejectUnauthorized: true } } : {}),
   });
 }

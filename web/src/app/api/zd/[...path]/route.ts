@@ -7,7 +7,9 @@ import { accessToken, serverUrl } from "@/lib/server-config";
  * strictly read-only.
  */
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
+// Do not forward content-length: fetch decodes br/gzip and leaves the compressed length.
 const PASS_HEADERS = ["content-type", "cache-control", "etag"];
+const UPSTREAM_TIMEOUT_MS = 90_000;
 const PAGE_WRITE = /^pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder)$/;
 
 type Ctx = { params: Promise<{ path: string[] }> };
@@ -39,6 +41,7 @@ async function forward(request: NextRequest, ctx: Ctx, method: string, body?: st
       headers: headersOut,
       body,
       cache: "no-store",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch {
     return Response.json({ error: "server_unreachable" }, { status: 502 });

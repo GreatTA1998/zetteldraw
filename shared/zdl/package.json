@@ -14,7 +14,6 @@
   "files": ["dist", "versions.json", "testdata"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "npm run build",
     "test": "npm run build && vitest run"
   },
   "devDependencies": {

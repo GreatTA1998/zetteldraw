@@ -33,8 +33,7 @@ export default function TransferPage() {
           <Link href="/" className="underline underline-offset-2">
             web companion
           </Link>
-          , sign in with the same Google account, then Settings →{" "}
-          <strong className="font-medium">Move to a new device</strong> →{" "}
+          , sign in with the same Google account, then tap{" "}
           <strong className="font-medium">Hand off</strong>.
         </li>
         <li>Install Zetteldraw on the new Boox, sign in, wait for sync to finish, then confirm ink.</li>
@@ -53,7 +52,7 @@ export default function TransferPage() {
       <section className="mt-8 space-y-3">
         <h2 className="text-base font-semibold">Old device is gone</h2>
         <p>
-          On the computer companion: Settings → Move to a new device →{" "}
+          On the computer companion: tap Hand off, then{" "}
           <em>I no longer have the old device</em> (confirm). That path skips Prepare transfer.
         </p>
       </section>

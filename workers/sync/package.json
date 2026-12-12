@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "precheck": "npm run build --prefix ../../shared/sync",
+    "precheck": "tsc -p ../../shared/zdl/tsconfig.json && tsc -p ../../shared/sync/tsconfig.json",
     "check": "tsc --noEmit",
     "test": "node --experimental-strip-types src/blob-stream.test.ts",
+    "predeploy": "tsc -p ../../shared/zdl/tsconfig.json && tsc -p ../../shared/sync/tsconfig.json",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

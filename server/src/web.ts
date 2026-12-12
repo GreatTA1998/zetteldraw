@@ -370,43 +370,44 @@ export async function listNotebooks(
     params,
   );
 
-  const readyMeta = async (
-    notebookId: string | null,
-  ): Promise<{ page_count: number; last_edited_at: number | null }> => {
-    if (!storage) {
-      return { page_count: 0, last_edited_at: null };
+  // One checkout: Promise.all over readyLogForNotebook opens a pool client per notebook and hits the session pooler cap.
+  const readyByNotebook = new Map<string | null, { page_count: number; last_edited_at: number | null }>();
+  if (storage) {
+    const { sql: logSql, params: logParams } = logOwnSql(scope);
+    const logs = await pool.query<LogRow>(
+      `SELECT DISTINCT ON (l.notebook_id) l.*
+       FROM notebook_logs l
+       WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${logSql}
+       ORDER BY l.notebook_id, l.updated_at DESC, l.rev DESC`,
+      logParams,
+    );
+    for (const log of logs.rows) {
+      if (!log.ink_hash) continue;
+      const cached = sliceIndexByHash.get(log.ink_hash);
+      readyByNotebook.set(log.notebook_id, {
+        page_count: cached ? cached.length : -1,
+        last_edited_at: log.updated_at,
+      });
     }
-    const log = await readyLogForNotebook(pool, notebookId, scope);
-    if (!log?.ink_hash) {
-      return { page_count: 0, last_edited_at: null };
-    }
-    const pages = await pagesFromReadyLog(storage, log, notebookId);
-    if (!pages) {
-      return { page_count: 0, last_edited_at: null };
-    }
-    return {
-      page_count: pages.length,
-      last_edited_at: log.updated_at,
-    };
-  };
+  }
+  const readyMeta = (notebookId: string | null) =>
+    readyByNotebook.get(notebookId) ?? { page_count: 0, last_edited_at: null };
 
-  const scratchReady = await readyMeta(null);
-  const notebookRows = await Promise.all(
-    notebooks.rows.map(async (n) => {
-      const ready = await readyMeta(n.id);
-      return {
-        id: n.id,
-        kind: "notebook" as const,
-        title: n.title,
-        position: n.position,
-        parent_id: n.parent_id,
-        page_count: ready.page_count,
-        last_edited_at: ready.last_edited_at,
-        updated_at: n.updated_at,
-        rev: n.rev,
-      };
-    }),
-  );
+  const scratchReady = readyMeta(null);
+  const notebookRows = notebooks.rows.map((n) => {
+    const ready = readyMeta(n.id);
+    return {
+      id: n.id,
+      kind: "notebook" as const,
+      title: n.title,
+      position: n.position,
+      parent_id: n.parent_id,
+      page_count: ready.page_count,
+      last_edited_at: ready.last_edited_at,
+      updated_at: n.updated_at,
+      rev: n.rev,
+    };
+  });
 
   return [
     {
@@ -458,12 +459,16 @@ export async function listPages(
   rawNotebookId: string,
   scope: SyncScope,
   storage?: InkStorage,
+  includeLinks = true,
 ): Promise<WebPage[]> {
   const notebookId = notebookParam(rawNotebookId);
   if (notebookId !== null) {
     await liveNotebook(pool, notebookId, scope);
   }
   const rows = await pagesIn(pool, notebookId, scope, storage);
+  if (!includeLinks) {
+    return rows.map((row) => toPage(row));
+  }
   const links = await linksForPages(
     pool,
     rows.map((r) => r.id),
@@ -499,13 +504,12 @@ export function backupStatus(
   return sharedBackupStatus(pgSqlRunner(pool), asSharedBlobStore(storage), scope);
 }
 
-/** Serve Ready {@code .zdl} bytes for client canvas replay. */
-async function notebookInkBytes(
+/** Ready log hash for a notebook. Bytes are fetched only on cache-miss GET. */
+async function notebookInkHash(
   pool: pg.Pool,
   rawNotebookId: string,
   scope: SyncScope,
-  storage: InkStorage,
-): Promise<Buffer> {
+): Promise<string> {
   const notebookId = rawNotebookId === SCRATCHPAD ? null : rawNotebookId;
   if (notebookId !== null) {
     if (!UUID.test(notebookId)) {
@@ -517,14 +521,7 @@ async function notebookInkBytes(
   if (!log?.ink_hash) {
     throw new NotFound("ink log not found");
   }
-  try {
-    return await storage.get(log.ink_hash);
-  } catch (err) {
-    if (err instanceof MissingBlobError || (err instanceof Error && /missing object/.test(err.message))) {
-      throw new NotFound("ink log blob missing");
-    }
-    throw err;
-  }
+  return log.ink_hash;
 }
 
 export function registerWebRoutes(
@@ -537,9 +534,9 @@ export function registerWebRoutes(
     notebooks: await listNotebooks(pool, scopeOf(req), storage),
   }));
 
-  app.get<{ Params: { id: string } }>("/web/notebooks/:id/pages", async (req) => ({
+  app.get<{ Params: { id: string }; Querystring: { links?: string } }>("/web/notebooks/:id/pages", async (req) => ({
     notebook_id: req.params.id,
-    pages: await listPages(pool, req.params.id, scopeOf(req), storage),
+    pages: await listPages(pool, req.params.id, scopeOf(req), storage, req.query.links !== "0"),
     ink_url: `/web/notebooks/${req.params.id}/ink`,
   }));
 
@@ -548,13 +545,38 @@ export function registerWebRoutes(
   );
 
   if (storage) {
-    app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", async (req, reply) => {
-      const bytes = await notebookInkBytes(pool, req.params.id, scopeOf(req), storage);
-      return reply
-        .header("content-type", "application/octet-stream")
-        .header("cache-control", "private, max-age=60")
-        .send(bytes);
-    });
+    const sendInk = async (
+      req: { params: { id: string }; method: string; headers: { "if-none-match"?: string } },
+      reply: {
+        header: (k: string, v: string) => unknown;
+        code: (n: number) => { send: (b?: unknown) => unknown };
+        send: (b?: unknown) => unknown;
+      },
+    ) => {
+      const hash = await notebookInkHash(pool, req.params.id, scopeOf(req as never));
+      const etag = `"${hash}"`;
+      reply.header("content-type", "application/octet-stream");
+      reply.header("cache-control", "private, max-age=60");
+      reply.header("etag", etag);
+      if (req.headers["if-none-match"] === etag) {
+        return reply.code(304).send();
+      }
+      try {
+        if (req.method === "HEAD") {
+          const bytes = storage.size ? await storage.size(hash) : (await storage.get(hash)).length;
+          reply.header("content-length", String(bytes));
+          return reply.send();
+        }
+        return reply.send(await storage.get(hash));
+      } catch (err) {
+        if (err instanceof MissingBlobError || (err instanceof Error && /missing object/.test(err.message))) {
+          throw new NotFound("ink log blob missing");
+        }
+        throw err;
+      }
+    };
+    app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", { exposeHeadRoute: false }, sendInk as never);
+    app.head<{ Params: { id: string } }>("/web/notebooks/:id/ink", sendInk as never);
 
     app.get("/web/backup-status", async (req) => backupStatus(pool, storage, scopeOf(req)));
 
@@ -657,6 +679,6 @@ export function registerWebRoutes(
   );
 
   app.post("/web/pages/:id/move", async (_req, reply) =>
-    reply.code(405).send({ error: "read_only", message: "The web companion cannot move or reorder pages." }),
+    reply.code(405).send({ error: "read_only", message: "The web companion cannot move pages between notebooks." }),
   );
 }

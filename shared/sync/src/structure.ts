@@ -5,7 +5,7 @@
  * to avoid buffering large blobs in Worker isolate RAM.
  */
 
-import { encodeCompact, materializePages, readSliceIndex, replayZdl } from "@zetteldraw/zdl";
+import { encodeCompact, materializePages, readSliceIndex, replayZdl } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserLock } from "./lease.js";
 import { recordLogVersionTx } from "./sync-core.js";
 import {

@@ -3,14 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "npm run build --prefix ../shared/zdl",
+    "predev": "tsc -p ../shared/zdl/tsconfig.json",
     "dev": "next dev -p 43917",
-    "prebuild": "npm run build --prefix ../shared/zdl",
+    "prebuild": "tsc -p ../shared/zdl/tsconfig.json",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p ${PORT:-43917}",
     "lint": "eslint",
+    "pretypecheck": "tsc -p ../shared/zdl/tsconfig.json",
     "typecheck": "tsc --noEmit",
-    "pretest": "npm run build --prefix ../shared/zdl",
+    "pretest": "tsc -p ../shared/zdl/tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {

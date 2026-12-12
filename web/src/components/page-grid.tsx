@@ -72,6 +72,7 @@ export const PageCard = memo(function PageCard({
       className="relative"
       draggable={!!onDragPage}
       onDragStart={() => onDragPage?.(page.id)}
+      onDragEnd={() => onDragPage?.("")}
       onDragOver={(e) => {
         if (onDragPage) e.preventDefault();
       }}

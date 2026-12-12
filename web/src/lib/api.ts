@@ -5,6 +5,7 @@ export interface Notebook {
   position: string | null;
   /** Null for Scratchpad and top-level notebooks. Absent on older servers. */
   parent_id?: string | null;
+  /** -1 when the notebook has a Ready log whose page count is not cached yet. */
   page_count: number;
   last_edited_at: number | null;
   updated_at: number | null;
@@ -63,28 +64,47 @@ export function notebookInkUrl(notebookId: string): string {
   return proxied(`/web/notebooks/${notebookId}/ink`)!;
 }
 
+const REQUEST_TIMEOUT_MS = 90_000;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   let res: Response;
   try {
     res = await fetch(path, {
       ...init,
+      signal,
       headers: init?.body ? { "content-type": "application/json" } : undefined,
       cache: "no-store",
     });
   } catch {
-    throw new ApiError(0, "Can't reach the overview server. Check your connection.");
+    throw new ApiError(
+      0,
+      timeout.aborted
+        ? "The library did not answer in time. Try again."
+        : "Can't reach the overview server. Check your connection.",
+    );
   }
-  const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+  const text = await res.text();
+  let body: ({ error?: string; message?: string } & T) | null = null;
+  if (text) {
+    try {
+      body = JSON.parse(text) as { error?: string; message?: string } & T;
+    } catch {
+      if (res.ok) throw new ApiError(res.status, "The library response was incomplete. Try again.");
+    }
+  }
   if (!res.ok) {
     const message =
       res.status === 401
         ? "Sign-in expired or was not accepted. Sign in again."
-        : res.status === 502
+        : res.status === 502 || res.status === 504
           ? "The zetteldraw server is not responding."
           : (body?.message ?? `Request failed (${res.status}).`);
     throw new ApiError(res.status, message);
   }
-  return body as T;
+  if (body === null) throw new ApiError(res.status, "The library response was incomplete. Try again.");
+  return body;
 }
 
 export const fetcher = <T,>(path: string) => request<T>(path);

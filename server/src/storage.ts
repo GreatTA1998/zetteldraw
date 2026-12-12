@@ -15,6 +15,7 @@ export interface InkStorage {
   has(hash: string): Promise<boolean>;
   put(hash: string, bytes: Buffer): Promise<void>;
   get(hash: string): Promise<Buffer>;
+  size?(hash: string): Promise<number>;
 }
 
 export function asSharedBlobStore(storage: InkStorage): import("@zetteldraw/sync").BlobStore {
@@ -23,6 +24,18 @@ export function asSharedBlobStore(storage: InkStorage): import("@zetteldraw/sync
     get: (hash) => storage.get(hash),
     put: (hash, bytes) =>
       storage.put(hash, Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)),
+    size: storage.size
+      ? async (hash) => {
+          try {
+            return await storage.size!(hash);
+          } catch (err) {
+            if (err instanceof MissingBlobError || (err instanceof Error && /missing object/.test(err.message))) {
+              return null;
+            }
+            throw err;
+          }
+        }
+      : undefined,
   };
 }
 
@@ -40,6 +53,10 @@ export class BlobStoreInkAdapter implements InkStorage {
 
   async get(hash: string): Promise<Buffer> {
     return Buffer.from(await this.store.get(hash));
+  }
+
+  async size(hash: string): Promise<number> {
+    return this.store.size ? this.store.size(hash) : (await this.store.get(hash)).byteLength;
   }
 }
 

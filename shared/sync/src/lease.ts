@@ -601,7 +601,11 @@ export async function ackLostDevice(
   });
 }
 
-/** Hand off from device_prepared to cloud_live (default) or directly to handoff_open (target='device'). */
+/**
+ * Hand off to cloud_live (default) or directly to handoff_open (target='device').
+ * Also finishes an older open device-handoff window (handoff_open with return_state='device_live')
+ * into cloud_live; refuses to close an open Hand-back window (return_state='cloud_live').
+ */
 export async function handOff(
   db: SqlRunner,
   userId: string,
@@ -615,10 +619,12 @@ export async function handOff(
     if (!raw) throw new BadRequest("No live device to hand off from.");
     const row = await materializeExpiredHandoffTx(tx, raw, now);
     const ls = leaseStateOf(row, now);
-    if (ls === "cloud_live" || ls === "handoff_open") {
+    const finishOpenDeviceWindow =
+      target === "cloud" && ls === "handoff_open" && returnStateOf(row) === "device_live";
+    if (ls === "cloud_live" || (ls === "handoff_open" && !finishOpenDeviceWindow)) {
       throw new BadRequest("Hand off is already done.");
     }
-    if (ls !== "device_prepared") {
+    if (ls !== "device_prepared" && !finishOpenDeviceWindow) {
       throw new BadRequest("Hand off locked until Prepare transfer (or lost-device confirm).");
     }
     if (!backupReady) {

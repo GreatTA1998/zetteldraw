@@ -28,13 +28,12 @@ function relative(ms: number | null): string {
   return `${Math.floor(delta / 86_400_000)}d ago`;
 }
 
-function untilLabel(ms: number | null): string {
-  if (ms === null) return "";
-  const rem = ms - Date.now();
-  if (rem <= 0) return "expired";
-  const hours = Math.floor(rem / 3_600_000);
-  const mins = Math.floor((rem % 3_600_000) / 60_000);
-  return hours > 0 ? `${hours}h ${mins}m left` : `${mins}m left`;
+function untilLabel(until: number | null): string {
+  if (until === null) return "";
+  const left = until - Date.now();
+  if (left <= 0) return "expired";
+  const hours = Math.ceil(left / 3_600_000);
+  return hours >= 24 ? `${Math.ceil(hours / 24)}d left` : `${hours}h left`;
 }
 
 export function HandOffDialog({ open, onOpenChange }: Props) {
@@ -122,12 +121,16 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
               {footerHint(data)}
             </span>
           )}
-          {data?.state === "live" && (
+          {(data?.state === "live" || (data?.state === "handoff_open" && data.writer_kind !== "cloud")) && (
             <Button
-              disabled={!data.can_hand_off || busy !== null}
+              disabled={(data.state === "live" && !data.can_hand_off) || busy !== null}
               onClick={() => run("hand-off")}
             >
-              {busy === "hand-off" ? "Opening…" : "Hand off"}
+              {busy === "hand-off"
+                ? "Opening…"
+                : data.state === "handoff_open"
+                  ? "Make cloud the writer"
+                  : "Hand off"}
             </Button>
           )}
           {data?.can_hand_back && (
@@ -169,12 +172,21 @@ function Steps({ status }: { status: WriterStatus }) {
       </ol>
     );
   }
+  if (status.state === "handoff_open" && status.writer_kind !== "cloud") {
+    return (
+      <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+        <li>The earlier Hand off opened a claim window and left the Boox as the named writer.</li>
+        <li>Tap Make cloud the writer. That closes the claim window. The Boox stays read-only.</li>
+        <li>After that, delete and drag pages on this site.</li>
+      </ol>
+    );
+  }
   if (status.state === "handoff_open") {
     return (
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
-        <li>Install Play (or the new tip) on the new Boox.</li>
+        <li>Hand back is open. Cloud stays the writer until a Boox claims.</li>
         <li>Sign in with the same Google account and wait for sync.</li>
-        <li>The new device claims live writer automatically. Old device stays blocked.</li>
+        <li>That device becomes the live writer. The web stays read-only after the claim.</li>
       </ol>
     );
   }
@@ -257,7 +269,7 @@ function StatusBlock({ status }: { status: WriterStatus }) {
   return (
     <div className={cn("rounded-lg border px-3 py-2.5 text-sm", tone)}>
       <p className="font-medium text-foreground">
-        {status.state === "cloud_live" && "Source of truth: Cloud"}
+        {status.state === "cloud_live" && "Cloud is the live writer"}
         {status.state === "none" && "No live device yet"}
         {status.state === "live" &&
           (status.transfer_prepared

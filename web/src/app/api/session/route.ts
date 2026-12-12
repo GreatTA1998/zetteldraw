@@ -6,6 +6,7 @@ async function check(token: string): Promise<"ok" | "unauthorized" | "unreachabl
     const res = await fetch(`${serverUrl()}/web/session`, {
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
+      signal: AbortSignal.timeout(90_000),
     });
     if (res.status === 401) return "unauthorized";
     return res.ok ? "ok" : "unreachable";

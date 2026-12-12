@@ -117,15 +117,16 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const notebooksRes = useSWR<NotebooksResponse>(api.notebooksKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
   });
   const notebooks = notebooksRes.data?.notebooks;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
   const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
   const enrichingLinks = useRef(false);
-  const dragId = useRef<string | null>(null);
   const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
     onSuccess: (data) => {
       if (!selected || data.notebook_id !== selected.id) return;
       prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
@@ -153,11 +154,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
   });
   const writerRes = useSWR<WriterStatus>(api.writerKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
   });
+  const dragId = useRef<string | null>(null);
+  const cloudWriter = writerRes.data?.state === "cloud_live";
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -233,6 +238,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <NotebookNav
         notebooks={notebooks}
+        loadFailed={Boolean(notebooksRes.error && !notebooks)}
         selectedId={selected?.id}
         onSelect={select}
         onSignOut={canSignOut ? signOut : undefined}
@@ -241,8 +247,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       <div className="flex min-h-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center justify-end gap-2 border-b px-3 sm:gap-3 sm:px-4">
           <p className="mr-auto truncate text-xs text-muted-foreground">
-            {writerRes.data?.state === "cloud_live" ||
-            (writerRes.data?.state === "handoff_open" && writerRes.data.writer_kind === "cloud")
+            {cloudWriter || (writerRes.data?.state === "handoff_open" && writerRes.data.writer_kind === "cloud")
               ? "Source of truth: Cloud"
               : writerRes.data?.state === "live"
                 ? `Source of truth: ${writerRes.data.device_label || "Boox"}`
@@ -321,28 +326,35 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
                   onDelete={
-                    writerRes.data?.state === "cloud_live"
+                    cloudWriter
                       ? () => {
-                          void api.deletePage(page.id).then(() => {
-                            pagesRes.mutate();
-                            notebooksRes.mutate();
-                            writerRes.mutate();
-                            toast("Page deleted", {
-                              duration: 5000,
-                              action: {
-                                label: "Undo",
-                                onClick: () => {
-                                  void api.undoDeletePage(page.id).then(() => pagesRes.mutate());
+                          void api
+                            .deletePage(page.id)
+                            .then(() => {
+                              pagesRes.mutate();
+                              notebooksRes.mutate();
+                              writerRes.mutate();
+                              toast("Page deleted", {
+                                duration: 5000,
+                                action: {
+                                  label: "Undo",
+                                  onClick: () => {
+                                    void api.undoDeletePage(page.id).then(() => pagesRes.mutate());
+                                  },
                                 },
-                              },
-                            });
-                          }).catch((err) => toast.error(err instanceof Error ? err.message : "Delete failed"));
+                              });
+                            })
+                            .catch((err) => toast.error(err instanceof Error ? err.message : "Delete failed"));
                         }
                       : undefined
                   }
                   onDragPage={
-                    writerRes.data?.state === "cloud_live"
+                    cloudWriter
                       ? (overId) => {
+                          if (!overId) {
+                            dragId.current = null;
+                            return;
+                          }
                           if (!dragId.current) {
                             dragId.current = overId;
                             return;
@@ -380,7 +392,7 @@ function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) 
   return (
     <Alert variant="destructive" className="mx-auto max-w-lg bg-background">
       <AlertCircle />
-      <AlertTitle>Couldn&apos;t load pages</AlertTitle>
+      <AlertTitle>Couldn&apos;t load the library</AlertTitle>
       <AlertDescription>
         <p>{error instanceof ApiError ? error.message : "Something went wrong."}</p>
         <Button variant="outline" size="sm" className="mt-2" onClick={onRetry}>

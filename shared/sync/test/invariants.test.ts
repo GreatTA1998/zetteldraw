@@ -734,4 +734,112 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(lost.lease_state).toBe("device_prepared");
     expect(lost.prepare_reason).toBe("lost_device");
   });
+
+  it("unifies live Render handOff: finishes open device-handoff window to cloud_live, refuses Hand-back window, preserves migrated Elton row", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const b1 = await makeZdlBlob([PAGE_1, PAGE_2, PAGE_3], 11);
+    const bAfterDel = await makeZdlBlob([PAGE_1, PAGE_3], 12);
+    await r2.put(b1.hash, b1.bytes);
+    await r2.put(bAfterDel.hash, bAfterDel.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: b1.hash,
+            ink_bytes: b1.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 1_000,
+            updated_at: 1_000,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+
+    // 1) Open device handoff window -> "Make cloud the writer" (handOff target="cloud") finishes it into cloud_live.
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: b1.hash }], 1_100);
+    const openWin = await handOff(db, USER.userId, true, { target: "device", now: 1_200 });
+    expect(openWin.lease_state).toBe("handoff_open");
+    expect(openWin.writer_kind).toBe("device");
+
+    const finished = await handOff(db, USER.userId, true, { target: "cloud", now: 1_250 });
+    expect(finished.lease_state).toBe("cloud_live");
+    expect(finished.state).toBe("cloud_live");
+    expect(finished.writer_kind).toBe("cloud");
+    expect(finished.handoff_until).toBeNull();
+    expect(finished.cloud_edit_count).toBe(0);
+
+    // 2) Hand back opens a cloud handoff window; handOff(cloud) MUST NOT hijack an open Hand-back window.
+    const hb = await handBack(db, USER.userId, true, 1_300);
+    expect(hb.lease_state).toBe("handoff_open");
+    expect(hb.writer_kind).toBe("cloud");
+    await expect(handOff(db, USER.userId, true, { target: "cloud", now: 1_310 })).rejects.toThrow(/already done/i);
+
+    // 3) Simulate Elton's exact live migrated row after 0008 (cloud_live, cloud_edit_count=4, undo token populated).
+    const row = db.state.live_writers.get(USER.userId)!;
+    const log = db.state.notebook_logs.get(LOG_1)!;
+    log.ink_hash = bAfterDel.hash;
+    log.ink_bytes = bAfterDel.bytes.byteLength;
+    log.rev = 3557;
+    row.lease_state = "cloud_live";
+    row.writer_kind = "cloud";
+    row.handoff_until = null;
+    row.return_state = null;
+    row.handoff_rev = null;
+    row.prepare_reason = null;
+    row.prepared_rev = null;
+    row.transfer_prepared_at = 1_797_056_493_670;
+    row.cloud_edit_count = 4;
+    row.cloud_undo_log = LOG_1;
+    row.cloud_undo_page = PAGE_2;
+    row.cloud_undo_prev = b1.hash;
+    row.cloud_undo_after = bAfterDel.hash;
+
+    const status = await getWriterStatus(db, USER.userId, undefined, 2_000);
+    expect(status).toMatchObject({
+      state: "cloud_live",
+      lease_state: "cloud_live",
+      writer_kind: "cloud",
+      device_id: "cloud",
+      cloud_edit_count: 4,
+      can_hand_back: true,
+      can_cancel_cloud: false,
+      handoff_open: false,
+    });
+
+    // Boox push is still frozen with NotLiveWriter.
+    await expect(
+      push(
+        db,
+        r2,
+        { schema_version: SCHEMA_VERSION, device_id: DEV_A, notebooks: [], logs: [], links: [], blobs: {} },
+        USER,
+        2_010,
+      ),
+    ).rejects.toBeInstanceOf(NotLiveWriter);
+
+    // Existing undo token still works with 0 blob GETs and keeps cloud_edit_count >= 4 (cancel stays closed).
+    r2.resetCounts();
+    const undone = await undoDelete(db, r2, USER, PAGE_2, 2_020);
+    expect(undone).toEqual({ ok: true, restored: true, page_id: PAGE_2 });
+    expect(r2.counts.get).toBe(0);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(b1.hash);
+    expect((await getWriterStatus(db, USER.userId, undefined, 2_030)).cloud_edit_count).toBe(4);
+  });
 });
