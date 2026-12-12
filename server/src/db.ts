@@ -5,8 +5,8 @@ import pg from "pg";
 // bigint columns are epoch millis and revs; both fit in a JS number.
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 
-/** Session pooler allows 15 clients. The Worker sync host keeps up to 6 postgres.js sessions. */
-export const POOL_MAX = 8;
+/** Session pooler allows 15 clients. Worker postgres.js was observed holding 7 idle backends. */
+export const POOL_MAX = 4;
 
 export function createPool(databaseUrl: string, caCert?: string): pg.Pool {
   return new pg.Pool({

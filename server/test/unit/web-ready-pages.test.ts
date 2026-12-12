@@ -27,9 +27,9 @@ function zdlEmptyExtend(pageId: string, height = 1407): Buffer {
 
 describe("sync pool", () => {
   it("leaves session-pooler room for the Worker sync host", async () => {
-    expect(POOL_MAX).toBe(8);
+    expect(POOL_MAX).toBe(4);
     const pool = createPool("postgres://zetteldraw:zetteldraw@127.0.0.1:5432/zetteldraw");
-    expect(pool.options.max).toBe(8);
+    expect(pool.options.max).toBe(4);
     await pool.end();
   });
 });
@@ -181,7 +181,7 @@ describe("web Ready page list", () => {
     expect(gets).toBe(0);
     expect(art?.page_count).toBe(-1);
     expect(art?.last_edited_at).toBe(9);
-    expect(logQueries).toBeGreaterThan(0);
+    expect(logQueries).toBe(1);
     expect(boardQueries).toBe(0);
   });
 

@@ -360,28 +360,32 @@ export async function listNotebooks(
     params,
   );
 
-  const readyMeta = async (
-    notebookId: string | null,
-  ): Promise<{ page_count: number; last_edited_at: number | null }> => {
-    if (!storage) {
-      return { page_count: 0, last_edited_at: null };
+  // One checkout. Promise.all over readyLogForNotebook opens a pool client per notebook and hits the session pooler cap.
+  const readyByNotebook = new Map<string | null, { page_count: number; last_edited_at: number | null }>();
+  if (storage) {
+    const { sql, params } = logOwnSql(scope);
+    const logs = await pool.query<LogRow>(
+      `SELECT DISTINCT ON (l.notebook_id) l.*
+       FROM notebook_logs l
+       WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${sql}
+       ORDER BY l.notebook_id, l.updated_at DESC, l.rev DESC`,
+      params,
+    );
+    for (const log of logs.rows) {
+      if (!log.ink_hash) continue;
+      const cached = sliceIndexByHash.get(log.ink_hash);
+      readyByNotebook.set(log.notebook_id, {
+        page_count: cached ? cached.length : -1,
+        last_edited_at: log.updated_at,
+      });
     }
-    const log = await readyLogForNotebook(pool, notebookId, scope);
-    if (!log?.ink_hash) {
-      return { page_count: 0, last_edited_at: null };
-    }
-    // Do not download the Ready log just to count pages. -1 means "has ink, count not cached yet".
-    const cached = sliceIndexByHash.get(log.ink_hash);
-    return {
-      page_count: cached ? cached.length : -1,
-      last_edited_at: log.updated_at,
-    };
-  };
+  }
+  const readyMeta = (notebookId: string | null) =>
+    readyByNotebook.get(notebookId) ?? { page_count: 0, last_edited_at: null };
 
-  const scratchReady = await readyMeta(null);
-  const notebookRows = await Promise.all(
-    notebooks.rows.map(async (n) => {
-      const ready = await readyMeta(n.id);
+  const scratchReady = readyMeta(null);
+  const notebookRows = notebooks.rows.map((n) => {
+      const ready = readyMeta(n.id);
       return {
         id: n.id,
         kind: "notebook" as const,
@@ -393,8 +397,7 @@ export async function listNotebooks(
         updated_at: n.updated_at,
         rev: n.rev,
       };
-    }),
-  );
+  });
 
   return [
     {
