@@ -125,7 +125,13 @@ describe("web reads", () => {
     const b = list.findIndex((n: any) => n.id === notebookB);
     expect(a).toBeGreaterThan(0);
     expect(b).toBe(a + 1);
-    expect(list[a]).toMatchObject({ title: "Web test A", page_count: 3 });
+    expect(list[a].title).toBe("Web test A");
+    expect(list[a].page_count).toBe(-1);
+    const coldPages = await call("GET", `/web/notebooks/${notebookA}/pages?links=0`);
+    expect(coldPages.status).toBe(200);
+    expect(coldPages.json.pages.map((p: { id: string }) => p.id)).toEqual(pages.slice(0, 3));
+    const warm = await call("GET", "/web/notebooks");
+    expect(warm.json.notebooks.find((n: { id: string }) => n.id === notebookA).page_count).toBe(3);
   });
 
   it("lists pages in Ready order and exposes ink_url", async () => {
@@ -144,6 +150,14 @@ describe("web reads", () => {
     expect(ink.type).toContain("octet-stream");
     expect(ink.bytes!.subarray(0, 3).toString("latin1")).toBe("ZDL");
     expect(ink.bytes!.equals(zdlA.bytes)).toBe(true);
+    expect(ink.headers.get("etag")).toBe(`"${zdlA.hash}"`);
+    const head = await call("HEAD", `/web/notebooks/${notebookA}/ink`);
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(String(zdlA.bytes.length));
+    const again = await fetch(URL_BASE + `/web/notebooks/${notebookA}/ink`, {
+      headers: { authorization: `Bearer ${TOKEN}`, "if-none-match": `"${zdlA.hash}"` },
+    });
+    expect(again.status).toBe(304);
     expect((await call("GET", `/web/notebooks/${randomUUID()}/ink`)).status).toBe(404);
     expect((await call("GET", `/web/thumbs/${"0".repeat(64)}.png`)).status).toBe(404);
   });

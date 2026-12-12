@@ -1,10 +1,11 @@
 "use client";
 
 import { AlertCircle, Grid2x2, Grid3x3, Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
+import { prefetchPaper } from "@/components/page-ink-canvas";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -71,13 +72,6 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
       <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center">
         <Loader2 className="size-5 animate-spin text-foreground" aria-label="Loading" />
         <p className="text-sm text-foreground">Loading zetteldraw…</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
-          Prepare transfer runs in the Boox app, not here. For Hand off on a computer, open{" "}
-          <a className="underline underline-offset-2" href="/transfer">
-            /transfer
-          </a>
-          .
-        </p>
       </div>
     );
   }
@@ -123,13 +117,36 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   });
   const notebooks = notebooksRes.data?.notebooks;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
-  const pagesKey = selected ? api.pagesKey(selected.id) : null;
+  const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
+  const enrichingLinks = useRef(false);
   const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    onSuccess: (data) => {
+      if (!selected || data.notebook_id !== selected.id) return;
+      prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
+      if (enrichingLinks.current) {
+        enrichingLinks.current = false;
+        return;
+      }
+      enrichingLinks.current = true;
+      void fetcher<PagesResponse>(api.pagesKey(selected.id))
+        .then((full) => {
+          if (full.notebook_id === selected.id) void pagesRes.mutate(full, { revalidate: false });
+          else enrichingLinks.current = false;
+        })
+        .catch(() => {
+          enrichingLinks.current = false;
+        });
+    },
   });
   const pages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
-  const backupRes = useSWR<BackupStatus>(api.backupStatusKey, fetcher, {
+  const [backupReady, setBackupReady] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setBackupReady(true), 0);
+    return () => window.clearTimeout(t);
+  }, []);
+  const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
   });

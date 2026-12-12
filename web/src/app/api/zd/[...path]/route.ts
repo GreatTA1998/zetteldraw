@@ -7,7 +7,7 @@ import { accessToken, serverUrl } from "@/lib/server-config";
  * strictly read-only.
  */
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
-const PASS_HEADERS = ["content-type", "cache-control"];
+const PASS_HEADERS = ["content-type", "cache-control", "etag", "content-length"];
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
@@ -26,11 +26,14 @@ async function forward(request: NextRequest, ctx: Ctx) {
   if (!token) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  const headersOut: Record<string, string> = { authorization: `Bearer ${token}` };
+  const inm = request.headers.get("if-none-match");
+  if (inm) headersOut["if-none-match"] = inm;
   let upstream: Response;
   try {
-    upstream = await fetch(`${serverUrl()}/web/${path.join("/")}`, {
+    upstream = await fetch(`${serverUrl()}/web/${path.join("/")}${request.nextUrl.search}`, {
       method: request.method,
-      headers: { authorization: `Bearer ${token}` },
+      headers: headersOut,
       cache: "no-store",
     });
   } catch {
@@ -41,7 +44,10 @@ async function forward(request: NextRequest, ctx: Ctx) {
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }
-  return new Response(upstream.body, { status: upstream.status, headers });
+  return new Response(upstream.status === 304 || request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers,
+  });
 }
 
 export const GET = forward;
