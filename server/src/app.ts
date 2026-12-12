@@ -22,7 +22,7 @@ import {
 import { BadRequest, parsePushBody } from "./validate.js";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { backupStatus } from "./web.js";
-import { assertCanPush, claimWriter, NotLiveWriter, prepareTransfer } from "./writer.js";
+import { assertCanPull, assertCanPush, claimWriter, NotLiveWriter, prepareTransfer, recordRestore } from "./writer.js";
 import {
   insertSyncDiag,
   parseSyncDiagBody,
@@ -363,19 +363,48 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { schema_version: deps.schemaVersion, results };
   });
 
-  app.get<{ Querystring: { since?: string; limit?: string } }>("/sync/pull", async (req) => {
+  app.get<{ Querystring: { since?: string; limit?: string; device_id?: string } }>("/sync/pull", async (req) => {
     const since = Number(req.query.since ?? 0);
     // Client may ask for 200; server caps further inside pull() for Boox heap.
     const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 200)));
     if (!Number.isSafeInteger(since) || since < 0 || !Number.isSafeInteger(limit)) {
       throw new BadRequest("since and limit must be non-negative integers");
     }
-    return pull(deps.pool, deps.storage, deps.schemaVersion, since, limit, scopeOf(req.principal));
+    const scope = scopeOf(req.principal);
+    // Full restore is since=0. The same lease gate covers later pulls so a
+    // non-writer cannot keep adopting the library.
+    await assertCanPull(deps.pool, scope, (req.query.device_id || "").trim());
+    return pull(deps.pool, deps.storage, deps.schemaVersion, since, limit, scope);
   });
 
   /** Metadata-only: live log id/hash/bytes for adopting longer cloud logs after cursor skip. */
-  app.get("/sync/log-heads", async (req) => {
-    return { logs: await logHeads(deps.pool, scopeOf(req.principal)) };
+  app.get<{ Querystring: { device_id?: string } }>("/sync/log-heads", async (req) => {
+    const scope = scopeOf(req.principal);
+    await assertCanPull(deps.pool, scope, (req.query.device_id || "").trim());
+    return { logs: await logHeads(deps.pool, scope) };
+  });
+
+  app.post("/sync/restore-complete", async (req) => {
+    const scope = scopeOf(req.principal);
+    if (scope.kind !== "user" || req.principal?.kind !== "google") {
+      throw new Forbidden("Google sign-in required");
+    }
+    const body = (req.body ?? {}) as {
+      device_id?: unknown;
+      notebooks?: unknown;
+      pages?: unknown;
+      completed_at?: unknown;
+    };
+    const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
+    const notebooks = Number(body.notebooks);
+    const pages = Number(body.pages);
+    const completedAt = Number(body.completed_at ?? Date.now());
+    try {
+      const row = await recordRestore(deps.pool, scope.userId, deviceId, notebooks, pages, completedAt);
+      return { ok: true, ...row };
+    } catch (err) {
+      throw new BadRequest(err instanceof Error ? err.message : "restore-complete failed");
+    }
   });
 
   if (deps.enableWeb !== false) {

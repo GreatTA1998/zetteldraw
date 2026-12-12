@@ -138,6 +138,14 @@ export interface WriterStatus {
   can_hand_off: boolean;
   backup_ready: boolean;
   note: string;
+  sot_label?: string;
+  sot_since?: number | null;
+  restores?: Array<{
+    device_id: string;
+    restore_completed_at: number;
+    notebooks: number;
+    pages: number;
+  }>;
 }
 
 /** Android-style link label: "→ journal 3/12". */

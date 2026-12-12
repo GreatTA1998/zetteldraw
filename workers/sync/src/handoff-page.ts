@@ -65,7 +65,10 @@ async function api(path, method='GET', body){
 }
 async function refresh(){
   const w = await api('/web/writer');
-  $('status').textContent = w.note + (w.backup_ready ? '\\nBackup ready.' : '\\nBackup not ready.');
+  const name = w.sot_label || w.device_label || 'unknown device';
+  const since = w.claimed_at ? new Date(w.claimed_at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
+  const sot = w.state === 'none' ? 'No source of truth yet.' : ('Source of truth: ' + name + (since ? ', since ' + since : ''));
+  $('status').textContent = sot + '\\n' + w.note + (w.backup_ready ? '\\nBackup ready.' : '\\nBackup not ready.');
   $('handoff').disabled = !w.can_hand_off;
 }
 async function afterToken(t){

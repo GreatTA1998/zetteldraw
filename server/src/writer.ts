@@ -33,6 +33,17 @@ export interface WriterStatus {
   can_hand_off: boolean;
   backup_ready: boolean;
   note: string;
+  /** Source of truth: same as device_label / claimed_at, named for clients. */
+  sot_label: string;
+  sot_since: number | null;
+  restores: DeviceRestore[];
+}
+
+export interface DeviceRestore {
+  device_id: string;
+  restore_completed_at: number;
+  notebooks: number;
+  pages: number;
 }
 
 interface Row {
@@ -82,6 +93,9 @@ function statusOf(
     can_hand_off: canHandOff,
     backup_ready: backupReady,
     note,
+    sot_label: row ? row.device_label || shortId(row.device_id) : "",
+    sot_since: row?.claimed_at ?? null,
+    restores: [],
   };
 }
 
@@ -94,12 +108,16 @@ export async function getWriterStatus(
   const row = await load(pool, userId);
   const open = handoffOpen(row, now);
   if (!row) {
-    return statusOf("none", null, backupReady, false, false,
+    const status = statusOf("none", null, backupReady, false, false,
       "No live device yet. First Boox that signs in and syncs becomes the live writer.");
+    status.restores = await listRestores(pool, userId);
+    return status;
   }
   if (open) {
-    return statusOf("handoff_open", row, backupReady, true, false,
+    const status = statusOf("handoff_open", row, backupReady, true, false,
       "Hand off open. New device: same Google account, wait for sync. Old device blocked until cancel/claim.");
+    status.restores = await listRestores(pool, userId);
+    return status;
   }
   const prepared = row.transfer_prepared_at != null;
   const lostAck = row.lost_device_ack_at != null;
@@ -110,7 +128,9 @@ export async function getWriterStatus(
       : lostAck
         ? "Lost-device confirmed. Tap Hand off when backup is ready."
         : "Live Boox: Settings → Prepare transfer. Web Hand off locked until that ack.";
-  return statusOf("live", row, backupReady, false, backupReady && releaseReady(row), note);
+  const status = statusOf("live", row, backupReady, false, backupReady && releaseReady(row), note);
+  status.restores = await listRestores(pool, userId);
+  return status;
 }
 
 /**
@@ -279,7 +299,70 @@ export async function claimWriter(
 }
 
 /**
- * Gate for /sync/push. Pull is always allowed.
+ * Full library pull. A Google device that does not hold the lease may pull only
+ * when Hand off is open, transfer is prepared, or lost-device is acknowledged.
+ * Legacy device-token sync stays ungated.
+ */
+export async function assertCanPull(
+  pool: pg.Pool,
+  scope: SyncScope,
+  deviceId: string,
+  now = Date.now(),
+): Promise<void> {
+  if (scope.kind !== "user") return;
+  if (!deviceId) {
+    throw new NotLiveWriter("device_id is required to pull the library.");
+  }
+  const row = await load(pool, scope.userId);
+  if (!row || row.device_id === deviceId) return;
+  if (handoffOpen(row, now) || releaseReady(row)) return;
+  throw new NotLiveWriter(
+    "This device is not the live writer. Hand off must be prepared or open, or lost-device confirmed, before a restore pull.",
+  );
+}
+
+export async function recordRestore(
+  pool: pg.Pool,
+  userId: string,
+  deviceId: string,
+  notebooks: number,
+  pages: number,
+  completedAt: number,
+): Promise<DeviceRestore> {
+  if (!deviceId || deviceId.length < 8) throw new Error("device_id is required");
+  if (!Number.isSafeInteger(notebooks) || notebooks < 0 || !Number.isSafeInteger(pages) || pages < 0) {
+    throw new Error("notebooks and pages must be non-negative integers");
+  }
+  if (!Number.isSafeInteger(completedAt) || completedAt <= 0) {
+    throw new Error("completed_at is required");
+  }
+  await pool.query(
+    `INSERT INTO device_restores (user_id, device_id, restore_completed_at, notebooks, pages)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (user_id, device_id) DO UPDATE SET
+       restore_completed_at = EXCLUDED.restore_completed_at,
+       notebooks = EXCLUDED.notebooks,
+       pages = EXCLUDED.pages`,
+    [userId, deviceId, completedAt, notebooks, pages],
+  );
+  return { device_id: deviceId, restore_completed_at: completedAt, notebooks, pages };
+}
+
+async function listRestores(pool: pg.Pool, userId: string): Promise<DeviceRestore[]> {
+  try {
+    const res = await pool.query<DeviceRestore>(
+      `SELECT device_id, restore_completed_at, notebooks, pages
+       FROM device_restores WHERE user_id = $1 ORDER BY restore_completed_at DESC`,
+      [userId],
+    );
+    return res.rows;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Gate for /sync/push. Pull is gated separately by assertCanPull.
  * Device-token (unowned) sync skips the lease (legacy); Google users must be the live writer.
  */
 export async function assertCanPush(

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import {
   ackLostDevice,
+  assertCanPull,
   assertCanPush,
   cancelHandOff,
   claimWriter,
@@ -22,6 +23,9 @@ function poolWithState(initial: QueryResult["rows"][0] | null) {
       queries.push(sql);
       if (sql.includes("SELECT * FROM live_writers")) {
         return { rows: row ? [row] : [] };
+      }
+      if (sql.includes("FROM device_restores")) {
+        return { rows: [] };
       }
       if (sql.startsWith("INSERT INTO live_writers")) {
         row = {
@@ -203,6 +207,31 @@ describe("live writer lease", () => {
     expect(status.device_id).toBe("device-old1");
     expect(status.transfer_prepared).toBe(false);
     expect(status.can_hand_off).toBe(false);
+  });
+
+  it("assertCanPull refuses a non-lease device until hand-off is prepared", async () => {
+    const { pool } = poolWithState(liveRow({ device_id: "device-live", device_label: "Live" }));
+    await expect(
+      assertCanPull(pool, { kind: "user", userId: "u1" }, "device-other"),
+    ).rejects.toBeInstanceOf(NotLiveWriter);
+    await assertCanPull(pool, { kind: "user", userId: "u1" }, "device-live");
+    await assertCanPull(pool, { kind: "unowned" }, "");
+  });
+
+  it("assertCanPull allows a second device after Prepare transfer", async () => {
+    const now = 1_700_000_000_000;
+    const { pool } = poolWithState(
+      liveRow({
+        device_id: "device-live",
+        device_label: "Live",
+        claimed_at: now,
+        last_seen_at: now,
+        handoff_until: null,
+        transfer_prepared_at: now,
+        lost_device_ack_at: null,
+      }),
+    );
+    await assertCanPull(pool, { kind: "user", userId: "u1" }, "device-other", now);
   });
 
   it("assertCanPush rejects a second device while live", async () => {

@@ -247,7 +247,12 @@ function StatusBlock({ status }: { status: WriterStatus }) {
             ? `Transfer prepared · ${status.device_label}`
             : status.lost_device_ack
               ? `Lost-device path · ${status.device_label}`
-              : `Live writer: ${status.device_label}`)}
+              : `Source of truth: ${status.sot_label || status.device_label}`)}
+        {status.claimed_at != null && status.state !== "none" && (
+          <span className="font-normal text-muted-foreground">
+            {` since ${new Date(status.claimed_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+          </span>
+        )}
         {status.state === "handoff_open" &&
           `Hand off open${status.handoff_until ? ` · ${untilLabel(status.handoff_until)}` : ""}`}
       </p>

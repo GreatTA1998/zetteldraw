@@ -22,7 +22,9 @@ import {
   SCHEMA_VERSION,
   NotLiveWriter,
   ackLostDevice,
+  assertCanPull,
   assertCanPush,
+  recordRestore,
   cancelHandOff,
   claimWriter,
   getLibraryClaimer,
@@ -290,7 +292,9 @@ export default {
         const since = Number(url.searchParams.get("since") ?? 0);
         // Client may ask for 200; pullMeta caps rows/bytes for Boox 256MB heap.
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 200)));
+        const deviceId = (url.searchParams.get("device_id") || "").trim();
         try {
+          await assertCanPull(sql, uid, deviceId);
           return finish(
             json(await pullMeta(sql, ink, SCHEMA_VERSION, since, limit, { kind: "user", userId: uid })),
           );
@@ -301,7 +305,33 @@ export default {
 
       if (request.method === "GET" && path === "/sync/log-heads") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const deviceId = (url.searchParams.get("device_id") || "").trim();
+        await assertCanPull(sql, uid, deviceId);
         return finish(json({ logs: await logHeads(sql, { kind: "user", userId: uid }) }));
+      }
+
+      if (request.method === "POST" && path === "/sync/restore-complete") {
+        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const body = (await readJson(request)) as {
+          device_id?: unknown;
+          notebooks?: unknown;
+          pages?: unknown;
+          completed_at?: unknown;
+        };
+        const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
+        try {
+          const row = await recordRestore(
+            sql,
+            uid,
+            deviceId,
+            Number(body.notebooks),
+            Number(body.pages),
+            Number(body.completed_at ?? Date.now()),
+          );
+          return finish(json({ ok: true, ...row }));
+        } catch (e) {
+          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
+        }
       }
 
       if (request.method === "GET" && path === "/web/session") {

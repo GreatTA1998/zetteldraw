@@ -26,6 +26,16 @@ export interface WriterStatus {
   can_hand_off: boolean;
   backup_ready: boolean;
   note: string;
+  sot_label: string;
+  sot_since: number | null;
+  restores: DeviceRestore[];
+}
+
+export interface DeviceRestore {
+  device_id: string;
+  restore_completed_at: number;
+  notebooks: number;
+  pages: number;
 }
 
 type Row = {
@@ -97,6 +107,9 @@ export async function getWriterStatus(
       can_hand_off: false,
       backup_ready: backupReady,
       note: "No live device yet. The first Boox that signs in and syncs becomes the live writer.",
+      sot_label: "",
+      sot_since: null,
+      restores: await listRestores(sql, userId),
     };
   }
   const prepared = row.transfer_prepared_at != null;
@@ -117,6 +130,9 @@ export async function getWriterStatus(
       can_hand_off: false,
       backup_ready: backupReady,
       note: "Hand off is open. Install the app on the new device, sign in with the same Google account, and wait for sync.",
+      sot_label: row.device_label || shortId(row.device_id),
+      sot_since: row.claimed_at,
+      restores: await listRestores(sql, userId),
     };
   }
   const canHandOff = backupReady && releaseReady(row);
@@ -145,6 +161,9 @@ export async function getWriterStatus(
     can_hand_off: canHandOff,
     backup_ready: backupReady,
     note,
+    sot_label: row.device_label || shortId(row.device_id),
+    sot_since: row.claimed_at,
+    restores: await listRestores(sql, userId),
   };
 }
 
@@ -244,6 +263,75 @@ export async function claimWriter(
     }
     throw new NotLiveWriter("This device is not the live writer. Prepare transfer, then Hand off on the web.");
   });
+}
+
+/** Google pull requires the lease, or an open/prepared hand-off, or lost-device ack. */
+export async function assertCanPull(
+  sql: Sql,
+  userId: string | null,
+  deviceId: string,
+  now = Date.now(),
+): Promise<void> {
+  if (!userId) return;
+  if (!deviceId) throw new NotLiveWriter("device_id is required to pull the library.");
+  const row = await load(sql, userId);
+  if (!row || row.device_id === deviceId) return;
+  if (handoffOpen(row, now) || releaseReady(row)) return;
+  throw new NotLiveWriter(
+    "This device is not the live writer. Hand off must be prepared or open, or lost-device confirmed, before a restore pull.",
+  );
+}
+
+export async function recordRestore(
+  sql: Sql,
+  userId: string,
+  deviceId: string,
+  notebooks: number,
+  pages: number,
+  completedAt: number,
+): Promise<DeviceRestore> {
+  if (!deviceId || deviceId.length < 8) throw new Error("device_id is required");
+  if (!Number.isSafeInteger(notebooks) || notebooks < 0 || !Number.isSafeInteger(pages) || pages < 0) {
+    throw new Error("notebooks and pages must be non-negative integers");
+  }
+  if (!Number.isSafeInteger(completedAt) || completedAt <= 0) throw new Error("completed_at is required");
+  await sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS device_restores (
+      user_id text NOT NULL,
+      device_id text NOT NULL,
+      restore_completed_at bigint NOT NULL,
+      notebooks integer NOT NULL,
+      pages integer NOT NULL,
+      PRIMARY KEY (user_id, device_id)
+    )`);
+  await sql`
+    INSERT INTO device_restores (user_id, device_id, restore_completed_at, notebooks, pages)
+    VALUES (${userId}, ${deviceId}, ${completedAt}, ${notebooks}, ${pages})
+    ON CONFLICT (user_id, device_id) DO UPDATE SET
+      restore_completed_at = EXCLUDED.restore_completed_at,
+      notebooks = EXCLUDED.notebooks,
+      pages = EXCLUDED.pages`;
+  return { device_id: deviceId, restore_completed_at: completedAt, notebooks, pages };
+}
+
+async function listRestores(sql: Sql, userId: string): Promise<DeviceRestore[]> {
+  try {
+    await sql.unsafe(`
+      CREATE TABLE IF NOT EXISTS device_restores (
+        user_id text NOT NULL,
+        device_id text NOT NULL,
+        restore_completed_at bigint NOT NULL,
+        notebooks integer NOT NULL,
+        pages integer NOT NULL,
+        PRIMARY KEY (user_id, device_id)
+      )`);
+    return await sql<DeviceRestore[]>`
+      SELECT device_id, restore_completed_at, notebooks, pages
+      FROM device_restores WHERE user_id = ${userId}
+      ORDER BY restore_completed_at DESC`;
+  } catch {
+    return [];
+  }
 }
 
 export async function assertCanPush(
