@@ -22,6 +22,7 @@ interface Props {
   selectedId: string | undefined;
   onSelect: (id: string) => void;
   onSignOut?: () => void;
+  onPlace?: (notebookId: string, beforeId: string) => void;
 }
 
 function childrenOf(notebooks: Notebook[], parentId: string | null): Notebook[] {
@@ -49,7 +50,7 @@ function trailTo(notebooks: Notebook[], selectedId: string | undefined): string[
   return trail;
 }
 
-export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSelect, onSignOut }: Props) {
+export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSelect, onSignOut, onPlace }: Props) {
   const [handOffOpen, setHandOffOpen] = useState(false);
   const trail = useMemo(
     () => (notebooks ? trailTo(notebooks, selectedId) : []),
@@ -80,6 +81,7 @@ export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSelec
         failed={loadFailed && !notebooks}
         selectedId={selectedId}
         onSelect={onSelect}
+        onPlace={onPlace}
         trailing={
           <>
             <button type="button" className="ml-1 shrink-0 rounded-md px-2 py-1 text-sm font-medium text-foreground hover:bg-muted" onClick={() => setHandOffOpen(true)}>Hand off</button>
@@ -114,6 +116,7 @@ export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSelec
           items={bar.kids}
           selectedId={selectedId}
           onSelect={onSelect}
+          onPlace={onPlace}
           nested
         />
       ))}
@@ -128,6 +131,7 @@ function NavBar({
   failed = false,
   selectedId,
   onSelect,
+  onPlace,
   nested = false,
   trailing,
 }: {
@@ -136,6 +140,7 @@ function NavBar({
   failed?: boolean;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
+  onPlace?: (notebookId: string, beforeId: string) => void;
   nested?: boolean;
   trailing?: React.ReactNode;
 }) {
@@ -174,6 +179,16 @@ function NavBar({
                   )}
                   <button
                     type="button"
+                    draggable={!!onPlace && nb.kind === "notebook"}
+                    onDragStart={(e) => e.dataTransfer.setData("text/plain", nb.id)}
+                    onDragOver={(e) => {
+                      if (onPlace) e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const moved = e.dataTransfer.getData("text/plain");
+                      if (moved && moved !== nb.id) onPlace?.(moved, nb.id);
+                    }}
                     onClick={() => onSelect(nb.id)}
                     className={cn(
                       "rounded-sm px-2.5 py-1 text-sm transition-colors",

@@ -13,7 +13,7 @@ const UPSTREAM_TIMEOUT_MS = 90_000;
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
-const PAGE_WRITE = /^pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder)$/;
+const PAGE_WRITE = /^(pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder|move)|notebooks\/[0-9a-fA-F-]{36}\/(place|undo))$/;
 
 function refused() {
   return Response.json(

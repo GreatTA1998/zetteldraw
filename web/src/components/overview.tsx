@@ -12,6 +12,7 @@ import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Slider } from "@/components/ui/slider";
 import {
   api,
@@ -163,6 +164,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   });
   const dragId = useRef<string | null>(null);
   const cloudWriter = writerRes.data?.state === "cloud_live";
+  const [movePageId, setMovePageId] = useState<string | null>(null);
+  const [placeOpen, setPlaceOpen] = useState(false);
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -203,6 +206,45 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     setViewerTarget({ kind: "index", index });
   }, []);
 
+  function moveSelected(notebookId: string) {
+    const pageId = movePageId;
+    if (!pageId) return;
+    setMovePageId(null);
+    toast.loading("Moving page…");
+    void api
+      .movePage(pageId, notebookId)
+      .then(() => {
+        pagesRes.mutate();
+        notebooksRes.mutate();
+        writerRes.mutate();
+        toast.dismiss();
+        toast("Page moved", {
+          duration: 5000,
+          action: { label: "Undo", onClick: () => void api.undoDeletePage(pageId).then(() => { pagesRes.mutate(); notebooksRes.mutate(); }) },
+        });
+      })
+      .catch((err) => {
+        toast.dismiss();
+        toast.error(err instanceof Error ? err.message : "Move failed");
+      });
+  }
+
+  function placeSelected(parentId: string | null) {
+    if (!selected || selected.kind !== "notebook") return;
+    setPlaceOpen(false);
+    void api
+      .placeNotebook(selected.id, parentId, null)
+      .then(() => {
+        notebooksRes.mutate();
+        writerRes.mutate();
+        toast("Notebook placed", {
+          duration: 5000,
+          action: { label: "Undo", onClick: () => void api.undoNotebook(selected.id).then(() => notebooksRes.mutate()) },
+        });
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"));
+  }
+
   const refreshAll = useCallback(() => {
     notebooksRes.mutate();
     pagesRes.mutate();
@@ -242,6 +284,26 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         selectedId={selected?.id}
         onSelect={select}
         onSignOut={canSignOut ? signOut : undefined}
+        onPlace={
+          cloudWriter
+            ? (notebookId, beforeId) => {
+                const moving = notebooks?.find((n) => n.id === notebookId);
+                if (!moving || moving.kind !== "notebook") return;
+                const target = notebooks?.find((n) => n.id === beforeId);
+                void api
+                  .placeNotebook(notebookId, target?.parent_id ?? null, beforeId)
+                  .then(() => {
+                    notebooksRes.mutate();
+                    writerRes.mutate();
+                    toast("Notebook moved", {
+                      duration: 5000,
+                      action: { label: "Undo", onClick: () => void api.undoNotebook(notebookId).then(() => notebooksRes.mutate()) },
+                    });
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"));
+              }
+            : undefined
+        }
       />
 
       <div className="flex min-h-0 flex-1 flex-col">
@@ -255,6 +317,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   ? "Source of truth: Hand off open"
                   : "Source of truth: none"}
           </p>
+          {cloudWriter && selected && selected.kind === "notebook" ? (
+            <Button variant="ghost" size="sm" onClick={() => setPlaceOpen(true)}>
+              Place under
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -325,15 +392,18 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   compact={columns >= 10}
                   inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
+                  onMove={cloudWriter ? () => setMovePageId(page.id) : undefined}
                   onDelete={
                     cloudWriter
                       ? () => {
+                          toast.loading("Deleting page…");
                           void api
                             .deletePage(page.id)
                             .then(() => {
                               pagesRes.mutate();
                               notebooksRes.mutate();
                               writerRes.mutate();
+                              toast.dismiss();
                               toast("Page deleted", {
                                 duration: 5000,
                                 action: {
@@ -344,7 +414,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                                 },
                               });
                             })
-                            .catch((err) => toast.error(err instanceof Error ? err.message : "Delete failed"));
+                            .catch((err) => {
+                              toast.dismiss();
+                              toast.error(err instanceof Error ? err.message : "Delete failed");
+                            });
                         }
                       : undefined
                   }
@@ -352,13 +425,16 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                     cloudWriter
                       ? (overId) => {
                           if (!overId) {
-                            dragId.current = null;
+                            window.setTimeout(() => {
+                              dragId.current = null;
+                            }, 0);
                             return;
                           }
                           if (!dragId.current) {
                             dragId.current = overId;
                             return;
                           }
+                          if (dragId.current === overId) return;
                           const moved = dragId.current;
                           dragId.current = null;
                           const next = reorder(pages, moved, overId);
@@ -376,6 +452,32 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         </div>
       </div>
 
+      <Dialog open={movePageId !== null || placeOpen} onOpenChange={(open) => { if (!open) { setMovePageId(null); setPlaceOpen(false); } }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{movePageId ? "Move page to notebook" : "Place notebook under"}</DialogTitle>
+          </DialogHeader>
+          <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
+            {placeOpen ? (
+              <button type="button" className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted" onClick={() => placeSelected(null)}>
+                Top level
+              </button>
+            ) : null}
+            {pickerRows(notebooks ?? [], selected?.id, movePageId !== null).map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
+                  style={{ paddingLeft: 8 + n.depth * 16 }}
+                  onClick={() => (movePageId ? moveSelected(n.id) : placeSelected(n.id))}
+                >
+                  {n.title}
+                </button>
+              ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <PageViewer
         pages={pages ?? []}
         index={viewerIndex}
@@ -386,6 +488,33 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       />
     </div>
   );
+}
+
+function pickerRows(notebooks: Notebook[], currentId: string | undefined, forMove: boolean) {
+  const skip = new Set<string>();
+  if (currentId && forMove) skip.add(currentId);
+  if (currentId && !forMove) {
+    const stack = [currentId];
+    while (stack.length) {
+      const id = stack.pop()!;
+      skip.add(id);
+      for (const n of notebooks) if ((n.parent_id ?? null) === id) stack.push(n.id);
+    }
+  }
+  const rows: { id: string; title: string; depth: number }[] = [];
+  if (forMove) {
+    const scratch = notebooks.find((n) => n.kind === "scratchpad");
+    if (scratch && scratch.id !== currentId) rows.push({ id: scratch.id, title: scratch.title, depth: 0 });
+  }
+  const walk = (parent: string | null, depth: number) => {
+    for (const n of notebooks) {
+      if (n.kind !== "notebook" || (n.parent_id ?? null) !== parent || skip.has(n.id)) continue;
+      rows.push({ id: n.id, title: n.title, depth });
+      walk(n.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return rows;
 }
 
 function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
