@@ -79,6 +79,14 @@ export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Prop
         selectedId={selectedId}
         onSelect={onSelect}
         trailing={
+          <>
+          <button
+            type="button"
+            className="ml-1 shrink-0 rounded-md px-2 py-1 text-sm font-medium text-foreground hover:bg-muted"
+            onClick={() => setHandOffOpen(true)}
+          >
+            Hand off
+          </button>
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label="Settings"
@@ -93,10 +101,6 @@ export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Prop
                 </DropdownMenuLabel>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => setHandOffOpen(true)}>
-                Move to a new device…
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
               {onSignOut ? (
                 <DropdownMenuItem onClick={onSignOut}>Sign out</DropdownMenuItem>
               ) : (
@@ -104,6 +108,7 @@ export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Prop
               )}
             </DropdownMenuContent>
           </DropdownMenu>
+          </>
         }
       />
       {childBars.map((bar) => (
