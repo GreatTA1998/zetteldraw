@@ -1370,6 +1370,26 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    @Override
+    public String unfinishedPrepareChange() {
+        synchronized (lock) {
+            java.util.List<OutboxEntry> batch = dao.outboxBatch(1);
+            if (batch.isEmpty()) return "";
+            OutboxEntry entry = batch.get(0);
+            if (OutboxEntry.LOG.equals(entry.entity)) {
+                NotebookLogEntity row = dao.notebookLog(entry.id);
+                String label = row == null ? entry.id : notebookLogLabel(row);
+                return label + " log " + entry.id;
+            }
+            if (OutboxEntry.NOTEBOOK.equals(entry.entity)) {
+                NotebookEntity row = dao.notebook(entry.id);
+                String label = row == null || row.title.isEmpty() ? entry.id : row.title;
+                return "notebook " + label;
+            }
+            return entry.entity + " " + entry.id;
+        }
+    }
+
     /** Newest outbox {@code queued_at}, or 0 when empty — Prepare outcome watermark only. */
     public long maxOutboxQueuedAt() {
         synchronized (lock) {

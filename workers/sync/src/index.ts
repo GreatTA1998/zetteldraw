@@ -8,7 +8,7 @@ import {
 import { backupStatus } from "./backup";
 import { deletePage, NotFound, reorderPage, undoDelete } from "./structure";
 import { handoffHtml } from "./handoff-page";
-import { R2InkStore, SHA256, sha256Hex } from "./ink";
+import { R2InkStore, SHA256 } from "./ink";
 import {
   BadRequest,
   logHeads,
@@ -244,12 +244,30 @@ export default {
         if (!SHA256.test(hash)) return finish(json({ error: "bad_request", message: "bad hash" }, 400));
         const deviceId = (url.searchParams.get("device_id") || "").trim();
         await assertCanPush(sql, uid, deviceId);
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        if ((await sha256Hex(bytes)) !== hash) {
+        const declared = (request.headers.get("content-length") || "").trim();
+        const length = Number(declared);
+        if (!declared || !Number.isInteger(length) || length < 1 || length > 256 * 1024 * 1024) {
+          return finish(json({ error: "bad_request", message: "Content-Length is required" }, 400));
+        }
+        const headerHash = (request.headers.get("x-content-sha256") || hash).trim().toLowerCase();
+        if (headerHash !== hash) {
           return finish(json({ error: "bad_request", message: `blob ${hash} does not match its sha256` }, 400));
         }
-        await ink.put(hash, bytes);
-        return finish(json({ ok: true, hash, bytes: bytes.byteLength }));
+        if (!request.body) return finish(json({ error: "bad_request", message: "blob body required" }, 400));
+        try {
+          await ink.putStream(hash, request.body, length);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "blob rejected";
+          if (/sha256|checksum|digest/i.test(message)) {
+            return finish(json({ error: "bad_request", message: `blob ${hash} does not match its sha256` }, 400));
+          }
+          throw e;
+        }
+        const stored = await ink.size(hash);
+        if (stored !== length) {
+          return finish(json({ error: "bad_request", message: `blob ${hash} does not match its sha256` }, 400));
+        }
+        return finish(json({ ok: true, hash, bytes: length }));
       }
       if (blobMatch && (request.method === "GET" || request.method === "HEAD")) {
         const hash = blobMatch[1].toLowerCase();
@@ -266,12 +284,13 @@ export default {
             }),
           );
         }
-        const bytes = await ink.get(hash);
+        const opened = await ink.open(hash);
+        if (!opened) return finish(json({ error: "not_found", message: `blob ${hash}` }, 404));
         return finish(
-          new Response(bytes, {
+          new Response(opened.body, {
             headers: {
               "content-type": "application/octet-stream",
-              "content-length": String(bytes.byteLength),
+              "content-length": String(opened.size),
               "x-zetteldraw-ink-hash": hash,
               "cache-control": "no-store",
             },

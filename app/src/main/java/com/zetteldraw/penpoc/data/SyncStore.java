@@ -110,6 +110,11 @@ public interface SyncStore {
 
     int outboxSize();
 
+    /** First leftover outbox row, named for a Prepare failure. Empty when the outbox is empty. */
+    default String unfinishedPrepareChange() {
+        return "";
+    }
+
     /** Epoch millis of the last sync pass that drained the outbox; 0 if never. */
     default long lastSyncedAt() {
         return 0L;

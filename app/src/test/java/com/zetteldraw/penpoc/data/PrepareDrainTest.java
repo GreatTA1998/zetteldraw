@@ -166,6 +166,8 @@ public class PrepareDrainTest {
             fail("expected drain failure");
         } catch (IOException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("did not finish"));
+            assertTrue(e.getMessage(), e.getMessage().contains("log ") || e.getMessage().contains("notebook "));
+            assertTrue(e.getMessage(), e.getMessage().contains("cloud push did not clear it"));
             assertTrue(e.getMessage(), !e.getMessage().contains("caught up"));
         }
         assertEquals(0, seals.get());

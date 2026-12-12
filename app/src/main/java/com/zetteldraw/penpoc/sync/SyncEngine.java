@@ -246,11 +246,9 @@ public final class SyncEngine {
                     if (store.outboxSize() == 0) break;
                 }
                 stalled = store.outboxSize() >= before ? stalled + 1 : 0;
-                if (stalled >= 2) throw new IOException("Prepare stopped. " + store.outboxSize()
-                        + " change(s) did not finish. Cancel is safe. Try Prepare transfer again.");
+                if (stalled >= 2) throw new IOException(unfinishedPrepare("the cloud push did not clear it"));
             }
-            if (store.outboxSize() != 0) throw new IOException("Prepare stopped after 12 passes with "
-                    + store.outboxSize() + " change(s) left. Tap Prepare transfer to try again.");
+            if (store.outboxSize() != 0) throw new IOException(unfinishedPrepare("12 passes left it queued"));
             checkPrepareCancelled();
             emit(onProgress, "Confirming backup…");
             try {
@@ -270,6 +268,13 @@ public final class SyncEngine {
     }
 
     private long prepareDeadlineMs;
+
+    private String unfinishedPrepare(String why) {
+        String named = store.unfinishedPrepareChange();
+        if (named == null || named.isEmpty()) named = store.outboxSize() + " change(s)";
+        return "Prepare stopped. " + named + " did not finish: " + why
+                + ". Cancel is safe. Try Prepare transfer again.";
+    }
 
     private void checkPrepareCancelled() throws IOException {
         if (prepareCancelled != null && prepareCancelled.getAsBoolean()) throw new IOException("Prepare cancelled");

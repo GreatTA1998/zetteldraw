@@ -511,11 +511,13 @@ export async function pullMeta(
   const blobs: Record<string, string> = {};
   const loadBlob = async (hash: string, kind: string, id: string) => {
     if (hash in blobs) return;
-    if (!(await store.has(hash))) {
+    const size = await store.size(hash);
+    if (size == null) {
       throw new BadRequest(
         `missing ink blob ${hash} for ${kind} ${id}; re-sync from a device that still has the file`,
       );
     }
+    if (size > INLINE_BLOB_MAX_BYTES) return;
     const bytes = await store.get(hash);
     if (bytes.length > INLINE_BLOB_MAX_BYTES) return;
     blobs[hash] = bytesToB64(bytes);

@@ -40,11 +40,19 @@ export async function backupStatus(sql: Sql, ink: InkStore, userId: string): Pro
       AND EXISTS (SELECT 1 FROM row_owners o WHERE o.table_name = 'notebook_logs' AND o.row_id = l.id AND o.user_id = ${userId})`;
 
   const missing: BackupMissing[] = [];
+  const present = new Map<string, boolean>();
+  const has = async (hash: string) => {
+    const cached = present.get(hash);
+    if (cached !== undefined) return cached;
+    const ok = await ink.has(hash);
+    present.set(hash, ok);
+    return ok;
+  };
   for (const row of boards) {
-    if (!(await ink.has(row.ink_hash))) missing.push({ table: "boards", id: row.id, ink_hash: row.ink_hash });
+    if (!(await has(row.ink_hash))) missing.push({ table: "boards", id: row.id, ink_hash: row.ink_hash });
   }
   for (const row of logs) {
-    if (!(await ink.has(row.ink_hash))) missing.push({ table: "notebook_logs", id: row.id, ink_hash: row.ink_hash });
+    if (!(await has(row.ink_hash))) missing.push({ table: "notebook_logs", id: row.id, ink_hash: row.ink_hash });
   }
 
   const uncoveredBoards = boards.length;

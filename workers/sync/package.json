@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --experimental-strip-types src/prepare-reconcile.test.ts",
+    "test": "node --experimental-strip-types src/prepare-reconcile.test.ts && node --experimental-strip-types src/blob-stream.test.ts",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

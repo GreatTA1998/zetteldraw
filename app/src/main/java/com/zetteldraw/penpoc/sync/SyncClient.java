@@ -198,6 +198,7 @@ public final class SyncClient {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/octet-stream");
             conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("X-Content-Sha256", hash);
             long length = file.length();
             if (length > Integer.MAX_VALUE) {
                 throw new IOException("blob too large: " + length);

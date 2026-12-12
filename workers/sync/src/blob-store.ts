@@ -5,6 +5,12 @@ export interface BlobStore {
   has(hash: string): Promise<boolean>;
   put(hash: string, bytes: Uint8Array): Promise<PutResult>;
   get(hash: string): Promise<Uint8Array>;
+  /** Byte length from R2 HEAD. Null when the hash is absent. */
+  size(hash: string): Promise<number | null>;
+  /** Stream the object body. Null when the hash is absent. */
+  open(hash: string): Promise<{ body: ReadableStream; size: number } | null>;
+  /** Store a known-length body. R2 checks sha256 and rejects a mismatch without keeping the object. */
+  putStream(hash: string, body: ReadableStream, bytes: number): Promise<PutResult>;
 }
 
 export function inkKey(hash: string): string {
@@ -15,7 +21,11 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const MAX_BYTES = 256 * 1024 * 1024;
 
 export class R2BlobStore implements BlobStore {
-  constructor(private readonly bucket: R2Bucket) {}
+  private readonly bucket: R2Bucket;
+
+  constructor(bucket: R2Bucket) {
+    this.bucket = bucket;
+  }
 
   async has(hash: string): Promise<boolean> {
     return (await this.bucket.head(inkKey(hash))) != null;
@@ -30,6 +40,28 @@ export class R2BlobStore implements BlobStore {
       httpMetadata: { contentType: "application/octet-stream" },
     });
     return "created";
+  }
+
+  async size(hash: string): Promise<number | null> {
+    const head = await this.bucket.head(inkKey(hash));
+    return head ? head.size : null;
+  }
+
+  async open(hash: string): Promise<{ body: ReadableStream; size: number } | null> {
+    const obj = await this.bucket.get(inkKey(hash));
+    if (!obj) return null;
+    return { body: obj.body, size: obj.size };
+  }
+
+  async putStream(hash: string, body: ReadableStream, bytes: number): Promise<PutResult> {
+    if (!SHA256.test(hash)) throw new Error("bad hash");
+    if (bytes < 1 || bytes > MAX_BYTES) throw new Error("bad size");
+    const existed = await this.has(hash);
+    await this.bucket.put(inkKey(hash), body, {
+      sha256: hash,
+      httpMetadata: { contentType: "application/octet-stream" },
+    });
+    return existed ? "exists" : "created";
   }
 
   async get(hash: string): Promise<Uint8Array> {

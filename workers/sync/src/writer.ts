@@ -121,8 +121,27 @@ function statusOf(
   };
 }
 
+let cloudWriterReady: Promise<void> | null = null;
+
 /** Additive schema so Worker can serve cloud-live before Render migrate runs. */
 export async function ensureCloudWriter(sql: Sql): Promise<void> {
+  if (!cloudWriterReady) {
+    cloudWriterReady = ensureCloudWriterOnce(sql).catch((err) => {
+      cloudWriterReady = null;
+      throw err;
+    });
+  }
+  await cloudWriterReady;
+}
+
+async function ensureCloudWriterOnce(sql: Sql): Promise<void> {
+  const cols = await sql<{ column_name: string }[]>`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'live_writers'`;
+  const have = new Set(cols.map((c) => c.column_name));
+  const needed = ["writer_kind", "cloud_edit_count", "cloud_undo_log", "cloud_undo_prev", "cloud_undo_after", "cloud_undo_page"];
+  const ops = await sql<{ t: string | null }[]>`SELECT to_regclass('public.structure_ops')::text AS t`;
+  if (needed.every((name) => have.has(name)) && ops[0]?.t) return;
   await sql.unsafe(`
     ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS writer_kind text NOT NULL DEFAULT 'device';
     ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_edit_count integer NOT NULL DEFAULT 0;
