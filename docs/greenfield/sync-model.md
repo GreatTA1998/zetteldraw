@@ -40,7 +40,7 @@ Device 1 (live)                 Cloud                    Web / Device 2
 ───────────────                 ─────                    ──────────────
 push until caught up  ------->  backup ready
 Settings → Prepare transfer --> ack (stays on Boox)
-                                unlock Hand off  <------  Settings → Hand off
+                                unlock Hand off  <------  notebook bar → Hand off
 push BLOCKED on Device 1
                                                      Device 2: sign in → pull → claim → live
 ```
@@ -48,7 +48,7 @@ push BLOCKED on Device 1
 | Step | Where | Rule |
 | --- | --- | --- |
 | **Prepare transfer** | Live Boox Settings | Final sync (outbox empty) + server ack. Does **not** open a browser. Requires Google Sign-In + sync on + live writer. |
-| **Hand off** | Web Settings → Move to a new device | Disabled until Prepare **or** lost-device confirm, **and** backup-status ready. |
+| **Hand off** | Web notebook bar → Hand off | Disabled until Prepare **or** lost-device confirm, **and** backup-status ready. |
 | **Lost device** | Web (secondary link + confirm) | Skips Prepare when old Boox is gone; still needs backup ready. |
 | **Claim** | New Boox | First successful claim becomes live writer; Hand off window closes. |
 | **Cancel Hand off** | Web | Restores previous live writer; clears prepare / lost-device flags. |
