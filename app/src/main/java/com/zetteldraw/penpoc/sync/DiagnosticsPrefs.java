@@ -19,7 +19,7 @@ public final class DiagnosticsPrefs {
     public static void setEnabled(Context ctx, boolean on) {
         prefs(ctx).edit().putBoolean("enabled", on).apply();
         if (on) {
-            DiagnosticsUploader.schedule(ctx);
+            DiagnosticsUploader.kick(ctx);
         }
     }
 
@@ -29,5 +29,13 @@ public final class DiagnosticsPrefs {
 
     static void setCursor(Context ctx, int cursor) {
         prefs(ctx).edit().putInt("cursor", Math.max(0, cursor)).apply();
+    }
+
+    static long lastSent(Context ctx) {
+        return prefs(ctx).getLong("last_sent", 0L);
+    }
+
+    static void markSent(Context ctx) {
+        prefs(ctx).edit().putLong("last_sent", System.currentTimeMillis()).apply();
     }
 }

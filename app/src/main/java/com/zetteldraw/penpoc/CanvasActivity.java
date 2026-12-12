@@ -2813,9 +2813,23 @@ public final class CanvasActivity extends Activity {
 
         CheckBox sendDiag = inkCheck(R.string.settings_send_diagnostics);
         sendDiag.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
-        sendDiag.setOnCheckedChangeListener((b, on) ->
-                com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on));
+        TextView diagStatus = panelText("", 12);
+        diagStatus.setTextColor(0xFF666666);
+        diagStatus.setText(com.zetteldraw.penpoc.sync.DiagnosticsUploader.statusLine(this));
+        final Runnable[] diagTick = new Runnable[1];
+        diagTick[0] = () -> {
+            if (!diagStatus.isAttachedToWindow()) {
+                return;
+            }
+            diagStatus.setText(com.zetteldraw.penpoc.sync.DiagnosticsUploader.statusLine(this));
+            main.postDelayed(diagTick[0], 1000);
+        };
+        sendDiag.setOnCheckedChangeListener((b, on) -> {
+            com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on);
+            diagStatus.setText(com.zetteldraw.penpoc.sync.DiagnosticsUploader.statusLine(this));
+        });
         addSettingsAction(box, sendDiag, dp(8));
+        addSettingsAction(box, diagStatus, dp(2));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
@@ -2935,6 +2949,7 @@ public final class CanvasActivity extends Activity {
         scrollLp.width = width;
         scrollLp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
         showOverlay(scroll, scrollLp, root);
+        main.post(diagTick[0]);
     }
 
     private Button settingsFooterLink(LinearLayout footer, String label, int leftMarginPx) {
