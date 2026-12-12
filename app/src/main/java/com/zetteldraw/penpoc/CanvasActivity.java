@@ -1,11 +1,9 @@
 package com.zetteldraw.penpoc;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.Canvas;
@@ -56,7 +54,6 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
 
 import androidx.core.content.FileProvider;
 
@@ -78,9 +75,6 @@ import com.zetteldraw.penpoc.sync.SyncConfig;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 import com.zetteldraw.penpoc.sync.SyncUserCopy;
-import com.zetteldraw.penpoc.pagerecord.PageRecordController;
-import com.zetteldraw.penpoc.pagerecord.PageRecordSession;
-import com.zetteldraw.penpoc.pagerecord.PageRecordState;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -101,15 +95,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class CanvasActivity extends Activity {
     private static final long SCROLL_SETTLE_MS = 160;
-    private static final int REQ_RECORD_AUDIO = 4401;
     private static final String SCRATCHPAD = "scratchpad";
     private static final String PREFS = "canvas";
     /** Most recently opened normal notebook — chip label while on Scratchpad. */
     private static final String PREF_LAST_NOTEBOOK = "lastNotebookId";
     /** Re-open Settings after {@link #recreate()} when UI size changes. */
     private static final String PREF_REOPEN_SETTINGS = "reopenSettings";
-    /** Pending Record start after mic permission dialog. */
-    private PageSlot pendingRecordSlot;
     /**
      * Scroll intent lives in {@link CollectionNav} (Y only — not page count).
      * Length SoT is Ready ink-log via the repository. Remember via
@@ -132,9 +123,6 @@ public final class CanvasActivity extends Activity {
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
     /** Blocks overlapping page-share renders. */
     private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
-    /** Page-video export; isolated from ink/sync. */
-    private final AtomicBoolean pageRecordInFlight = new AtomicBoolean(false);
-    private final PageRecordController pageRecord = new PageRecordController();
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
@@ -242,14 +230,6 @@ public final class CanvasActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LaunchLog.mark("screen created" + (savedInstanceState != null ? " (restored)" : ""));
-        // Debug smoke: synthetic strokes → page-record/ MP4s (never writes .zdl).
-        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("zd_page_record_smoke", false)) {
-            UiExecutors.renderer.execute(() -> {
-                String result = com.zetteldraw.penpoc.pagerecord.PageRecordSmoke.run(this);
-                Log.i(TAG, "page-record smoke: " + result);
-                main.post(() -> showFeedback("page-record smoke: " + result, 8_000));
-            });
-        }
         UiClick.warm(this);
         repository = ZettelData.repository(this);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -2120,258 +2100,6 @@ public final class CanvasActivity extends Activity {
         showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
     }
 
-    private void togglePageRecord(PageSlot slot) {
-        if (PageRecordSession.isRecording()) {
-            stopPageRecord(slot);
-        } else {
-            requestMicThenRecord(slot);
-        }
-    }
-
-    private void requestMicThenRecord(PageSlot slot) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startPageRecord();
-            return;
-        }
-        pendingRecordSlot = slot;
-        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        if (requestCode != REQ_RECORD_AUDIO) {
-            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-            return;
-        }
-        pendingRecordSlot = null;
-        // Granted or denied: start either way. Deny → silent video (no fake tones).
-        startPageRecord();
-    }
-
-    private void startPageRecord() {
-        PageRecordSession session = PageRecordSession.start(this);
-        syncRecordChrome();
-        if (session.phase == PageRecordSession.Phase.FAILED) {
-            showFeedback(getString(R.string.page_record_failed,
-                    session.message == null ? "" : session.message));
-            return;
-        }
-        showFeedback(session.micUsed
-                ? getString(R.string.page_record_recording_mic)
-                : getString(R.string.page_record_recording_silent), 120_000);
-    }
-
-    private void stopPageRecord(PageSlot slot) {
-        PageRecordSession session = PageRecordSession.stop();
-        syncRecordChrome();
-        if (session.phase != PageRecordSession.Phase.STOPPED) {
-            showFeedback(getString(R.string.page_record_failed,
-                    session.message == null ? "stop" : session.message));
-            return;
-        }
-        showFeedback(getString(R.string.page_record_stopped));
-        exportPageVideo(slot, false);
-    }
-
-    /** Record / Stop label on every page chrome word. */
-    private void syncRecordChrome() {
-        boolean recording = PageRecordSession.isRecording();
-        String label = getString(recording ? R.string.page_record_stop : R.string.page_record_start);
-        for (PageSlot slot : slots) {
-            slot.recordButton.setText(label);
-            inkLabel(slot.recordButton, recording);
-        }
-        updateExcludeRects();
-    }
-
-    /**
-     * Stroke-replay MP4 (or silent animation). Snapshots strokes read-only;
-     * encode under files/page-record/. Never mutates ink/sync.
-     */
-    private void exportPageVideo(PageSlot slot, boolean animation) {
-        Board page = slot.page;
-        if (page.paper == null) {
-            showFeedback(getString(R.string.page_record_not_ready));
-            return;
-        }
-        if (!pageRecordInFlight.compareAndSet(false, true)) {
-            return;
-        }
-        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
-        float origin = page.paper.origin(page.sliceIndex);
-        int width = page.paper.pageWidth;
-        int height = Math.max(1, page.slicePx);
-        showFeedback(getString(animation
-                ? R.string.page_record_anim_working : R.string.page_record_working), 60_000);
-        UiExecutors.renderer.execute(() -> {
-            PageRecordState result = animation
-                    ? pageRecord.exportAnimation(this, strokes, width, height, origin)
-                    : pageRecord.exportPage(this, strokes, width, height, origin);
-            main.post(() -> {
-                pageRecordInFlight.set(false);
-                if (result.phase != PageRecordState.Phase.DONE || result.outputMp4 == null) {
-                    showFeedback(getString(R.string.page_record_failed,
-                            result.message == null ? "" : result.message));
-                    return;
-                }
-                String note = animation
-                        ? getString(R.string.page_record_anim_done)
-                        : (result.micAudio
-                                ? getString(R.string.page_record_done)
-                                : getString(R.string.page_record_done_silent));
-                showFeedback(note);
-                showPageVideoPreview(result.outputMp4, slot, !animation);
-            });
-        });
-    }
-
-    /** In-app play/pause/seek before Share / Delete / Re-record. */
-    private void showPageVideoPreview(File mp4, PageSlot slot, boolean allowRerecord) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(Color.WHITE);
-        int pad = dp(12);
-        box.setPadding(pad, pad, pad, pad);
-        box.setClickable(true);
-
-        VideoView video = new VideoView(this);
-        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".share", mp4);
-        video.setVideoURI(uri);
-        LinearLayout.LayoutParams videoLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(220));
-        box.addView(video, videoLp);
-
-        SeekBar seek = new SeekBar(this);
-        box.addView(seek, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-        Button play = tinyButton(getString(R.string.page_record_preview_play), 14);
-        chromeWord(play);
-        controls.addView(play, wrap());
-        box.addView(controls, wrap());
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        Button share = tinyButton(getString(R.string.page_record_preview_share), 14);
-        Button delete = tinyButton(getString(R.string.page_record_preview_delete), 14);
-        Button close = tinyButton(getString(R.string.page_record_preview_close), 14);
-        chromeWord(share);
-        chromeWord(delete);
-        chromeWord(close);
-        actions.addView(share, wrap());
-        LinearLayout.LayoutParams gap = wrap();
-        gap.leftMargin = dp(14);
-        actions.addView(delete, gap);
-        if (allowRerecord) {
-            Button rerecord = tinyButton(getString(R.string.page_record_preview_rerecord), 14);
-            chromeWord(rerecord);
-            LinearLayout.LayoutParams rLp = wrap();
-            rLp.leftMargin = dp(14);
-            actions.addView(rerecord, rLp);
-            onTap(rerecord, v -> {
-                dismissOverlay();
-                // noinspection ResultOfMethodCallIgnored
-                mp4.delete();
-                requestMicThenRecord(slot);
-            });
-        }
-        LinearLayout.LayoutParams cLp = wrap();
-        cLp.leftMargin = dp(14);
-        actions.addView(close, cLp);
-        LinearLayout.LayoutParams actionsLp = wrap();
-        actionsLp.topMargin = dp(10);
-        box.addView(actions, actionsLp);
-
-        final boolean[] scrubbing = {false};
-        final Runnable tick = new Runnable() {
-            @Override
-            public void run() {
-                if (overlay == null || scrubbing[0]) {
-                    return;
-                }
-                int dur = Math.max(1, video.getDuration());
-                seek.setMax(dur);
-                seek.setProgress(Math.max(0, video.getCurrentPosition()));
-                if (video.isPlaying()) {
-                    main.postDelayed(this, 200);
-                }
-            }
-        };
-        video.setOnPreparedListener(mp -> {
-            seek.setMax(Math.max(1, mp.getDuration()));
-            mp.setLooping(false);
-            video.start();
-            play.setText(R.string.page_record_preview_pause);
-            main.post(tick);
-        });
-        video.setOnCompletionListener(mp -> play.setText(R.string.page_record_preview_play));
-        onTap(play, v -> {
-            if (video.isPlaying()) {
-                video.pause();
-                play.setText(R.string.page_record_preview_play);
-            } else {
-                video.start();
-                play.setText(R.string.page_record_preview_pause);
-                main.post(tick);
-            }
-        });
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    video.seekTo(progress);
-                }
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-                scrubbing[0] = true;
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                scrubbing[0] = false;
-                video.seekTo(seekBar.getProgress());
-                main.post(tick);
-            }
-        });
-        onTap(share, v -> shareMp4(mp4));
-        onTap(delete, v -> {
-            dismissOverlay();
-            // noinspection ResultOfMethodCallIgnored
-            mp4.delete();
-        });
-        onTap(close, v -> dismissOverlay());
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                Math.min(root.getWidth() - dp(24), dp(360)),
-                FrameLayout.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.CENTER;
-        showOverlay(box, lp, root);
-        // Keep VideoView playing: don't dismiss on scrim until Close/Delete.
-        if (overlay != null) {
-            overlay.setOnClickListener(null);
-            overlay.setClickable(true);
-        }
-    }
-
-    private void shareMp4(File mp4) {
-        try {
-            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".share", mp4);
-            Intent send = new Intent(Intent.ACTION_SEND);
-            send.setType("video/mp4");
-            send.putExtra(Intent.EXTRA_STREAM, uri);
-            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(send, getString(R.string.page_record_export)));
-        } catch (Exception e) {
-            Log.w("zd-page-record", "share mp4 failed", e);
-            showFeedback(getString(R.string.page_record_failed, e.getMessage()));
-        }
-    }
-
     /**
      * Share one Ready page as PNG via the system sheet. Snapshot strokes on the
      * main thread; render + FileProvider write off it. Never mutates ink/sync.
@@ -4122,12 +3850,10 @@ public final class CanvasActivity extends Activity {
         int last = indexAt(Math.max(top, bottom - 1));
         for (int i = first; i >= 0 && i <= last && i < slots.size(); i++) {
             PageSlot slot = slots.get(i);
-            // Link / Reorder / Share / Record / Animate / Move are only the word.
+            // Link / Reorder / Share / Move are only the word.
             addExclude(rects, slot.linkButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.reorderButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.shareButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
-            addExclude(rects, slot.recordButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
-            addExclude(rects, slot.animateButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.moveButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             // moreButton already has a finger-sized min box; small pad only.
             addExclude(rects, slot.moreButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
@@ -4185,7 +3911,7 @@ public final class CanvasActivity extends Activity {
     /**
      * Transparent stand-in for one page above the ink surface: carries the
      * page's "k/n" number (top-left, Ready slice count), Link / Reorder /
-     * Share / Record with stacked references (bottom-left), Move and ⋮
+     * Share with stacked references (bottom-left), Move and ⋮
      * (bottom-right), and the dashed separator below it. Slots are rebuilt
      * whenever the list changes, so n is always current.
      */
@@ -4198,8 +3924,6 @@ public final class CanvasActivity extends Activity {
         final Button linkButton;
         final Button reorderButton;
         final Button shareButton;
-        final Button recordButton;
-        final Button animateButton;
         final Button moveButton;
         final Button moreButton;
         final ArrayList<View> linkLines = new ArrayList<>();
@@ -4220,22 +3944,15 @@ public final class CanvasActivity extends Activity {
             labelLp.topMargin = dp(6);
             addView(number, labelLp);
 
-            boolean recording = PageRecordSession.isRecording();
             linkButton = tinyButton(getString(R.string.link), 14);
             reorderButton = tinyButton(getString(R.string.reorder), 14);
             shareButton = tinyButton(getString(R.string.share_page), 14);
-            recordButton = tinyButton(getString(recording
-                    ? R.string.page_record_stop : R.string.page_record_start), 14);
-            animateButton = tinyButton(getString(R.string.page_record_animate), 14);
             moveButton = tinyButton(getString(R.string.move), 14);
             // Hit ≈ visible label (no 48dp min / pad slop) so lasso can reach near the word.
             chromeWord(linkButton);
             chromeWord(reorderButton);
             chromeWord(shareButton);
-            chromeWord(recordButton);
-            chromeWord(animateButton);
             chromeWord(moveButton);
-            inkLabel(recordButton, recording);
             // 20sp glyph + finger min box (pad still 0). See chromeMore().
             moreButton = tinyButton(getString(R.string.notebook_options), 20);
             chromeMore(moreButton);
@@ -4243,8 +3960,6 @@ public final class CanvasActivity extends Activity {
             onTap(linkButton, v -> startMode(this, false));
             onTap(reorderButton, v -> startMode(this, true));
             onTap(shareButton, v -> sharePage(this));
-            onTap(recordButton, v -> togglePageRecord(this));
-            onTap(animateButton, v -> exportPageVideo(this, true));
             onTap(moveButton, v -> showMoveMenu(this));
             onTap(moreButton, v -> showPageMenu(this));
 
@@ -4259,7 +3974,7 @@ public final class CanvasActivity extends Activity {
             int lift = inkMidlineAboveBottom(moreButton, dots)
                     - inkMidlineAboveBottom(moveButton, inkBounds(moveButton));
 
-            // Left: references above Link · Reorder · Share · Record · Animate.
+            // Left: references above Link · Reorder · Share.
             LinearLayout left = new LinearLayout(context);
             left.setOrientation(LinearLayout.VERTICAL);
             LinearLayout lines = new LinearLayout(context);
@@ -4277,12 +3992,6 @@ public final class CanvasActivity extends Activity {
             LinearLayout.LayoutParams shareLp = wrap();
             shareLp.leftMargin = dp(14);
             leftRow.addView(shareButton, shareLp);
-            LinearLayout.LayoutParams recordLp = wrap();
-            recordLp.leftMargin = dp(14);
-            leftRow.addView(recordButton, recordLp);
-            LinearLayout.LayoutParams animLp = wrap();
-            animLp.leftMargin = dp(14);
-            leftRow.addView(animateButton, animLp);
             left.addView(leftRow, wrap());
             FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -4375,7 +4084,7 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Page chrome Link / Reorder / Share / Record / Move: padding 0 and no min
+     * Page chrome Link / Reorder / Share / Move: padding 0 and no min
      * size so the hit target is the visible label. Visual gaps live on layout
      * margins (outside the hit rect). Ink exclude holes follow view bounds.
      */
