@@ -71,6 +71,10 @@ public final class SyncEngine {
          */
         public boolean blockedAsNonWriter;
         public String writerBlockMessage;
+        /** Claim status: first / already / claimed (hand-off take). Empty when blocked. */
+        public String claimStatus = "";
+        public String sotLabel = "";
+        public long sotSince;
     }
 
     public Result run() throws IOException {
@@ -97,7 +101,11 @@ public final class SyncEngine {
             // Writer claim / push of local state only after that. Cursor advances so
             // Retry / crash resume mid-pull without wiping.
             boolean google = !config.accessToken().isEmpty();
-            if (google && store.lastSyncedAt() == 0L && !store.isRestoring()) {
+            // pullCursor > 0 means a prior restore already seeded this install.
+            // Non-writer passes used to leave lastSyncedAt at 0, which re-entered
+            // CATCH_UP restore on every cold start and could overwrite local ink.
+            boolean seeded = store.lastSyncedAt() > 0L || store.pullCursor() > 0L;
+            if (google && !seeded && !store.isRestoring()) {
                 store.setRestoring(true);
             }
             boolean restoring = store.isRestoring();
@@ -122,39 +130,48 @@ public final class SyncEngine {
                 result.restoredFromCloud = true;
                 result.restoreNotebooks = store.liveNotebookCount();
                 result.restorePages = store.livePageCountPeek();
+                client.reportRestoreComplete(result.restoreNotebooks, result.restorePages, clock.getAsLong());
             } else {
                 diag.phase("sync_start");
             }
             boolean live = claimLiveWriter(result);
+            fillWriterStatus(result);
+            boolean handoffTake = live && "claimed".equals(result.claimStatus);
             if (live) {
-                // Live writer: push-only for ink. Pull may update meta; never adopt
-                // remote ink over local (InkLogApply KEEP_LIVE_LOCAL).
-                store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
+                store.setInkPullPolicy(handoffTake
+                        ? SyncStore.InkPullPolicy.CATCH_UP
+                        : SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
                 if (result.restoredFromCloud) {
                     store.queuePlaceholderSeedsForUpload();
                 }
-                store.ensureUnsyncedQueued();
-                diag.phase("push");
-                push(result);
+                if (!handoffTake) {
+                    store.ensureUnsyncedQueued();
+                    diag.phase("push");
+                    push(result);
+                } else {
+                    diag.phase("handoff_catch_up");
+                }
             } else {
-                store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
-                diag.phase("non_writer_pull");
+                // Frozen non-writer: never CATCH_UP-adopt over the local library.
+                store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
+                diag.phase("non_writer_frozen");
             }
             IOException pullError = null;
-            if (!result.restoredFromCloud) {
+            if (!result.restoredFromCloud && live) {
                 try {
                     pull(result, null, null, 0);
                 } catch (IOException e) {
                     pullError = e;
-                    String when = live ? "after live push" : "before length sync";
-                    Log.w(TAG, "pull failed " + when, e);
-                    LaunchLog.mark("pull failed " + when + ": " + e.getMessage());
+                    Log.w(TAG, "pull failed after live push", e);
+                    LaunchLog.mark("pull failed after live push: " + e.getMessage());
                     diag.fail("pull", e, counts(0, 0, result.pulledNotebooks));
                 }
             }
-            if (!live) {
-                diag.phase("length_sync");
-                result.pulledNotebooks += inkLogSync.syncLengths();
+            if (handoffTake) {
+                store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
+                store.ensureUnsyncedQueued();
+                diag.phase("push");
+                push(result);
             }
             if (pullError != null) {
                 if (tolerateMissingInkPull && live && isMissingInkBlob(pullError)) {
@@ -164,7 +181,7 @@ public final class SyncEngine {
                     throw pullError;
                 }
             }
-            if (live && store.outboxSize() == 0) {
+            if ((live && store.outboxSize() == 0) || result.restoredFromCloud || !live) {
                 store.markSynced(clock.getAsLong());
             }
             JSONObject c = counts(restoreDone[0], restoreTotal, result.pulledNotebooks);
@@ -305,12 +322,23 @@ public final class SyncEngine {
             return true;
         }
         try {
-            client.claimWriter(config.deviceId(), deviceLabel());
+            JSONObject claimed = client.claimWriter(config.deviceId(), deviceLabel());
+            result.claimStatus = claimed.optString("status", "");
             return true;
         } catch (SyncClient.NotLiveWriter e) {
             result.blockedAsNonWriter = true;
             result.writerBlockMessage = e.serverMessage;
             return false;
+        }
+    }
+
+    private void fillWriterStatus(Result result) {
+        try {
+            JSONObject w = client.writerStatus();
+            result.sotLabel = w.optString("device_label", "");
+            result.sotSince = w.optLong("claimed_at", 0L);
+        } catch (Exception ignored) {
+            // Banner falls back to last persisted SoT if the status GET is down.
         }
     }
 

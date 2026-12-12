@@ -34,7 +34,8 @@ public final class SyncWorker extends Worker {
         com.zetteldraw.penpoc.data.SyncStore store = ZettelData.repository(getApplicationContext());
         // UI owns restore (progress + freeze shell); do not claim/push under the flag.
         if (store.isRestoring()
-                || (!config.accessToken().isEmpty() && store.lastSyncedAt() == 0L)) {
+                || (!config.accessToken().isEmpty() && store.lastSyncedAt() == 0L
+                && store.pullCursor() == 0L)) {
             LaunchLog.mark("sync skipped: restore freeze");
             return Result.success();
         }
@@ -50,11 +51,12 @@ public final class SyncWorker extends Worker {
             SyncEngine.Result r = engine.run();
             if (r.blockedAsNonWriter) {
                 Log.w(TAG, "not live writer: " + r.writerBlockMessage);
-                SyncConfig.setWriterBlockMessage(getApplicationContext(), r.writerBlockMessage);
-                LaunchLog.mark("sync pull-only: not live writer — " + r.writerBlockMessage);
+                SyncConfig.noteLease(getApplicationContext(), false, r.writerBlockMessage,
+                        r.sotLabel, r.sotSince);
+                LaunchLog.mark("sync frozen: not live writer — " + r.writerBlockMessage);
                 return Result.success();
             }
-            SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
+            SyncConfig.noteLease(getApplicationContext(), true, "", r.sotLabel, r.sotSince);
             SyncConfig.clearSessionExpired(getApplicationContext());
             String detail = "pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
                     + (r.restoredFromCloud ? " (cloud seed)" : "");

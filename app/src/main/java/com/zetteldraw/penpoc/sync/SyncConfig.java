@@ -38,6 +38,9 @@ public record SyncConfig(
     private static final String KEY_LAST_RESTORE_AT = "last_restore_at";
     private static final String KEY_LAST_RESTORE_NOTEBOOKS = "last_restore_notebooks";
     private static final String KEY_LAST_RESTORE_PAGES = "last_restore_pages";
+    private static final String KEY_SOT_LABEL = "sot_label";
+    private static final String KEY_SOT_SINCE = "sot_since";
+    private static final String KEY_LIVE_WRITER = "live_writer";
 
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
@@ -141,6 +144,50 @@ public record SyncConfig(
         prefs(context).edit().putString(KEY_WRITER_BLOCK, message == null ? "" : message).apply();
     }
 
+    /** Persist lease snapshot for the SoT banner + non-writer freeze across process death. */
+    public static void noteLease(Context context, boolean live, String block, String label, long since) {
+        SharedPreferences.Editor edit = prefs(context).edit();
+        edit.putBoolean(KEY_LIVE_WRITER, live);
+        edit.putString(KEY_WRITER_BLOCK, live ? "" : (block == null ? "" : block));
+        if (label != null) {
+            edit.putString(KEY_SOT_LABEL, label);
+        }
+        if (since > 0L) {
+            edit.putLong(KEY_SOT_SINCE, since);
+        }
+        edit.apply();
+    }
+
+    public static boolean liveWriter(Context context) {
+        return prefs(context).getBoolean(KEY_LIVE_WRITER, writerBlockMessage(context).isEmpty());
+    }
+
+    /**
+     * Apply a {@code GET /web/writer} answer. Freeze only when the server names
+     * a different device. An empty device id, or a failed request handled by
+     * the caller, leaves the last known lease state alone.
+     *
+     * @return false when the answer was not explicit
+     */
+    public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
+                                           String label, long since) {
+        if (thisDeviceId == null || thisDeviceId.isEmpty()
+                || liveDeviceId == null || liveDeviceId.isEmpty()) {
+            return false;
+        }
+        boolean live = thisDeviceId.equals(liveDeviceId);
+        noteLease(context, live, live ? "" : "This device is not the live writer.", label, since);
+        return true;
+    }
+
+    public static String sotLabel(Context context) {
+        return prefs(context).getString(KEY_SOT_LABEL, "");
+    }
+
+    public static long sotSince(Context context) {
+        return prefs(context).getLong(KEY_SOT_SINCE, 0L);
+    }
+
     public static boolean needsNestingRepair(Context context) {
         return prefs(context).getInt(KEY_NESTING_REPAIR_CODE, 0) < BuildConfig.VERSION_CODE;
     }
@@ -188,6 +235,9 @@ public record SyncConfig(
                 .putBoolean(KEY_SYNC_ON, false)
                 .remove(KEY_WRITER_BLOCK)
                 .remove(KEY_SESSION_EXPIRED)
+                .remove(KEY_SOT_LABEL)
+                .remove(KEY_SOT_SINCE)
+                .remove(KEY_LIVE_WRITER)
                 .apply();
         SyncScheduler.schedule(context);
     }

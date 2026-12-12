@@ -9,6 +9,9 @@ import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * User-facing sync/Prepare/restore copy. Internals ({@code server schema N}, stack traces)
@@ -16,6 +19,24 @@ import java.net.UnknownHostException;
  */
 public final class SyncUserCopy {
     private SyncUserCopy() {
+    }
+
+    static String hhmm(long atMs) {
+        if (atMs <= 0L) {
+            return "--:--";
+        }
+        return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(atMs));
+    }
+
+    /** Persistent SoT banner. Live writer vs frozen non-writer. */
+    public static String sotBanner(Context context, boolean live, String label, long since) {
+        String time = hhmm(since);
+        if (live) {
+            return context.getString(R.string.sot_this_device, time);
+        }
+        String name = label == null || label.isEmpty()
+                ? context.getString(R.string.sot_unknown_device) : label;
+        return context.getString(R.string.sot_not_live, name, time);
     }
 
     /** Map a Prepare-transfer failure to plain language. */
