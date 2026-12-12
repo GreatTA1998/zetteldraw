@@ -158,9 +158,18 @@ describe("web Ready page list", () => {
       get: async () => bytes,
     };
 
-    const notebooks = await listNotebooks(pool, { kind: "user", userId: "u1" }, storage);
+    let gets = 0;
+    const counting: InkStorage = {
+      ...storage,
+      get: async () => {
+        gets++;
+        return bytes;
+      },
+    };
+    const notebooks = await listNotebooks(pool, { kind: "user", userId: "u1" }, counting);
     const art = notebooks.find((n) => n.id === notebookId);
-    expect(art?.page_count).toBe(1);
+    expect(gets).toBe(0);
+    expect(art?.page_count).toBe(-1);
     expect(art?.last_edited_at).toBe(9);
     expect(logQueries).toBeGreaterThan(0);
     expect(boardQueries).toBe(0);

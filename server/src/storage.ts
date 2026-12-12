@@ -14,6 +14,8 @@ export interface InkStorage {
   has(hash: string): Promise<boolean>;
   put(hash: string, bytes: Buffer): Promise<void>;
   get(hash: string): Promise<Buffer>;
+  /** Byte length without downloading the object. */
+  size(hash: string): Promise<number>;
   /** Optional boot check (S3 creates the bucket; Worker is a no-op). */
   ensureBucket?(): Promise<void>;
 }
@@ -151,6 +153,14 @@ export class S3InkStorage implements InkStorage, ObjectStore {
     );
   }
 
+  async size(hash: string): Promise<number> {
+    const res = await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: inkKey(hash) }));
+    if (res.ContentLength == null) {
+      throw new Error(`missing length ${inkKey(hash)}`);
+    }
+    return res.ContentLength;
+  }
+
   async get(hash: string): Promise<Buffer> {
     const bytes = await this.getObject(inkKey(hash));
     if (!bytes) {
@@ -213,6 +223,18 @@ export class WorkerInkStorage implements InkStorage {
       return;
     }
     throw new Error(`ink PUT ${hash} -> ${res.status}: ${await res.text()}`);
+  }
+
+  async size(hash: string): Promise<number> {
+    const res = await fetch(this.url(hash), { method: "HEAD", headers: this.headers() });
+    if (!res.ok) {
+      throw new Error(`ink HEAD ${hash} -> ${res.status}`);
+    }
+    const n = Number(res.headers.get("content-length"));
+    if (!Number.isFinite(n)) {
+      throw new Error(`missing length ${inkKey(hash)}`);
+    }
+    return n;
   }
 
   async get(hash: string): Promise<Buffer> {
