@@ -6,3 +6,4 @@ export * from "./sync-core.js";
 export * from "./structure.js";
 export * from "./tree.js";
 export * from "./sync-diag.js";
+export * from "./web-reads.js";

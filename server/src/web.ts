@@ -2,528 +2,78 @@ import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import {
   backupStatus as sharedBackupStatus,
+  listNotebooks as sharedListNotebooks,
+  listPages as sharedListPages,
+  notebookInkHash as sharedNotebookInkHash,
+  placeOfPage as sharedPlaceOfPage,
+  placesOf as sharedPlacesOf,
   type BackupMissing,
   type BackupStatus,
+  type PagePlace,
+  type SqlClient,
+  type WebNotebook,
+  type WebPage,
+  type WebPageLink,
 } from "@zetteldraw/sync";
-import { isUnowned, ownedByUser, type OwnerTable } from "./accounts.js";
 import { pgSqlRunner } from "./db.js";
-import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
 import { asSharedBlobStore, MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
-import { shownParent } from "@zetteldraw/sync";
 import { deletePage, movePage, placeNotebook, reorderPage, undoDelete } from "./structure.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
-import { readSliceIndex, ZdlFormatError } from "./zdl.js";
 
-export type { BackupMissing, BackupStatus };
-/**
- * Read endpoints for the web overview. Notebook/page mutations are refused —
- * the companion is strictly read-only for ink. The only write it offers is
- * Hand off / lost-device ack (live-writer lease), which does not touch notebook data.
- *
- * Page identity/order is Ready-only: {@code notebook_logs} + ZDL structure index.
- * Ink preview is the Ready {@code .zdl} bytes ({@code GET .../ink}); the browser
- * replays strokes. No separate thumbnail / ZDI picture pipeline.
- * Live {@code boards} rows are not a companion list SoT (Hand-off still scans
- * uncovered BOARD ink via {@link backupStatus}).
- */
-
-export const SCRATCHPAD = "scratchpad";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export type { BackupMissing, BackupStatus, PagePlace, WebNotebook, WebPage, WebPageLink };
+export { SCRATCHPAD } from "@zetteldraw/sync";
 
 export class NotFound extends Error {}
 export class Forbidden extends Error {}
 
-export interface WebNotebook {
-  id: string;
-  kind: "scratchpad" | "notebook";
-  title: string;
-  position: string | null;
-  /** Null for Scratchpad and top-level notebooks. */
-  parent_id: string | null;
-  page_count: number;
-  last_edited_at: number | null;
-  updated_at: number | null;
-  rev: number | null;
-}
-
-/** One side of a page link, resolved like Android's → / ← chrome. */
-export interface WebPageLink {
-  id: string;
-  direction: "out" | "in";
-  other_id: string;
-  /** Scratchpad is `"scratchpad"`; otherwise a notebook UUID. */
-  other_notebook_id: string;
-  other_notebook_title: string;
-  /** 1-based index among live pages in that notebook. */
-  other_index: number;
-  other_count: number;
-}
-
-export interface WebPage {
-  id: string;
-  notebook_id: string | null;
-  position: string;
-  ink_hash: string | null;
-  ink_bytes: number;
-  created_at: number;
-  updated_at: number;
-  rev: number;
-  links: WebPageLink[];
-}
-
-export interface PagePlace {
-  page_id: string;
-  notebook_id: string;
-  notebook_title: string;
-  index: number;
-  count: number;
-}
-
-const LIVE = "b.deleted_at IS NULL AND b.conflict_of IS NULL";
-
-/** Ready-synthesized page list row (structure only; ink is the notebook log). */
-type PageListRow = Pick<
-  BoardRow,
-  "id" | "notebook_id" | "position" | "ink_hash" | "ink_bytes" | "created_at" | "updated_at" | "rev"
->;
-
-function scopeParams(scope: SyncScope): { sql: (table: "notebooks" | "boards", alias: string) => string; params: unknown[] } {
-  if (scope.kind === "user") {
-    return {
-      sql: (table, alias) => ownedByUser(table, alias, 1),
-      params: [scope.userId],
-    };
-  }
+function sqlOf(db: pg.Pool | pg.PoolClient): SqlClient {
   return {
-    sql: (table, alias) => isUnowned(table, alias),
-    params: [],
-  };
-}
-
-function logOwnSql(scope: SyncScope): { sql: string; params: unknown[] } {
-  if (scope.kind === "user") {
-    return { sql: ownedByUser("notebook_logs" as OwnerTable, "l", 1), params: [scope.userId] };
-  }
-  return {
-    sql: `NOT EXISTS (SELECT 1 FROM row_owners o WHERE o.table_name = 'notebook_logs' AND o.row_id = l.id)`,
-    params: [],
-  };
-}
-
-async function readyLogForNotebook(
-  db: pg.Pool | pg.PoolClient,
-  notebookId: string | null,
-  scope: SyncScope,
-): Promise<LogRow | null> {
-  const { sql, params } = logOwnSql(scope);
-  const nb =
-    notebookId === null
-      ? "l.notebook_id IS NULL"
-      : `l.notebook_id = $${params.length + 1}`;
-  const res = await db.query<LogRow>(
-    `SELECT l.* FROM notebook_logs l
-     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${sql} AND ${nb}
-     ORDER BY l.updated_at DESC, l.rev DESC
-     LIMIT 1`,
-    notebookId === null ? params : [...params, notebookId],
-  );
-  return res.rows[0] ?? null;
-}
-
-/** Process-local slice index by ink hash — listNotebooks used to GET every Ready log. */
-const sliceIndexByHash = new Map<string, ReturnType<typeof readSliceIndex>>();
-
-async function pagesFromReadyLog(
-  storage: InkStorage,
-  log: LogRow,
-  notebookId: string | null,
-): Promise<PageListRow[] | null> {
-  if (!log.ink_hash) {
-    return [];
-  }
-  try {
-    let slices = sliceIndexByHash.get(log.ink_hash);
-    if (!slices) {
-      const bytes = await storage.get(log.ink_hash);
-      slices = readSliceIndex(bytes);
-      sliceIndexByHash.set(log.ink_hash, slices);
-    }
-    return slices.map((slice, i) => ({
-      id: slice.id,
-      notebook_id: notebookId,
-      position: String(i).padStart(10, "0"),
-      // Per-page ink lives in the Ready log; companion fetches GET .../ink.
-      ink_hash: null,
-      ink_bytes: 0,
-      created_at: log.created_at,
-      updated_at: log.updated_at,
-      rev: log.rev,
-    }));
-  } catch (err) {
-    // Corrupt Ready log → fall back. Storage miss / transport must not look like "no pages".
-    if (err instanceof ZdlFormatError) {
-      return null;
-    }
-    throw err;
-  }
-}
-
-function toPage(row: PageListRow, links: WebPageLink[] = []): WebPage {
-  return {
-    id: row.id,
-    notebook_id: row.notebook_id,
-    position: row.position,
-    ink_hash: row.ink_hash,
-    ink_bytes: row.ink_bytes,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-    rev: row.rev,
-    links,
-  };
-}
-
-interface LinkRowLite {
-  id: string;
-  source_id: string;
-  target_id: string;
-}
-
-/**
- * Resolve notebook + 1-based index/count for each live page id (Android pageRef).
- * Missing / deleted / out-of-scope pages are omitted.
- * Ready logs are the only companion place index (no boards SQL).
- */
-export async function placesOf(
-  pool: pg.Pool | pg.PoolClient,
-  pageIds: string[],
-  scope: SyncScope,
-  storage?: InkStorage,
-): Promise<Map<string, PagePlace>> {
-  const out = new Map<string, PagePlace>();
-  if (pageIds.length === 0 || !storage) {
-    return out;
-  }
-  const want = new Set(pageIds.map((id) => id.toLowerCase()));
-  const { sql, params } = scopeParams(scope);
-  const nOwn = sql("notebooks", "n");
-
-  const placeFromPages = (
-    pages: PageListRow[],
-    notebookKey: string,
-    title: string,
-  ): void => {
-    const index = new Map(pages.map((p, i) => [p.id.toLowerCase(), i]));
-    for (const id of want) {
-      if (out.has(id)) continue;
-      const idx = index.get(id);
-      if (idx === undefined) continue;
-      out.set(id, {
-        page_id: pages[idx].id,
-        notebook_id: notebookKey,
-        notebook_title: title,
-        index: idx + 1,
-        count: pages.length,
-      });
-    }
-  };
-
-  const { sql: logSql, params: logParams } = logOwnSql(scope);
-  const logs = await pool.query<LogRow>(
-    `SELECT l.* FROM notebook_logs l
-     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${logSql}`,
-    logParams,
-  );
-  const titles = new Map<string, string>();
-  const logNbIds = [
-    ...new Set(logs.rows.map((l) => l.notebook_id).filter((id): id is string => id !== null)),
-  ];
-  if (logNbIds.length > 0) {
-    const more = await pool.query<{ id: string; title: string }>(
-      `SELECT n.id, n.title FROM notebooks n
-       WHERE n.deleted_at IS NULL AND ${nOwn} AND n.id = ANY($${params.length + 1}::uuid[])`,
-      [...params, logNbIds],
-    );
-    for (const n of more.rows) {
-      titles.set(n.id, n.title);
-    }
-  }
-  for (const log of logs.rows) {
-    if (out.size >= want.size) break;
-    const nb = log.notebook_id;
-    if (nb !== null && !titles.has(nb)) continue;
-    const pages = await pagesFromReadyLog(storage, log, nb);
-    if (!pages) continue;
-    placeFromPages(
-      pages,
-      nb === null ? SCRATCHPAD : nb,
-      nb === null ? "Scratchpad" : titles.get(nb)!,
-    );
-  }
-  return out;
-}
-
-async function linksForPages(
-  pool: pg.Pool | pg.PoolClient,
-  pageIds: string[],
-  scope: SyncScope,
-  storage?: InkStorage,
-): Promise<Map<string, WebPageLink[]>> {
-  const byPage = new Map<string, WebPageLink[]>();
-  if (pageIds.length === 0) {
-    return byPage;
-  }
-  for (const id of pageIds) {
-    byPage.set(id, []);
-  }
-
-  const { sql, params } = scopeParams(scope);
-  // page_links ownership: same row_owners pattern as sync visibility.
-  const linkVis =
-    scope.kind === "user"
-      ? ownedByUser("page_links", "k", 1)
-      : `NOT EXISTS (SELECT 1 FROM row_owners o WHERE o.table_name = 'page_links' AND o.row_id = k.id)`;
-
-  const links = await pool.query<LinkRowLite>(
-    `SELECT k.id, k.source_id, k.target_id FROM page_links k
-     WHERE k.deleted_at IS NULL AND ${linkVis}
-       AND (k.source_id = ANY($${params.length + 1}::uuid[])
-         OR k.target_id = ANY($${params.length + 1}::uuid[]))`,
-    [...params, pageIds],
-  );
-  if (links.rows.length === 0) {
-    return byPage;
-  }
-
-  const otherIds = new Set<string>();
-  for (const link of links.rows) {
-    otherIds.add(link.source_id);
-    otherIds.add(link.target_id);
-  }
-  const places = await placesOf(pool, [...otherIds], scope, storage);
-
-  for (const link of links.rows) {
-    if (pageIds.includes(link.source_id)) {
-      const place = places.get(link.target_id);
-      if (place) {
-        byPage.get(link.source_id)!.push({
-          id: link.id,
-          direction: "out",
-          other_id: link.target_id,
-          other_notebook_id: place.notebook_id,
-          other_notebook_title: place.notebook_title,
-          other_index: place.index,
-          other_count: place.count,
-        });
-      }
-    }
-    if (pageIds.includes(link.target_id)) {
-      const place = places.get(link.source_id);
-      if (place) {
-        byPage.get(link.target_id)!.push({
-          id: link.id,
-          direction: "in",
-          other_id: link.source_id,
-          other_notebook_id: place.notebook_id,
-          other_notebook_title: place.notebook_title,
-          other_index: place.index,
-          other_count: place.count,
-        });
-      }
-    }
-  }
-
-  // Outgoing first, then backlinks — same order as Android PageSlot.fill.
-  for (const [id, list] of byPage) {
-    list.sort((a, b) => {
-      if (a.direction !== b.direction) {
-        return a.direction === "out" ? -1 : 1;
-      }
-      return a.other_index - b.other_index;
-    });
-    byPage.set(id, list);
-  }
-  return byPage;
-}
-
-function notebookParam(raw: string): string | null {
-  if (raw === SCRATCHPAD) {
-    return null;
-  }
-  if (!UUID.test(raw)) {
-    throw new NotFound("notebook not found");
-  }
-  return raw.toLowerCase();
-}
-
-export async function listNotebooks(
-  pool: pg.Pool,
-  scope: SyncScope,
-  storage?: InkStorage,
-): Promise<WebNotebook[]> {
-  const { sql, params } = scopeParams(scope);
-  const nOwn = sql("notebooks", "n");
-  const notebooks = await pool.query<NotebookRow>(
-    `SELECT n.* FROM notebooks n
-     WHERE n.deleted_at IS NULL AND ${nOwn}
-     ORDER BY n.position, n.id`,
-    params,
-  );
-
-  // One checkout: Promise.all over readyLogForNotebook opens a pool client per notebook and hits the session pooler cap.
-  const readyByNotebook = new Map<string | null, { page_count: number; last_edited_at: number | null }>();
-  if (storage) {
-    const { sql: logSql, params: logParams } = logOwnSql(scope);
-    const logs = await pool.query<LogRow>(
-      `SELECT DISTINCT ON (l.notebook_id) l.*
-       FROM notebook_logs l
-       WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${logSql}
-       ORDER BY l.notebook_id, l.updated_at DESC, l.rev DESC`,
-      logParams,
-    );
-    for (const log of logs.rows) {
-      if (!log.ink_hash) continue;
-      const cached = sliceIndexByHash.get(log.ink_hash);
-      readyByNotebook.set(log.notebook_id, {
-        page_count: cached ? cached.length : -1,
-        last_edited_at: log.updated_at,
-      });
-    }
-  }
-  const readyMeta = (notebookId: string | null) =>
-    readyByNotebook.get(notebookId) ?? { page_count: 0, last_edited_at: null };
-
-  const scratchReady = readyMeta(null);
-  const tree = new Map(notebooks.rows.map((n) => [n.id, { id: n.id, parent_id: n.parent_id }]));
-  const notebookRows = notebooks.rows.map((n) => {
-    const ready = readyMeta(n.id);
-    return {
-      id: n.id,
-      kind: "notebook" as const,
-      title: n.title,
-      position: n.position,
-      parent_id: shownParent(tree, n.id),
-      page_count: ready.page_count,
-      last_edited_at: ready.last_edited_at,
-      updated_at: n.updated_at,
-      rev: n.rev,
-    };
-  });
-
-  return [
-    {
-      id: SCRATCHPAD,
-      kind: "scratchpad",
-      title: "Scratchpad",
-      position: null,
-      parent_id: null,
-      page_count: scratchReady.page_count,
-      last_edited_at: scratchReady.last_edited_at,
-      updated_at: null,
-      rev: null,
+    async query<T = Record<string, unknown>>(text: string, params: readonly unknown[] = []) {
+      const res = await db.query(text, params as unknown[]);
+      return { rows: res.rows as T[] };
     },
-    ...notebookRows,
-  ];
+  };
 }
 
-async function liveNotebook(db: pg.Pool | pg.PoolClient, id: string, scope: SyncScope): Promise<NotebookRow> {
-  const { sql, params } = scopeParams(scope);
-  const res = await db.query<NotebookRow>(
-    `SELECT n.* FROM notebooks n WHERE n.id = $${params.length + 1} AND n.deleted_at IS NULL AND ${sql("notebooks", "n")}`,
-    [...params, id],
-  );
-  if (res.rows.length === 0) {
-    throw new NotFound("notebook not found");
-  }
-  return res.rows[0];
+function blobs(storage?: InkStorage) {
+  return storage ? asSharedBlobStore(storage) : undefined;
 }
 
-/** Live page order for a notebook — Ready {@code .zdl} only. */
-async function pagesIn(
-  db: pg.Pool | pg.PoolClient,
-  notebookId: string | null,
+export function placesOf(
+  pool: pg.Pool | pg.PoolClient,
+  pageIds: string[],
   scope: SyncScope,
   storage?: InkStorage,
-): Promise<PageListRow[]> {
-  if (!storage) {
-    return [];
-  }
-  const log = await readyLogForNotebook(db, notebookId, scope);
-  if (!log) {
-    return [];
-  }
-  return (await pagesFromReadyLog(storage, log, notebookId)) ?? [];
+) {
+  return sharedPlacesOf(sqlOf(pool), pageIds, scope, blobs(storage));
 }
 
-export async function listPages(
+export function listNotebooks(pool: pg.Pool, scope: SyncScope, storage?: InkStorage) {
+  return sharedListNotebooks(sqlOf(pool), scope, blobs(storage));
+}
+
+export function listPages(
   pool: pg.Pool,
   rawNotebookId: string,
   scope: SyncScope,
   storage?: InkStorage,
   includeLinks = true,
-): Promise<WebPage[]> {
-  const notebookId = notebookParam(rawNotebookId);
-  if (notebookId !== null) {
-    await liveNotebook(pool, notebookId, scope);
-  }
-  const rows = await pagesIn(pool, notebookId, scope, storage);
-  if (!includeLinks) {
-    return rows.map((row) => toPage(row));
-  }
-  const links = await linksForPages(
-    pool,
-    rows.map((r) => r.id),
-    scope,
-    storage,
-  );
-  return rows.map((row) => toPage(row, links.get(row.id) ?? []));
+) {
+  return sharedListPages(sqlOf(pool), rawNotebookId, scope, blobs(storage), includeLinks);
 }
 
-/** Locate a live page for web navigation (page links). */
-export async function placeOfPage(
-  pool: pg.Pool,
-  pageId: string,
-  scope: SyncScope,
-  storage?: InkStorage,
-): Promise<PagePlace> {
-  if (!UUID.test(pageId)) {
-    throw new NotFound("page not found");
-  }
-  const places = await placesOf(pool, [pageId.toLowerCase()], scope, storage);
-  const place = places.get(pageId.toLowerCase());
-  if (!place) {
-    throw new NotFound("page not found");
-  }
-  return place;
+export function placeOfPage(pool: pg.Pool, pageId: string, scope: SyncScope, storage?: InkStorage) {
+  return sharedPlaceOfPage(sqlOf(pool), pageId, scope, blobs(storage));
 }
 
-export function backupStatus(
-  pool: pg.Pool,
-  storage: InkStorage,
-  scope: SyncScope,
-): Promise<BackupStatus> {
+export function backupStatus(pool: pg.Pool, storage: InkStorage, scope: SyncScope): Promise<BackupStatus> {
   return sharedBackupStatus(pgSqlRunner(pool), asSharedBlobStore(storage), scope);
 }
 
-/** Ready log hash for a notebook. Bytes are fetched only on cache-miss GET. */
-async function notebookInkHash(
-  pool: pg.Pool,
-  rawNotebookId: string,
-  scope: SyncScope,
-): Promise<string> {
-  const notebookId = rawNotebookId === SCRATCHPAD ? null : rawNotebookId;
-  if (notebookId !== null) {
-    if (!UUID.test(notebookId)) {
-      throw new NotFound("notebook not found");
-    }
-    await liveNotebook(pool, notebookId, scope);
-  }
-  const log = await readyLogForNotebook(pool, notebookId, scope);
-  if (!log?.ink_hash) {
-    throw new NotFound("ink log not found");
-  }
-  return log.ink_hash;
+function notebookInkHash(pool: pg.Pool, rawNotebookId: string, scope: SyncScope) {
+  return sharedNotebookInkHash(sqlOf(pool), rawNotebookId, scope);
 }
 
 export function registerWebRoutes(
