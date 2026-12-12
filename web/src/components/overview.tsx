@@ -7,6 +7,17 @@ import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
 import { reorder } from "@/lib/reorder";
+import {
+  applyOp,
+  notebookOf,
+  replay,
+  rollbackIds,
+  settleDelete,
+  settleMove,
+  settleUndo,
+  type View,
+  type WriteOp,
+} from "@/lib/write-queue";
 import { prefetchPaper } from "@/components/page-ink-canvas";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
@@ -118,6 +129,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const writing = useRef(false);
   const [writeBusy, setWriteBusy] = useState(false);
   const { mutate } = useSWRConfig();
+  const queue = useRef<WriteOp[]>([]);
+  const synced = useRef<View>({ pages: {}, undo: null });
+  const nextOp = useRef(1);
+  const draining = useRef(false);
   const refreshMs = viewerTarget !== null || writeBusy ? 0 : REFRESH_MS;
   const notebooksRes = useSWR<NotebooksResponse>(api.notebooksKey, fetcher, {
     refreshInterval: refreshMs,
@@ -135,7 +150,12 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     onSuccess: (data) => {
       if (!selected || data.notebook_id !== selected.id) return;
       prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
-      if (writing.current) return;
+      if (writing.current) {
+        synced.current = { ...synced.current, pages: { ...synced.current.pages, [data.notebook_id]: data.pages } };
+        paint();
+        return;
+      }
+      synced.current = { pages: { ...synced.current.pages, [data.notebook_id]: data.pages }, undo: synced.current.undo };
       if (enrichingLinks.current) {
         enrichingLinks.current = false;
         return;
@@ -231,37 +251,114 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     void mutate(`${api.pagesKey(notebookId)}?links=0`, { notebook_id: notebookId, pages: next }, { revalidate: false });
   }
 
-  function showCount(notebookId: string, delta: number) {
+  function paint() {
+    const view = replay(synced.current, queue.current);
+    for (const [notebookId, next] of Object.entries(view.pages)) showPages(notebookId, next);
     void notebooksRes.mutate(
       (cur) =>
         cur && {
-          notebooks: cur.notebooks.map((n) =>
-            n.id === notebookId && n.page_count >= 0 ? { ...n, page_count: n.page_count + delta } : n,
-          ),
+          notebooks: cur.notebooks.map((n) => {
+            const shown = view.pages[n.id];
+            return shown && n.page_count >= 0 ? { ...n, page_count: shown.length } : n;
+          }),
         },
       { revalidate: false },
     );
   }
 
+  async function send(op: WriteOp, before: View) {
+    if (op.kind === "delete") {
+      try {
+        const res = await api.deletePage(op.page.id, op.notebookId);
+        if (settleDelete(200, res.deleted) === "ok") return;
+      } catch (err) {
+        if (err instanceof ApiError && settleDelete(err.status, undefined) === "ok") return;
+        throw err;
+      }
+    } else if (op.kind === "undo") {
+      try {
+        const res = await api.undoDeletePage(op.pageId);
+        if (settleUndo(200, res.restored) === "ok") return;
+      } catch (err) {
+        if (err instanceof ApiError && settleUndo(err.status, undefined) === "ok") return;
+        throw err;
+      }
+    } else if (op.kind === "move") {
+      const from = notebookOf(before, op.pageId);
+      const alreadyThere = notebookOf(before, op.pageId) === op.to;
+      if (!from && !alreadyThere) throw new ApiError(404, "That page was moved.");
+      try {
+        await api.movePage(op.pageId, op.to, from ?? op.to);
+        return;
+      } catch (err) {
+        if (err instanceof ApiError && settleMove(err.status, alreadyThere) === "ok") return;
+        throw err;
+      }
+    } else {
+      await api.reorderPage(op.pageId, op.afterId, op.notebookId);
+    }
+  }
+
+  async function drain() {
+    if (draining.current) return;
+    draining.current = true;
+    writing.current = true;
+    setWriteBusy(true);
+    try {
+      while (queue.current.length) {
+        const op = queue.current[0];
+        const before = synced.current;
+        try {
+          await send(op, before);
+          const next = applyOp(synced.current, op);
+          if (typeof next !== "string") synced.current = next;
+          queue.current = queue.current.slice(1);
+          paint();
+        } catch (err) {
+          const drop = rollbackIds(queue.current, op.id, synced.current);
+          queue.current = queue.current.filter((item) => !drop.has(item.id));
+          paint();
+          const message = err instanceof Error ? err.message : "Edit failed";
+          toast.error(drop.size > 1 ? `${message} Later edits that depended on it were undone.` : message);
+        }
+      }
+    } finally {
+      draining.current = false;
+      writing.current = false;
+      setWriteBusy(false);
+    }
+  }
+
+  function enqueue(op: WriteOp) {
+    if (selected && pages && !synced.current.pages[selected.id] && queue.current.length === 0) {
+      synced.current = { ...synced.current, pages: { ...synced.current.pages, [selected.id]: pages } };
+    }
+    const view = replay(synced.current, queue.current);
+    const next = applyOp(view, op);
+    if (typeof next === "string") {
+      toast.error(next);
+      return;
+    }
+    queue.current = [...queue.current, op];
+    paint();
+    void drain();
+  }
+
+  useEffect(() => {
+    const onLeave = (event: BeforeUnloadEvent) => {
+      if (queue.current.length === 0) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, []);
+
   function moveSelected(notebookId: string) {
     const pageId = movePageId;
-    if (!pageId || !selected || !pages || !beginWrite()) return;
-    const before = pages;
+    if (!pageId || !selected) return;
     setMovePageId(null);
-    showPages(selected.id, before.filter((page) => page.id !== pageId));
-    showCount(selected.id, -1);
-    void api
-      .movePage(pageId, notebookId, selected.id)
-      .then(() => {
-        showCount(notebookId, 1);
-        toast("Page moved");
-      })
-      .catch((err) => {
-        showPages(selected.id, before);
-        showCount(selected.id, 1);
-        toast.error(err instanceof Error ? err.message : "Move failed");
-      })
-      .finally(endWrite);
+    enqueue({ id: nextOp.current++, kind: "move", pageId, to: notebookId });
   }
 
   function placeSelected(parentId: string | null) {
@@ -278,6 +375,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }
 
   const refreshAll = useCallback(() => {
+    if (writing.current) return;
     notebooksRes.mutate();
     pagesRes.mutate();
     backupRes.mutate();
@@ -338,6 +436,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       <div className="flex min-h-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center justify-end gap-2 border-b px-3 sm:gap-3 sm:px-4">
           <p className="mr-auto truncate text-xs text-muted-foreground">
+            {writeBusy ? "Saving" : "Saved"}
+            {" · "}
             {cloudWriter || (writerRes.data?.state === "handoff_open" && writerRes.data.writer_kind === "cloud")
               ? "Source of truth: Cloud"
               : writerRes.data?.state === "live"
@@ -425,40 +525,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   onDelete={
                     cloudWriter
                       ? () => {
-                          if (!selected || !pages || !beginWrite()) return;
-                          const before = pages;
-                          const notebookId = selected.id;
-                          showPages(notebookId, before.filter((item) => item.id !== page.id));
-                          showCount(notebookId, -1);
-                          void api
-                            .deletePage(page.id, notebookId)
-                            .then(() => {
-                              toast("Page deleted", {
-                                duration: 5000,
-                                action: {
-                                  label: "Undo",
-                                  onClick: () => {
-                                    if (!beginWrite()) return;
-                                    showPages(notebookId, before);
-                                    showCount(notebookId, 1);
-                                    void api
-                                      .undoDeletePage(page.id)
-                                      .catch((err) => {
-                                        showPages(notebookId, before.filter((item) => item.id !== page.id));
-                                        showCount(notebookId, -1);
-                                        toast.error(err instanceof Error ? err.message : "Undo failed");
-                                      })
-                                      .finally(endWrite);
-                                  },
-                                },
-                              });
-                            })
-                            .catch((err) => {
-                              showPages(notebookId, before);
-                              showCount(notebookId, 1);
-                              toast.error(err instanceof Error ? err.message : "Delete failed");
-                            })
-                            .finally(endWrite);
+                          if (!selected) return;
+                          enqueue({ id: nextOp.current++, kind: "delete", page, notebookId: selected.id });
+                          toast("Page deleted", {
+                            duration: 5000,
+                            action: {
+                              label: "Undo",
+                              onClick: () => enqueue({ id: nextOp.current++, kind: "undo", pageId: page.id }),
+                            },
+                          });
                         }
                       : undefined
                   }
@@ -480,16 +555,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                           dragId.current = null;
                           const next = reorder(pages, moved, overId);
                           if (!next) return;
-                          if (!selected || !beginWrite()) return;
-                          const before = pages;
-                          showPages(selected.id, next.pages);
-                          void api
-                            .reorderPage(moved, next.afterId, selected.id)
-                            .catch((err) => {
-                              showPages(selected.id, before);
-                              toast.error(err instanceof Error ? err.message : "Reorder failed");
-                            })
-                            .finally(endWrite);
+                          if (!selected) return;
+                          enqueue({
+                            id: nextOp.current++,
+                            kind: "reorder",
+                            notebookId: selected.id,
+                            pageId: moved,
+                            afterId: next.afterId,
+                            pages: next.pages,
+                          });
                         }
                       : undefined
                   }
