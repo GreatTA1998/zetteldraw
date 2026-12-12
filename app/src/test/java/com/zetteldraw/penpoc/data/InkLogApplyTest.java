@@ -126,7 +126,6 @@ public class InkLogApplyTest {
     }
 
     @Test
-    @Test
     public void claimAdoptTakesShorterCloudBody() {
         InkLogApply.Facts f = new InkLogApply.Facts(
                 false, false, true, true,
@@ -139,6 +138,7 @@ public class InkLogApplyTest {
         assertTrue(InkLogApply.writesPrimaryBody(InkLogApply.decide(f)));
     }
 
+    @Test
     public void logLengthPredicatesRemainMonotonic() {
         assertTrue(LogLength.remoteShortens(40, 22));
         assertFalse(LogLength.remoteShortens(22, 40));
