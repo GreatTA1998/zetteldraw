@@ -7,4 +7,4 @@ Cloud and the notebook app change a Ready log the same way.
 - Move installs the torn page on the destination and compacts the destination. The source keeps its history and appends the same delete tear. Destination is written before the source loses the page.
 - Notebook place updates parent and position. It does not rewrite a notebook log.
 
-Golden page vectors in `structure-vectors.json` are the expected page order and stroke ownership after those mutations. Both the TypeScript codec and the Java `NotebookPaper` path run them.
+Golden page vectors in `structure-vectors.json` are the expected page order and stroke ownership after those mutations. `log-bytes.json` names the `.zdl` fixtures and the sha256 of each input and output. Java and TypeScript load those same files. Split ids are minted, so a check rewrites each minted id onto the fixture id of the same piece, then the output bytes must match. Compact writes the black trailer the app writes. Split lerp uses the same float steps and truncated timestamps as `NotebookPaper`.
