@@ -29,11 +29,11 @@ Production Postgres is Supabase session-mode pooler `aws-0-ap-northeast-1.pooler
 
 | Host | Cap | Notes |
 | --- | --- | --- |
-| Render sync (`zetteldraw-sync`) | **8** | Live branch pool max. `main` still opens **10** in `server/src/db.ts`; do not deploy that pool onto the shared pooler. |
-| Worker sync host | **5** (`N`) | `postgres.js` `max: 5` in the Worker. One outage sample held **6** `postgres.js` sessions. |
-| Spare | **2** | `15 - 8 - 5`. A Render redeploy can leave extra idle sessions and use the spare. |
+| Render sync (`zetteldraw-sync`) | **8** | `POOL_MAX` in `server/src/db.ts`, on `main` and on the live sync branch. |
+| Worker sync host | **4** (`N`) | `postgres.js` `max: 4`. One outage sample held **6** sessions while the cap was 5. |
+| Spare | **3** | `15 - 8 - 4`. A Render redeploy can leave extra idle sessions and use the spare. |
 
-Steady state after the live cap was 8 Supavisor sessions plus 5 `postgres.js` sessions. Worker `max` should also be capped, at **4**, so the steady budget is Render 8 + Worker 4 and the spare is 3. That cap is not applied here: current sync is serving, and a lower Worker cap needs its own deploy and a pull check. Do not raise either pool to use the spare.
+Steady budget is Render 8 + Worker 4. Do not raise either pool to use the spare. A full pooler returns `EMAXCONNSESSION` and the web list fails.
 
 ## Tests
 
