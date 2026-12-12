@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type pg from "pg";
+import { createPool, POOL_MAX } from "../../src/db.js";
 import { listPages, listNotebooks, placesOf } from "../../src/web.js";
 import type { InkStorage } from "../../src/storage.js";
 import { readSliceIndex } from "../../src/zdl.js";
@@ -23,6 +24,15 @@ function zdlEmptyExtend(pageId: string, height = 1407): Buffer {
   parts.push(op);
   return Buffer.concat(parts);
 }
+
+describe("sync pool", () => {
+  it("leaves session-pooler room for the Worker sync host", async () => {
+    expect(POOL_MAX).toBe(8);
+    const pool = createPool("postgres://zetteldraw:zetteldraw@127.0.0.1:5432/zetteldraw");
+    expect(pool.options.max).toBe(8);
+    await pool.end();
+  });
+});
 
 describe("web Ready page list", () => {
   it("lists pages from Ready ZDL (no boards SQL)", async () => {

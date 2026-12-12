@@ -131,6 +131,13 @@ describe("web reads", () => {
     expect(pagesNoLinks.json.pages).toHaveLength(3);
     const warm = await call("GET", "/web/notebooks");
     expect(warm.json.notebooks.find((n: { id: string }) => n.id === notebookA).page_count).toBe(3);
+    const [listAgain, backup] = await Promise.all([
+      call("GET", "/web/notebooks"),
+      call("GET", "/web/backup-status"),
+    ]);
+    expect(listAgain.status).toBe(200);
+    expect(listAgain.json.notebooks[0].id).toBe("scratchpad");
+    expect(backup.status).toBe(200);
   });
 
   it("lists pages in Ready order and exposes ink_url", async () => {
