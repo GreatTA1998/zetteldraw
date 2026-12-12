@@ -92,7 +92,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private volatile SyncStore.InkPullPolicy inkPullPolicy = SyncStore.InkPullPolicy.CATCH_UP;
     /** Prepare-gate hashes already PUT to the sync host (meta-only push). */
     private final HashSet<String> remoteInkHashes = new HashSet<>();
-    /** At most one deferred page delete (Undo snackbar). Null when idle. */
+    /** At most one deferred wipe or delete (Undo snackbar). Null when idle. */
     private PendingDelete pendingDelete;
 
     public RoomBoardRepository(ZettelDatabase db, InkFileStore ink, InkMirror mirror,
@@ -518,23 +518,27 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return file.isFile() ? file.length() : 0L;
     }
 
+    /**
+     * Wipe with the same one-slot undo window as delete: snapshot, tear the
+     * slice ink, hold flush so disk stays pre-wipe until commit.
+     */
     @Override
-    public void wipePage(String boardId) {
-        synchronized (lock) {
-            if (paperWipeLocked(boardId)) {
-                return;
-            }
-            LaunchLog.mark("wipePage refused: not Ready " + boardId);
-        }
+    public boolean wipePage(String boardId) {
+        return holdTear(boardId, true);
     }
 
     /**
      * Tear-delete with a one-slot undo window: hold flush so disk/outbox stay
-     * pre-delete until {@link #commitPendingDelete}. A new delete commits any
+     * pre-delete until {@link #commitPendingDelete}. A new tear commits any
      * prior pending first. Only the open sheet that holds the page is touched.
      */
     @Override
     public boolean deletePage(String boardId) {
+        return holdTear(boardId, false);
+    }
+
+    /** Shared wipe/delete: memory tear, holdFlush, one pending undo payload. */
+    private boolean holdTear(String boardId, boolean wipe) {
         if (boardId == null) {
             return false;
         }
@@ -542,14 +546,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             commitPendingDeleteLocked();
             InkSheetStore.OpenSheet sheet = readySheetHoldingLocked(boardId);
             if (sheet == null) {
-                LaunchLog.mark("deletePage refused: not Ready " + boardId);
+                LaunchLog.mark((wipe ? "wipePage" : "deletePage") + " refused: not Ready " + boardId);
                 return false;
             }
             NotebookPaper.State before = sheet.paper.snapshot();
-            sheet.paper.tearDelete(sheet.paper.indexOfSliceId(boardId));
+            int slice = sheet.paper.indexOfSliceId(boardId);
+            if (wipe) {
+                sheet.paper.tearWipe(slice);
+            } else {
+                sheet.paper.tearDelete(slice);
+            }
             sheetStore.setSheetFlushHeld(sheet.sheetId, true);
             syncAllSliceIndices(sheet.paper);
-            pendingDelete = new PendingDelete(boardId, sheet, before);
+            pendingDelete = new PendingDelete(boardId, sheet, before, wipe);
             return true;
         }
     }
@@ -589,7 +598,9 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         pendingDelete = null;
         String sheetId = pending.sheet.sheetId;
         sheetStore.setSheetFlushHeld(sheetId, false);
-        tombstoneLinksTouchingLocked(pending.pageId);
+        if (!pending.wipe) {
+            tombstoneLinksTouchingLocked(pending.pageId);
+        }
         writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
     }
 
@@ -1719,18 +1730,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return false;
     }
 
-    /** Paper wipe by page id on a Ready sheet — never trusts cached sliceIndex. */
-    private boolean paperWipeLocked(String boardId) {
-        InkSheetStore.OpenSheet sheet = boardId == null ? null : readySheetHoldingLocked(boardId);
-        if (sheet == null) {
-            return false;
-        }
-        commitPendingDeleteLocked();
-        sheet.paper.tearWipe(sheet.paper.indexOfSliceId(boardId));
-        writer.execute(() -> sheetStore.flushSheetOrFalse(sheet.sheetId));
-        return true;
-    }
-
     private void queueLocked(String entity, String id, String op) {
         OutboxEntry entry = new OutboxEntry();
         entry.entity = entity;
@@ -1944,18 +1943,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** Deferred delete slot: disk stays pre-tear (holdFlush) until commit; Undo restores {@link #before}. */
+    /** Deferred wipe or delete: disk stays pre-tear until commit; Undo restores {@link #before}. */
     private static final class PendingDelete {
         final String pageId;
         final InkSheetStore.OpenSheet sheet;
         final NotebookPaper paper;
         final NotebookPaper.State before;
+        final boolean wipe;
 
-        PendingDelete(String pageId, InkSheetStore.OpenSheet sheet, NotebookPaper.State before) {
+        PendingDelete(String pageId, InkSheetStore.OpenSheet sheet, NotebookPaper.State before,
+                      boolean wipe) {
             this.pageId = pageId;
             this.sheet = sheet;
             this.paper = sheet.paper;
             this.before = before;
+            this.wipe = wipe;
         }
     }
 

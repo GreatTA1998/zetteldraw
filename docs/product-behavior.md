@@ -56,7 +56,7 @@ Seed top-level notebooks: Notebook 1, Notebook 2, Notebook 3 (brand-new installs
 | **Move** | Hierarchy menu; pick notebook or **+ New notebook**; page appends as newest (page id + move safety kept). |
 | **Place under…** | Same hierarchy menu; pick parent (self/descendants omitted). Sets `parent_id` only — does not merge sheets. |
 | **Hold a notebook row** (any hierarchy menu) | Drag to reorganize: release on the **upper half** of a row = before it (same parent); **lower half** = into it as last child; **empty panel space** = top-level, last. Dragged notebook and its subtree are never targets; every other listed slot takes a drop (a notebook whose stored parent is missing or on a loop is listed at top level and is a normal target there; dropping a loop member into its mate works and leaves the mate where it showed). One `placeNotebook(id, parent, before)` call on release, nothing is written before it, and the result shows where the mark was. The menu reopens once with the new order; outside tap / chip close it as always. |
-| **⋮** | Wipe (confirm) / **Delete page** — real tear-delete (no confirm) + one ~5s Undo snackbar; sync deferred until commit. |
+| **⋮** | **Wipe** and **Delete page** — no confirm. Wipe clears ink and keeps the page; delete removes the page. Both show one ~5s Undo snackbar; sync deferred until commit. |
 
 Move / reorder resolve by **page id**; cross-notebook dest rewrite before source tear; Confirm disabled while lists load or on invalid source.
 

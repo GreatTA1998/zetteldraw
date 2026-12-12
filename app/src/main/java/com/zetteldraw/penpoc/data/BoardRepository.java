@@ -123,31 +123,35 @@ public interface BoardRepository {
     boolean placePageBefore(String boardId, String beforeBoardId, String destNotebookId);
 
     /**
-     * Clear one Ready page's ink (paper slice wipe + log flush). Paper-null /
-     * unmigrated ids are a no-op — open via {@link #ensureSheet} first.
+     * Clear one Ready page's ink in memory, on its own sheet only. The page
+     * stays. Disk and outbox wait for {@link #commitPendingDelete} so the UI
+     * can offer the same one Undo as delete. A new wipe or delete commits any
+     * prior pending tear first. Paper-null / unmigrated ids return false.
+     *
+     * @return false when the page is not on a Ready sheet
      */
-    void wipePage(String boardId);
+    boolean wipePage(String boardId);
 
     /**
      * Tear-delete one Ready page in memory, on its own sheet only (no other
      * notebook is opened). Disk, outbox and link tombstones wait for
      * {@link #commitPendingDelete} so the UI can offer one Undo. A new delete,
-     * Move, Reorder, Wipe or Create page commits any pending delete first.
+     * Move, Reorder, Wipe or Create page commits any pending tear first.
      *
      * @return false when the page is not on a Ready sheet
      */
     boolean deletePage(String boardId);
 
     /**
-     * Put the pending deleted page back from its in-memory pre-tear snapshot
+     * Put the pending wipe or delete back from its in-memory pre-tear snapshot
      * (no disk read). False when nothing is pending or the sheet was replaced.
      */
     boolean undoPendingDelete();
 
     /**
-     * Flush the deferred tear to disk/outbox and tombstone links. No-op when
-     * nothing is pending. Call on undo-window timeout, dismiss, next delete,
-     * or any ink edit.
+     * Flush the deferred tear to disk/outbox. A committed delete also
+     * tombstones its links; a wipe leaves links. No-op when nothing is
+     * pending. Call on undo-window timeout, dismiss, next tear, or any ink edit.
      */
     void commitPendingDelete();
 

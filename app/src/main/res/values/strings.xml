@@ -35,10 +35,10 @@
     <string name="page_options">Page options</string>
     <string name="page_number">Page %1$d of %2$d</string>
     <string name="delete_page">Delete page</string>
-    <string name="wipe_page_title">Wipe this page?</string>
-    <string name="wipe_page_body">Its ink is cleared. The page stays.</string>
     <string name="page_deleted">Page deleted</string>
+    <string name="page_wiped">Page wiped</string>
     <string name="delete_failed">Couldn’t delete that page.</string>
+    <string name="wipe_failed">Couldn’t wipe that page.</string>
     <string name="notebook_fallback">notebook</string>
     <string name="notebook_options">⋮</string>
     <string name="new_notebook">New notebook</string>

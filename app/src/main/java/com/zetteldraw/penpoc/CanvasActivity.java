@@ -1305,7 +1305,7 @@ public final class CanvasActivity extends Activity {
         ++loadGeneration;
         showReady(collectionId, pages, scrollAfterCreate(pages));
         if (softTip) {
-            showBottomChip(true);
+            showFeedback(getString(R.string.soft_limit_tip), 7000);
         }
     }
 
@@ -1486,16 +1486,12 @@ public final class CanvasActivity extends Activity {
         return stack;
     }
 
-    /** Soft tip or delete-undo — same bottom-left chip. Soft hides Undo. */
-    private void showBottomChip(boolean soft) {
-        if (soft) {
-            showFeedback(getString(R.string.soft_limit_tip), 7000);
-            return;
-        }
+    /** Wipe/delete undo — same bottom-left chip, ~5s, Undo restores the snapshot. */
+    private void showBottomChip(int message) {
         deleteUndoBar.removeCallbacks(clearDeleteUndo);
         deleteUndoBar.removeCallbacks(clearSoftLimit);
         softLimitShowing = false;
-        deleteUndoText.setText(R.string.page_deleted);
+        deleteUndoText.setText(message);
         deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         deleteUndoText.setMaxWidth(Integer.MAX_VALUE);
         deleteUndoButton.setVisibility(View.VISIBLE);
@@ -2091,11 +2087,11 @@ public final class CanvasActivity extends Activity {
         return lp;
     }
 
-    /** Wipe (confirm) and Delete (real tear + undo chip, no confirm). */
+    /** Wipe and Delete: real tear, no confirm, one Undo chip. */
     private void showPageMenu(PageSlot slot) {
         LinearLayout menu = panel();
         menu.setMinimumWidth(dp(200));
-        addPanelButton(menu, getString(R.string.wipe), () -> confirmWipe(slot));
+        addPanelButton(menu, getString(R.string.wipe), () -> wipe(slot));
         addPanelButton(menu, getString(R.string.delete_page), () -> deletePage(slot));
         showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
     }
@@ -2144,17 +2140,6 @@ public final class CanvasActivity extends Activity {
         });
     }
 
-    private void confirmWipe(PageSlot slot) {
-        if (editsBlocked()) {
-            return;
-        }
-        LinearLayout box = panel();
-        box.addView(panelText(getString(R.string.wipe_page_title), 15));
-        box.addView(panelText(getString(R.string.wipe_page_body), 13));
-        addCancelConfirmRow(box, getString(R.string.wipe), () -> wipe(slot), true);
-        showOverlay(box, pageAnchoredLp(slot.moreButton, box), drawingArea);
-    }
-
     /**
      * Real delete (no confirm): one in-memory tear on the open sheet, then the
      * ~5s Undo chip. Timeout / dismiss / next delete / next ink edit commits.
@@ -2180,7 +2165,7 @@ public final class CanvasActivity extends Activity {
                 ? effectiveScrollY()
                 : CollectionNav.scrollYBefore(pages, Math.min(index, pages.size() - 1), pageLayout());
         showReady(collectionId, pages, target);
-        showBottomChip(false);
+        showBottomChip(R.string.page_deleted);
     }
 
     /** Hide the chip without committing — only after a successful Undo. */
@@ -2741,7 +2726,7 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Cancel + primary action row. When {@code dismissFirst}, overlay closes before
-     * {@code onConfirm} (wipe/delete). When false, caller validates then dismisses
+     * {@code onConfirm} (notebook delete). When false, caller validates then dismisses
      * (name form keeps the form open on empty input).
      */
     private void addCancelConfirmRow(LinearLayout box, String confirmLabel, Runnable onConfirm,
@@ -3772,18 +3757,28 @@ public final class CanvasActivity extends Activity {
         }
     }
 
+    /**
+     * Wipe (no confirm): clear this page's ink, keep the slice, then the same
+     * ~5s Undo chip as delete. Timeout / dismiss / next tear / next ink commits.
+     */
     private void wipe(PageSlot slot) {
         if (editsBlocked()) {
             return;
         }
-        commitDeleteUndo();
-        repository.wipePage(slot.page.id);
-        inkView.invalidatePage(slot.page.id);
+        String pageId = slot.page.id;
+        dismissOverlay();
+        cancelMode();
+        if (!repository.wipePage(pageId)) {
+            showFeedback(getString(R.string.wipe_failed));
+            return;
+        }
+        inkView.invalidatePage(pageId);
         if (pagesIn(collectionId).size() != slots.size()) {
             reloadPages(effectiveScrollY());
         } else {
             inkView.redrawAll();
         }
+        showBottomChip(R.string.page_wiped);
     }
 
     /** Side effects after {@link ToolController} has synced chrome + ink tool. The lasso has no status text. */

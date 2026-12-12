@@ -11,7 +11,7 @@ For the short version, see the [README](../README.md#the-only-three-irreversible
 | Class | Why irreversible |
 | --- | --- |
 | **1. Corrupted data** | A stroke bound to the wrong page, a torn log, or a half-applied LWW merge cannot be “undone” by the user. The ink they thought they drew is gone or lies in the wrong place. |
-| **2. Lost data from pages** | Move / reorder / tear that drops a page (or files it into the wrong notebook so it looks gone) permanently removes that slice from where the user expects it. Intentional Wipe / Delete / Lasso Cut are out of scope — those ask first. |
+| **2. Lost data from pages** | Move / reorder / tear that drops a page (or files it into the wrong notebook so it looks gone) permanently removes that slice from where the user expects it. Intentional Wipe / Delete / Lasso Cut are out of scope. Wipe and Delete offer one Undo window; after it commits, the tear is the stored sheet. |
 | **3. Lost data from bad sync / restore** | Empty seeds overwriting cloud, a second Boox pushing while another is live, or Play cutover without a complete S3 backup permanently lose or clobber the library. Web titles/thumbs alone do not prove ink is safe. |
 
 Everything else (chrome, sounds, scroll memory, tool underline) can be fixed in a later build without losing notes.
@@ -248,7 +248,7 @@ State these out loud; do not paper over them.
 | **Missing S3 objects** | Pull refuses to advance; stuck until a device that still has the file re-pushes. |
 | **Documents mirror auto-import after uninstall** | Written on pull; manual last resort only. |
 | **Instant first paint after Play install** | Cold start / first sync delay (Render ~30–60s). |
-| **Intentional Wipe / Delete / Lasso Cut** | By design, after confirm. |
+| **Intentional Wipe / Delete / Lasso Cut** | By design. Wipe and Delete are undoable until the snackbar window commits. |
 | **Pre-v63 misfiles already synced** | Wrong-dest Moves from older tip may still sit in a parent notebook on device/cloud. |
 | **SDK fence microsecond edge** | Theoretical pen-up at the exact instant a scroll starts; firmware may deliver or drop an in-progress stroke when raw drawing pauses. |
 
