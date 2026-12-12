@@ -912,25 +912,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         HashMap<String, File> largeBlobs = new HashMap<>();
         ArrayList<NotebookLogEntity> logsKept = new ArrayList<>();
         for (NotebookLogEntity row : logs) {
-            if (stagePushBlob(row.id, row.inkHash, row.deletedAt, ink.logFile(row.id),
-                    haveLarge, smallBlobs, largeBlobs, this::readLogQuietly,
-                    this::isRemoteInkHashKnown)) {
+            if (stagePushBlob(row.id, row.inkHash, row.deletedAt, ink.logFile(row.id), haveLarge, smallBlobs, largeBlobs, this::readLogQuietly, this::isRemoteInkHashKnown)) {
                 logsKept.add(row);
             }
         }
         synchronized (lock) {
             for (NotebookLogEntity seen : logsKept) {
                 NotebookLogEntity row = dao.notebookLog(seen.id);
-                if (row == null || !sameInkOutbox(seen.inkHash, seen.deletedAt, seen.updatedAt, seen.rev,
-                        row.inkHash, row.deletedAt, row.updatedAt, row.rev)) {
-                    continue;
-                }
+                if (row == null || !sameInkOutbox(seen.inkHash, seen.deletedAt, seen.updatedAt, seen.rev, row.inkHash, row.deletedAt, row.updatedAt, row.rev)) continue;
                 if (!attachPushBlob(row.id, row.inkHash, smallBlobs, largeBlobs, batch, (hash, bytes) -> {
-                    row.inkHash = hash;
-                    row.inkBytes = bytes;
+                    row.inkHash = hash; row.inkBytes = bytes; dao.upsertNotebookLog(row);
+                })) continue;
+                File inkFile = ink.logFile(row.id);
+                if (row.deletedAt == null && inkFile.isFile() && row.inkBytes != inkFile.length()) {
+                    row.inkBytes = inkFile.length();
                     dao.upsertNotebookLog(row);
-                })) {
-                    continue;
                 }
                 batch.logs.add(row);
             }
@@ -974,53 +970,32 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      * Hashes already on the sync host stay meta-only (no slot, no body) so Prepare
      * Syncing changes can push dozens of Ready logs in one round.
      */
-    private static boolean stagePushBlob(
-            String id, String inkHash, Long deletedAt, File file, boolean[] haveLarge,
-            HashMap<String, byte[]> small, HashMap<String, File> large,
-            Function<String, byte[]> reader, java.util.function.Predicate<String> remoteKnown) {
-        if (inkHash == null || deletedAt != null || !file.exists()) {
-            return true;
-        }
-        if (remoteKnown.test(inkHash)) {
-            return true;
-        }
+    private static boolean stagePushBlob(String id, String inkHash, Long deletedAt, File file, boolean[] haveLarge, HashMap<String, byte[]> small, HashMap<String, File> large, Function<String, byte[]> reader, java.util.function.Predicate<String> remoteKnown) {
+        if (inkHash == null || deletedAt != null || !file.exists() || remoteKnown.test(inkHash)) return true;
         if (file.length() > SyncStore.INLINE_BLOB_MAX_BYTES) {
-            if (haveLarge[0]) {
-                return false;
-            }
+            if (haveLarge[0]) return false;
             haveLarge[0] = true;
             large.put(id, file);
             return true;
         }
         byte[] bytes = reader.apply(id);
-        if (bytes != null) {
-            small.put(id, bytes);
-        }
+        if (bytes != null) small.put(id, bytes);
         return true;
     }
 
-    /** Attach staged bytes; repair hash when file is newer. False = large hash failed. */
-    private static boolean attachPushBlob(
-            String id, String inkHash, HashMap<String, byte[]> small, HashMap<String, File> large,
-            PushBatch batch, BiConsumer<String, Long> repairHash) {
+    private static boolean attachPushBlob(String id, String inkHash, HashMap<String, byte[]> small, HashMap<String, File> large, PushBatch batch, BiConsumer<String, Long> repairHash) {
         byte[] bytes = small.get(id);
         if (bytes != null) {
             String actual = InkFileStore.sha256(bytes);
-            if (!actual.equals(inkHash)) {
-                repairHash.accept(actual, (long) bytes.length);
-            }
+            if (!actual.equals(inkHash)) repairHash.accept(actual, (long) bytes.length);
             batch.blobs.put(actual, bytes);
             return true;
         }
         File largeFile = large.get(id);
-        if (largeFile == null) {
-            return true;
-        }
+        if (largeFile == null) return true;
         try {
             String actual = InkFileStore.sha256File(largeFile);
-            if (!actual.equals(inkHash)) {
-                repairHash.accept(actual, largeFile.length());
-            }
+            if (!actual.equals(inkHash)) repairHash.accept(actual, largeFile.length());
             batch.blobFiles.put(actual, largeFile);
             return true;
         } catch (IOException e) {
@@ -1029,11 +1004,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** Outbox re-read unchanged: same ink meta fields for log (or legacy board attach). */
-    private static boolean sameInkOutbox(String aHash, Long aDeleted, long aUpdated, long aRev,
-                                         String bHash, Long bDeleted, long bUpdated, long bRev) {
-        return Objects.equals(aHash, bHash) && Objects.equals(aDeleted, bDeleted)
-                && aUpdated == bUpdated && aRev == bRev;
+    private static boolean sameInkOutbox(String aHash, Long aDeleted, long aUpdated, long aRev, String bHash, Long bDeleted, long bUpdated, long bRev) {
+        return Objects.equals(aHash, bHash) && Objects.equals(aDeleted, bDeleted) && aUpdated == bUpdated && aRev == bRev;
     }
 
     @Override
@@ -1121,26 +1093,30 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                     if (row.deletedAt != null || row.conflictOf != null || row.inkHash == null) {
                         continue;
                     }
-                    if (!ink.logFile(row.id).isFile()) {
+                    File file = ink.logFile(row.id);
+                    if (!file.isFile()) {
                         continue;
                     }
-                    if (queueIfAbsent(OutboxEntry.LOG, row.id)) {
-                        added[0]++;
+                    String reason = row.rev <= 0 ? "no rev" : "hash differs";
+                    try {
+                        String hash = InkFileStore.sha256File(file);
+                        if (row.rev > 0 && hash.equals(row.inkHash) && row.inkBytes == file.length()) continue;
+                        if (row.rev > 0 && hash.equals(row.inkHash)) reason = "byte count differs";
+                    } catch (IOException e) {
+                        reason = "hash failed";
                     }
+                    LaunchLog.mark("prepare changed " + row.id + " bytes=" + file.length() + " " + reason);
+                    if (queueIfAbsent(OutboxEntry.LOG, row.id)) added[0]++;
                 }
             });
-            if (added[0] > 0) {
-                LaunchLog.mark("queueAllLiveLogsForUpload added " + added[0] + " outbox rows");
-            }
+            if (added[0] > 0) LaunchLog.mark("queueAllLiveLogsForUpload added " + added[0] + " outbox rows");
             return added[0];
         }
     }
 
     @Override
     public void rememberRemoteInkHash(String hash) {
-        if (hash != null && !hash.isEmpty()) {
-            remoteInkHashes.add(hash);
-        }
+        if (hash != null && !hash.isEmpty()) remoteInkHashes.add(hash);
     }
 
     @Override
@@ -1174,7 +1150,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                             row.updatedAt = System.currentTimeMillis();
                             dao.upsertNotebookLog(row);
                         }
-                        out.add(new HeldLiveLog(row.id, hash));
+                        out.add(new HeldLiveLog(row.id, hash, file.length()));
                     } catch (IOException e) {
                         LaunchLog.mark("heldLiveLogs hash failed " + row.id + ": " + e.getMessage());
                     }

@@ -92,6 +92,38 @@ public class PrepareDrainTest {
     }
 
     @Test
+    public void unchangedLibraryPrepareDoesNotPushOrUploadAgain() throws Exception {
+        AtomicInteger pushes = new AtomicInteger();
+        AtomicInteger blobs = new AtomicInteger();
+        AtomicInteger seals = new AtomicInteger();
+        server = new TinyServer((path, body) -> {
+            if (path.startsWith("/sync/blob")) {
+                blobs.incrementAndGet();
+            }
+            if (path.startsWith("/sync/push")) {
+                pushes.incrementAndGet();
+                return applied(body);
+            }
+            if (path.startsWith("/sync/prepare-transfer")) {
+                seals.incrementAndGet();
+                return "{\"ok\":true}";
+            }
+            return route(path);
+        });
+        prepare(false);
+        int firstPushes = pushes.get();
+        int firstBlobs = blobs.get();
+        assertTrue(firstPushes > 0);
+        pushes.set(0);
+        blobs.set(0);
+        prepare(false);
+        assertEquals("unchanged logs stay off the outbox", 0, pushes.get());
+        assertEquals("hashes already on the host are not uploaded again", 0, blobs.get());
+        assertEquals(2, seals.get());
+        assertTrue(firstBlobs >= 0);
+    }
+
+    @Test
     public void handoffTakeStillPullsBeforeItPushes() throws Exception {
         AtomicInteger seals = new AtomicInteger();
         server = new TinyServer((path, body) -> {
@@ -133,7 +165,7 @@ public class PrepareDrainTest {
             prepare(false);
             fail("expected drain failure");
         } catch (IOException e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("remaining change"));
+            assertTrue(e.getMessage(), e.getMessage().contains("did not finish"));
             assertTrue(e.getMessage(), !e.getMessage().contains("caught up"));
         }
         assertEquals(0, seals.get());

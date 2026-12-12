@@ -84,7 +84,8 @@ function parseHeldLogs(raw: unknown): HeldLiveLog[] | null {
       typeof (row as { ink_hash?: unknown }).ink_hash === "string"
         ? (row as { ink_hash: string }).ink_hash.trim()
         : "";
-    return { id, ink_hash };
+    const ink_bytes = (row as { ink_bytes?: unknown }).ink_bytes;
+    return typeof ink_bytes === "number" && ink_bytes >= 0 ? { id, ink_hash, ink_bytes } : { id, ink_hash };
   });
 }
 
@@ -285,7 +286,7 @@ export default {
           return finish(json({ error: "bad_request", message: "schema_version mismatch" }, 400));
         }
         await assertCanPush(sql, uid, body.device_id || "");
-        const results = await pushMeta(sql, ink, body, { kind: "user", userId: uid });
+        const results = await pushMeta(sql, ink, body, { kind: "user", userId: uid }, true);
         return finish(json({ schema_version: SCHEMA_VERSION, results }));
       }
 

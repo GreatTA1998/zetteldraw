@@ -146,6 +146,19 @@ public final class SyncClient {
      * Stream a large ink file as raw octets (no Base64). Server verifies sha256 == {@code hash}.
      * Used so Prepare transfer can push a 14MB+ Scratchpad without a ~75MB heap spike.
      */
+    /** HEAD only. 404 means the host does not have this hash yet. */
+    boolean blobPresent(String hash) throws IOException {
+        HttpURLConnection conn = open("HEAD", "/sync/blob/" + hash, READ_TIMEOUT_MS);
+        try {
+            int code = conn.getResponseCode();
+            if (code == 404) return false;
+            if (code != 200) readChecked(conn, code);
+            return code == 200;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     void putBlob(String hash, File file, String deviceId) throws IOException {
         if (file == null || !file.isFile()) {
             throw new IOException("missing blob file for " + hash);
@@ -291,17 +304,11 @@ public final class SyncClient {
                     if (row == null || row.id() == null || row.inkHash() == null) {
                         continue;
                     }
-                    held.put(new JSONObject()
-                            .put("id", row.id())
-                            .put("ink_hash", row.inkHash()));
+                    held.put(new JSONObject().put("id", row.id()).put("ink_hash", row.inkHash()).put("ink_bytes", row.inkBytes()));
                 }
             }
-            JSONObject body = new JSONObject()
-                    .put("device_id", deviceId)
-                    .put("device_label", deviceLabel == null ? "" : deviceLabel)
-                    .put("held_logs", held);
-            return request("POST", "/sync/prepare-transfer",
-                    body.toString().getBytes(StandardCharsets.UTF_8));
+            JSONObject body = new JSONObject().put("device_id", deviceId).put("device_label", deviceLabel == null ? "" : deviceLabel).put("held_logs", held);
+            return request("POST", "/sync/prepare-transfer", body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (JSONException e) {
             throw new IOException("/sync/prepare-transfer body", e);
         }

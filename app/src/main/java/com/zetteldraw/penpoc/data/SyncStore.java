@@ -104,7 +104,7 @@ public interface SyncStore {
     }
 
     /** One on-disk Ready log Prepare will keep in the cloud restore set. */
-    record HeldLiveLog(String id, String inkHash) {}
+    record HeldLiveLog(String id, String inkHash, long inkBytes) {}
 
     void markSynced(long now);
 

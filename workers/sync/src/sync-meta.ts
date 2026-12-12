@@ -225,9 +225,12 @@ function incomingShrinksLog(existing: LogRow, incoming: Omit<LogRow, "rev">): bo
   return incoming.ink_bytes < existing.ink_bytes;
 }
 
-function resolveLog(existing: LogRow | null, incoming: Incoming<LogRow>, newId: () => string): Decision<LogRow> {
+function resolveLog(existing: LogRow | null, incoming: Incoming<LogRow>, newId: () => string, liveDevice: boolean): Decision<LogRow> {
   const row = stripBase(incoming);
-  if (existing !== null && incomingShrinksLog(existing, row)) {
+  if (existing !== null && sameLog(existing, row)) {
+    return { status: "applied", write: null, restamp: false, copy: null };
+  }
+  if (!liveDevice && existing !== null && incomingShrinksLog(existing, row)) {
     const copy = needsConflictCopy(row, existing)
       ? { ...withoutRev(row), id: newId(), conflict_of: existing.id, deleted_at: null }
       : null;
@@ -236,7 +239,6 @@ function resolveLog(existing: LogRow | null, incoming: Incoming<LogRow>, newId: 
   if (existing === null || incoming.base_rev === existing.rev) {
     return { status: "applied", write: row, restamp: false, copy: null };
   }
-  if (sameLog(existing, row)) return { status: "applied", write: null, restamp: false, copy: null };
   return inkConflictDecision(existing, row, newId);
 }
 
@@ -376,7 +378,7 @@ async function loadPullRows<T>(
   );
 }
 
-export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope: SyncScope): Promise<PushResult[]> {
+export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope: SyncScope, liveDevice = false): Promise<PushResult[]> {
   for (const [hash, b64] of Object.entries(body.blobs)) {
     const bytes = b64ToBytes(b64);
     if ((await sha256Hex(bytes)) !== hash) throw new BadRequest(`blob ${hash} does not match its sha256`);
@@ -415,7 +417,7 @@ export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope:
       "notebook_logs",
       LOG_COLS,
       body.logs,
-      (e, i) => resolveLog(e, i, () => crypto.randomUUID()),
+      (e, i) => resolveLog(e, i, () => crypto.randomUUID(), liveDevice),
       inkBlobMissing,
     );
     await pushEntityGroup<LinkRow, (typeof body.links)[number]>(
@@ -547,6 +549,7 @@ export async function pullMeta(
 export interface HeldLiveLog {
   id: string;
   ink_hash: string;
+  ink_bytes?: number;
 }
 
 type LiveOwnedLog = {
@@ -622,22 +625,19 @@ export async function reconcilePrepareLiveLogs(
     );
   }
   const heldById = new Map<string, string>();
+  const heldBytes = new Map<string, number>();
   for (const row of held) {
     const id = typeof row?.id === "string" ? row.id.trim().toLowerCase() : "";
     const hash = typeof row?.ink_hash === "string" ? row.ink_hash.trim().toLowerCase() : "";
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ||
-      !/^[0-9a-f]{64}$/.test(hash)
-    ) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || !/^[0-9a-f]{64}$/.test(hash)) {
       throw new BadRequest("held_logs entries need id (uuid) and ink_hash (sha256)");
     }
     heldById.set(id, hash);
+    if (typeof row.ink_bytes === "number" && row.ink_bytes >= 0) heldBytes.set(id, row.ink_bytes);
   }
   for (const hash of new Set(heldById.values())) {
     if (!(await store.has(hash))) {
-      throw new BadRequest(
-        `Held ink not in cloud yet (${hash.slice(0, 12)}…). Keep Wi‑Fi on and try Prepare transfer again.`,
-      );
+      throw new BadRequest(`Held ink not in cloud yet (${hash.slice(0, 12)}…). Keep Wi‑Fi on and try Prepare transfer again.`);
     }
   }
 
@@ -646,10 +646,7 @@ export async function reconcilePrepareLiveLogs(
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${PUSH_LOCK})`;
     const live = await loadLiveOwnedLogs(tx as unknown as Sql, scope);
-    const plan = planPrepareReconcile(
-      live.map((r) => ({ id: r.id, ink_hash: r.ink_hash })),
-      heldById,
-    );
+    const plan = planPrepareReconcile(live.map((r) => ({ id: r.id, ink_hash: r.ink_hash })), heldById);
     const byId = new Map(live.map((r) => [r.id, r]));
     for (const a of plan.align) {
       const row = byId.get(a.id)!;
@@ -657,7 +654,7 @@ export async function reconcilePrepareLiveLogs(
         id: row.id,
         notebook_id: row.notebook_id,
         ink_hash: a.ink_hash,
-        ink_bytes: row.ink_bytes,
+        ink_bytes: heldBytes.get(a.id) ?? row.ink_bytes,
         slice_height: row.slice_height,
         conflict_of: null,
         created_at: row.created_at,
