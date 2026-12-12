@@ -62,7 +62,7 @@ function splitCsv(s: string): string[] {
 }
 
 function sqlClient(env: Env) {
-  return postgres(env.HYPERDRIVE.connectionString, { prepare: false, max: 5 });
+  return postgres(env.HYPERDRIVE.connectionString, { prepare: false, max: 4 });
 }
 
 function userId(p: Principal | undefined): string | null {
