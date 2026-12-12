@@ -8,4 +8,4 @@ Shape A sync door: Supabase Postgres (Hyperdrive) + R2 ink + Hand off HTML.
 - Secrets: `SESSION_SECRET`, `GOOGLE_CLIENT_IDS`, `DEVICE_TOKENS` (match Render during dual-run so `zd1` tokens work)
 - Bindings: R2 `zetteldraw-ink`, Hyperdrive `zetteldraw-supabase`
 
-**Do not delete Render** until Elton confirms tip cutover + second-device restore.
+Render web and sync may be suspended after the Cloudflare site, sync Worker, and `/apk` checks pass. Do not delete those services until a later restore check says deletion is safe.

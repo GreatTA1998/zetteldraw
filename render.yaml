@@ -56,7 +56,7 @@ services:
       - key: NEXT_TELEMETRY_DISABLED
         value: "1"
       - key: ZD_SERVER_URL
-        value: https://zetteldraw-sync.onrender.com
+        value: https://zetteldraw-sync.eltonlin1998.workers.dev
       - key: NEXT_PUBLIC_GOOGLE_CLIENT_ID
         sync: false
       - key: ZD_DEVICE_TOKEN

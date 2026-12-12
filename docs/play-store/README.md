@@ -31,7 +31,7 @@ Copy `keystore.properties.example` to `keystore.properties` in the repo root and
 
 `-Pzetteldraw.syncToken` is ignored for release. `BuildConfig.SYNC_TOKEN` is empty so a Play build cannot authenticate with the shared device token. Debug builds can still take the property.
 
-Hosted sync URL (from `render.yaml`): `https://zetteldraw-sync.onrender.com`. The web OAuth client id is public and baked into `BuildConfig` by default (same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the web service). Tip and Play share that default; override with `-Pzetteldraw.syncUrl` / `-Pzetteldraw.googleWebClientId` only for LAN/dev.
+Hosted sync URL: `https://zetteldraw-sync.eltonlin1998.workers.dev`. The web OAuth client id is public and baked into `BuildConfig` by default (same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the web service). Tip and Play share that default; override with `-Pzetteldraw.syncUrl` / `-Pzetteldraw.googleWebClientId` only for LAN/dev.
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
@@ -108,7 +108,7 @@ Not collected: advertising ID, Android ID, IMEI, serial, location, contacts, SMS
 | Device model name | Device or other IDs | Yes | No | Optional | No | App functionality |
 | Launch timeline | App info and performance → Diagnostics | Yes (sent) | No | Optional | Not stored by app code | App functionality |
 
-**Shared: No.** Data is sent to the first-party sync server (`https://zetteldraw-sync.onrender.com` in the release command above). It is not sold and not sent to advertisers. Google Sign-In runs through Play services; the app then sends the ID token to that server. Google's form treats "shared" as transferred to a third party. A service provider processing data only for you is not "shared". Re-read the console help text on the day you submit, in case the wording around Google Sign-In has changed.
+**Shared: No.** Data is sent to the first-party sync server (`https://zetteldraw-sync.eltonlin1998.workers.dev`). It is not sold and not sent to advertisers. Google Sign-In runs through Play services; the app then sends the ID token to that server. Google's form treats "shared" as transferred to a third party. A service provider processing data only for you is not "shared". Re-read the console help text on the day you submit, in case the wording around Google Sign-In has changed.
 
 **Encrypted in transit:** Yes, for a build whose `zetteldraw.syncUrl` is `https://`. The manifest still allows cleartext so a debug URL can be `http://` on a LAN. Do not ship a Play build pointed at HTTP. There is no certificate pinning.
 
