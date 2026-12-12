@@ -115,22 +115,26 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     { kind: "index"; index: number } | { kind: "page"; pageId: string } | null
   >(null);
 
+  const writing = useRef(false);
+  const [writeBusy, setWriteBusy] = useState(false);
+  const refreshMs = viewerTarget !== null || writeBusy ? 0 : REFRESH_MS;
   const notebooksRes = useSWR<NotebooksResponse>(api.notebooksKey, fetcher, {
-    refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
+    refreshInterval: refreshMs,
     keepPreviousData: true,
-    errorRetryCount: 1,
+    errorRetryCount: 0,
   });
   const notebooks = notebooksRes.data?.notebooks;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
   const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
   const enrichingLinks = useRef(false);
   const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
-    refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
+    refreshInterval: refreshMs,
     keepPreviousData: true,
-    errorRetryCount: 1,
+    errorRetryCount: 0,
     onSuccess: (data) => {
       if (!selected || data.notebook_id !== selected.id) return;
       prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
+      if (writing.current) return;
       if (enrichingLinks.current) {
         enrichingLinks.current = false;
         return;
@@ -153,14 +157,14 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     return () => window.clearTimeout(t);
   }, []);
   const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
-    refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
+    refreshInterval: refreshMs,
     keepPreviousData: true,
-    errorRetryCount: 1,
+    errorRetryCount: 0,
   });
   const writerRes = useSWR<WriterStatus>(api.writerKey, fetcher, {
-    refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
+    refreshInterval: refreshMs,
     keepPreviousData: true,
-    errorRetryCount: 1,
+    errorRetryCount: 0,
   });
   const dragId = useRef<string | null>(null);
   const cloudWriter = writerRes.data?.state === "cloud_live";
@@ -206,37 +210,53 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     setViewerTarget({ kind: "index", index });
   }, []);
 
+  function beginWrite(): boolean {
+    if (writing.current || !selected) return false;
+    writing.current = true;
+    setWriteBusy(true);
+    return true;
+  }
+
+  function endWrite() {
+    writing.current = false;
+    setWriteBusy(false);
+  }
+
+  function refreshLibrary() {
+    void pagesRes.mutate();
+    void notebooksRes.mutate();
+  }
+
   function moveSelected(notebookId: string) {
     const pageId = movePageId;
-    if (!pageId) return;
+    if (!pageId || !selected || !beginWrite()) return;
     setMovePageId(null);
     toast.loading("Moving page…");
     void api
-      .movePage(pageId, notebookId)
+      .movePage(pageId, notebookId, selected.id)
       .then(() => {
-        pagesRes.mutate();
-        notebooksRes.mutate();
-        writerRes.mutate();
+        refreshLibrary();
         toast.dismiss();
         toast("Page moved");
       })
       .catch((err) => {
         toast.dismiss();
         toast.error(err instanceof Error ? err.message : "Move failed");
-      });
+      })
+      .finally(endWrite);
   }
 
   function placeSelected(parentId: string | null) {
-    if (!selected || selected.kind !== "notebook") return;
+    if (!selected || selected.kind !== "notebook" || !beginWrite()) return;
     setPlaceOpen(false);
     void api
       .placeNotebook(selected.id, parentId, null)
       .then(() => {
-        notebooksRes.mutate();
-        writerRes.mutate();
+        void notebooksRes.mutate();
         toast("Notebook placed");
       })
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"));
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"))
+      .finally(endWrite);
   }
 
   const refreshAll = useCallback(() => {
@@ -387,20 +407,23 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   onDelete={
                     cloudWriter
                       ? () => {
+                          if (!selected || !beginWrite()) return;
                           toast.loading("Deleting page…");
                           void api
-                            .deletePage(page.id)
+                            .deletePage(page.id, selected.id)
                             .then(() => {
-                              pagesRes.mutate();
-                              notebooksRes.mutate();
-                              writerRes.mutate();
+                              refreshLibrary();
                               toast.dismiss();
                               toast("Page deleted", {
                                 duration: 5000,
                                 action: {
                                   label: "Undo",
                                   onClick: () => {
-                                    void api.undoDeletePage(page.id).then(() => pagesRes.mutate());
+                                    if (!beginWrite()) return;
+                                    void api
+                                      .undoDeletePage(page.id)
+                                      .then(() => refreshLibrary())
+                                      .finally(endWrite);
                                   },
                                 },
                               });
@@ -408,7 +431,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                             .catch((err) => {
                               toast.dismiss();
                               toast.error(err instanceof Error ? err.message : "Delete failed");
-                            });
+                            })
+                            .finally(endWrite);
                         }
                       : undefined
                   }
@@ -430,9 +454,14 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                           dragId.current = null;
                           const next = reorder(pages, moved, overId);
                           if (!next) return;
-                          void api.reorderPage(moved, next.afterId).then(() => pagesRes.mutate()).catch((err) => {
-                            toast.error(err instanceof Error ? err.message : "Reorder failed");
-                          });
+                          if (!selected || !beginWrite()) return;
+                          void api
+                            .reorderPage(moved, next.afterId, selected.id)
+                            .then(() => refreshLibrary())
+                            .catch((err) => {
+                              toast.error(err instanceof Error ? err.message : "Reorder failed");
+                            })
+                            .finally(endWrite);
                         }
                       : undefined
                   }

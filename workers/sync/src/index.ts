@@ -120,6 +120,7 @@ function mapError(e: unknown): Response {
     return json({ error: "missing_blobs", message: e.message, missing_hashes: e.missingHashes }, 400);
   }
   if (e instanceof NotFound) return json({ error: "not_found", message: e.message }, 404);
+  if (e instanceof Error && e.name === "Busy") return json({ error: "busy", message: e.message }, 409);
   if (e instanceof BadRequest) return json({ error: "bad_request", message: e.message }, 400);
   console.error(e);
   return json({ error: "internal", message: e instanceof Error ? e.message : "error" }, 500);
@@ -365,23 +366,52 @@ export default {
       if (request.method === "POST" && pageWrite) {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         const [, pageId, action] = pageWrite;
-        if (action === "delete") return finish(json(await deletePage(db, ink, scope, pageId)));
-        if (action === "undo") return finish(json(await undoDelete(db, ink, scope, pageId)));
-        if (action === "move") {
-          const body = (await request.json().catch(() => ({}))) as { notebook_id?: unknown; before_id?: unknown };
+        if (action === "delete") {
+          const body = (await request.json().catch(() => ({}))) as { notebook_id?: unknown };
           if (typeof body.notebook_id !== "string") {
             return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
+          }
+          return finish(json(await deletePage(db, ink, scope, pageId, Date.now(), body.notebook_id)));
+        }
+        if (action === "undo") return finish(json(await undoDelete(db, ink, scope, pageId)));
+        if (action === "move") {
+          const body = (await request.json().catch(() => ({}))) as {
+            notebook_id?: unknown;
+            before_id?: unknown;
+            source_notebook_id?: unknown;
+          };
+          if (typeof body.notebook_id !== "string") {
+            return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
+          }
+          if (typeof body.source_notebook_id !== "string") {
+            return finish(json({ error: "bad_request", message: "source_notebook_id is required" }, 400));
           }
           if (body.before_id !== null && body.before_id !== undefined && typeof body.before_id !== "string") {
             return finish(json({ error: "bad_request", message: "before_id must be a page id or null" }, 400));
           }
-          return finish(json(await movePage(db, ink, scope, pageId, body.notebook_id, body.before_id ?? null)));
+          return finish(
+            json(
+              await movePage(
+                db,
+                ink,
+                scope,
+                pageId,
+                body.notebook_id,
+                body.before_id ?? null,
+                Date.now(),
+                body.source_notebook_id,
+              ),
+            ),
+          );
         }
-        const body = (await request.json().catch(() => ({}))) as { after_id?: unknown };
+        const body = (await request.json().catch(() => ({}))) as { after_id?: unknown; notebook_id?: unknown };
+        if (typeof body.notebook_id !== "string") {
+          return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
+        }
         if (body.after_id !== null && body.after_id !== undefined && typeof body.after_id !== "string") {
           return finish(json({ error: "bad_request", message: "after_id must be a page id or null" }, 400));
         }
-        return finish(json(await reorderPage(db, ink, scope, pageId, body.after_id ?? null)));
+        return finish(json(await reorderPage(db, ink, scope, pageId, body.after_id ?? null, Date.now(), body.notebook_id)));
       }
 
       const nbWrite = path.match(/^\/web\/notebooks\/([^/]+)\/place$/);

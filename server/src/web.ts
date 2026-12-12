@@ -642,12 +642,17 @@ export function registerWebRoutes(
     });
   }
 
-  app.post<{ Params: { id: string } }>("/web/pages/:id/delete", async (req) => {
+  app.post<{ Params: { id: string }; Body: { notebook_id?: unknown } }>("/web/pages/:id/delete", async (req) => {
     if (!storage) throw new BadRequest("ink storage is required");
+    const notebook = req.body?.notebook_id;
+    if (typeof notebook !== "string") throw new BadRequest("notebook_id is required");
     try {
-      return await deletePage(pool, storage, scopeOf(req), req.params.id);
+      return await deletePage(pool, storage, scopeOf(req), req.params.id, notebook);
     } catch (err) {
-      if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
+      if (err instanceof Error && (err.name === "NotFound" || err.name === "Busy")) {
+        if (err.name === "NotFound") throw new NotFound(err.message);
+        throw err;
+      }
       if (err instanceof Error && err.name === "NotLiveWriter") throw err;
       throw new BadRequest(err instanceof Error ? err.message : "Delete failed");
     }
@@ -659,45 +664,52 @@ export function registerWebRoutes(
       return await undoDelete(pool, storage, scopeOf(req), req.params.id);
     } catch (err) {
       if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && err.name === "NotLiveWriter") throw err;
+      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
       throw new BadRequest(err instanceof Error ? err.message : "Undo failed");
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { after_id?: unknown } }>("/web/pages/:id/reorder", async (req) => {
-    if (!storage) throw new BadRequest("ink storage is required");
-    const after = req.body?.after_id;
-    if (after !== null && after !== undefined && typeof after !== "string") {
-      throw new BadRequest("after_id must be a page id or null");
-    }
-    try {
-      return await reorderPage(pool, storage, scopeOf(req), req.params.id, after ?? null);
-    } catch (err) {
-      if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && err.name === "NotLiveWriter") throw err;
-      throw new BadRequest(err instanceof Error ? err.message : "Reorder failed");
-    }
-  });
-
-  app.post<{ Params: { id: string }; Body: { notebook_id?: unknown; before_id?: unknown } }>(
-    "/web/pages/:id/move",
+  app.post<{ Params: { id: string }; Body: { after_id?: unknown; notebook_id?: unknown } }>(
+    "/web/pages/:id/reorder",
     async (req) => {
       if (!storage) throw new BadRequest("ink storage is required");
-      const dest = req.body?.notebook_id;
-      const before = req.body?.before_id;
-      if (typeof dest !== "string") throw new BadRequest("notebook_id is required");
-      if (before !== null && before !== undefined && typeof before !== "string") {
-        throw new BadRequest("before_id must be a page id or null");
+      const after = req.body?.after_id;
+      const notebook = req.body?.notebook_id;
+      if (typeof notebook !== "string") throw new BadRequest("notebook_id is required");
+      if (after !== null && after !== undefined && typeof after !== "string") {
+        throw new BadRequest("after_id must be a page id or null");
       }
       try {
-        return await movePage(pool, storage, scopeOf(req), req.params.id, dest, before ?? null);
+        return await reorderPage(pool, storage, scopeOf(req), req.params.id, after ?? null, notebook);
       } catch (err) {
         if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-        if (err instanceof Error && err.name === "NotLiveWriter") throw err;
-        throw new BadRequest(err instanceof Error ? err.message : "Move failed");
+        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
+        throw new BadRequest(err instanceof Error ? err.message : "Reorder failed");
       }
     },
   );
+
+  app.post<{
+    Params: { id: string };
+    Body: { notebook_id?: unknown; before_id?: unknown; source_notebook_id?: unknown };
+  }>("/web/pages/:id/move", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    const dest = req.body?.notebook_id;
+    const before = req.body?.before_id;
+    const source = req.body?.source_notebook_id;
+    if (typeof dest !== "string") throw new BadRequest("notebook_id is required");
+    if (typeof source !== "string") throw new BadRequest("source_notebook_id is required");
+    if (before !== null && before !== undefined && typeof before !== "string") {
+      throw new BadRequest("before_id must be a page id or null");
+    }
+    try {
+      return await movePage(pool, storage, scopeOf(req), req.params.id, dest, before ?? null, source);
+    } catch (err) {
+      if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
+      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
+      throw new BadRequest(err instanceof Error ? err.message : "Move failed");
+    }
+  });
 
   app.post<{ Params: { id: string }; Body: { parent_id?: unknown; before_id?: unknown } }>(
     "/web/notebooks/:id/place",
@@ -714,7 +726,7 @@ export function registerWebRoutes(
         return await placeNotebook(pool, scopeOf(req), req.params.id, parent ?? null, before ?? null);
       } catch (err) {
         if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-        if (err instanceof Error && err.name === "NotLiveWriter") throw err;
+        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
         throw new BadRequest(err instanceof Error ? err.message : "Place failed");
       }
     },

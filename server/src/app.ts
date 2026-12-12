@@ -23,6 +23,7 @@ import {
   type SyncScope,
 } from "./sync.js";
 import { BadRequest, parsePushBody } from "./validate.js";
+import { Busy } from "@zetteldraw/sync";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
 import { assertCanPush, claimWriter, NotLiveWriter } from "./writer.js";
 import {
@@ -186,6 +187,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
     if (err instanceof BadRequest || err instanceof SharedBadRequest) {
       return reply.code(400).send({ error: "bad_request", message: err.message });
+    }
+    if (err instanceof Busy || (err instanceof Error && err.name === "Busy")) {
+      return reply.code(409).send({ error: "busy", message: err.message });
     }
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {

@@ -55,6 +55,13 @@ export class Forbidden extends Error {
   }
 }
 
+export class Busy extends Error {
+  constructor(message = "Another library write is already running.") {
+    super(message);
+    this.name = "Busy";
+  }
+}
+
 export class NotLiveWriter extends Error {
   readonly sotLabel: string;
   readonly sotSince: number | null;

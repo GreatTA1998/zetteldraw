@@ -9,6 +9,7 @@
 
 import {
   BadRequest,
+  Busy,
   CLOUD_DEVICE_ID,
   currentMaxRev,
   HANDOFF_MS,
@@ -86,6 +87,24 @@ export interface ClaimResult {
 }
 
 /** Single per-user transaction lock serializing every lease & data mutation (I-1). */
+/** One in-flight write per user. A second caller gets Busy instead of holding a pool connection. */
+export async function withUserTryLock<T>(
+  db: SqlRunner,
+  scope: SyncScope,
+  fn: (tx: SqlClient) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    const sql =
+      scope.kind === "user"
+        ? "SELECT pg_try_advisory_xact_lock(7144, hashtext($1)) AS locked"
+        : "SELECT pg_try_advisory_xact_lock(7144, 0) AS locked";
+    const params = scope.kind === "user" ? [scope.userId] : [];
+    const got = await tx.query<{ locked: boolean }>(sql, params);
+    if (!got.rows[0]?.locked) throw new Busy();
+    return fn(tx);
+  });
+}
+
 export async function withUserLock<T>(
   db: SqlRunner,
   scope: SyncScope,

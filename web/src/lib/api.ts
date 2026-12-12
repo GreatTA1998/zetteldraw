@@ -100,7 +100,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         ? "Sign-in expired or was not accepted. Sign in again."
         : res.status === 502 || res.status === 504
           ? "The zetteldraw server is not responding."
-          : (body?.message ?? `Request failed (${res.status}).`);
+          : res.status === 429
+            ? "The library is busy. Wait a moment and try again."
+            : (body?.message ?? `Request failed (${res.status}).`);
     throw new ApiError(res.status, message);
   }
   if (body === null) throw new ApiError(res.status, "The library response was incomplete. Try again.");
@@ -130,25 +132,25 @@ export const api = {
   cancelHandOff: () => request<WriterStatus>("/api/writer/cancel", { method: "POST", body: "{}" }),
   ackLostDevice: () => request<WriterStatus>("/api/writer/lost-device", { method: "POST", body: "{}" }),
   handBackWriter: () => request<WriterStatus>("/api/writer/hand-back", { method: "POST", body: "{}" }),
-  deletePage: (pageId: string) =>
+  deletePage: (pageId: string, notebookId: string) =>
     request<{ ok: true; deleted: boolean; page_id: string }>(`/api/zd/pages/${pageId}/delete`, {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ notebook_id: notebookId }),
     }),
   undoDeletePage: (pageId: string) =>
     request<{ ok: true; restored: boolean; page_id: string }>(`/api/zd/pages/${pageId}/undo`, {
       method: "POST",
       body: "{}",
     }),
-  reorderPage: (pageId: string, afterId: string | null) =>
+  reorderPage: (pageId: string, afterId: string | null, notebookId: string) =>
     request<{ ok: true; order: string[] }>(`/api/zd/pages/${pageId}/reorder`, {
       method: "POST",
-      body: JSON.stringify({ after_id: afterId }),
+      body: JSON.stringify({ after_id: afterId, notebook_id: notebookId }),
     }),
-  movePage: (pageId: string, notebookId: string) =>
+  movePage: (pageId: string, notebookId: string, sourceNotebookId: string) =>
     request<{ ok: true; page_id: string; notebook_id: string }>(`/api/zd/pages/${pageId}/move`, {
       method: "POST",
-      body: JSON.stringify({ notebook_id: notebookId, before_id: null }),
+      body: JSON.stringify({ notebook_id: notebookId, before_id: null, source_notebook_id: sourceNotebookId }),
     }),
   placeNotebook: (notebookId: string, parentId: string | null, beforeId: string | null) =>
     request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {

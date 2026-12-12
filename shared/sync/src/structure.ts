@@ -14,7 +14,7 @@ import {
   replayZdl,
   type ZdlPaper,
 } from "../../zdl/dist/zdl.js";
-import { requireCloudWriterTx, withUserLock } from "./lease.js";
+import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
 import { positionBetween } from "./order.js";
 import { isAbove, shownParent } from "./tree.js";
 import { recordLogVersionTx } from "./sync-core.js";
@@ -30,6 +30,9 @@ import {
   type SqlRunner,
   type SyncScope,
 } from "./types.js";
+
+/** One Ready log. The free sync instance OOMs if a write downloads the whole library. */
+export const STRUCTURE_LOG_BUDGET = 48 * 1024 * 1024;
 
 interface ReadyLog {
   logId: string;
@@ -50,7 +53,29 @@ function parseUuid(raw: string, label: string): string {
   return raw.toLowerCase();
 }
 
-async function findLog(tx: SqlClient, storage: BlobStore, userId: string, pageId: string): Promise<ReadyLog> {
+function notebookKey(raw: string): string | null {
+  if (raw === "scratchpad") return null;
+  return parseUuid(raw, "notebook");
+}
+
+function assertLogBudget(bytes: number): void {
+  if (bytes > STRUCTURE_LOG_BUDGET) {
+    throw new BadRequest("Notebook log is too large to rewrite on this server.");
+  }
+}
+
+async function findLog(
+  tx: SqlClient,
+  storage: BlobStore,
+  userId: string,
+  pageId: string,
+  notebook?: string | null,
+): Promise<ReadyLog> {
+  if (notebook !== undefined) {
+    const ready = await logForNotebook(tx, storage, userId, notebookKey(notebook ?? "scratchpad"));
+    if (!ready.ids.includes(pageId)) throw new NotFound("page not found");
+    return ready;
+  }
   const own = ownedByUserSql("notebook_logs", "l", 1);
   const logs = await tx.query<{
     id: string;
@@ -64,6 +89,7 @@ async function findLog(tx: SqlClient, storage: BlobStore, userId: string, pageId
     [userId],
   );
   for (const log of logs.rows) {
+    assertLogBudget(Number(log.ink_bytes ?? 0));
     const ids = readSliceIndex(await storage.get(log.ink_hash)).map((s) => s.id);
     if (ids.includes(pageId)) {
       return {
@@ -104,6 +130,7 @@ async function logForNotebook(
   );
   const log = logs.rows[0];
   if (!log) throw new NotFound("notebook log not found");
+  assertLogBudget(Number(log.ink_bytes ?? 0));
   const ids = readSliceIndex(await storage.get(log.ink_hash)).map((s) => s.id);
   return {
     logId: log.id,
@@ -238,13 +265,14 @@ export async function deletePage(
   scope: SyncScope,
   rawPageId: string,
   now = Date.now(),
+  notebook?: string | null,
 ): Promise<{ ok: true; deleted: boolean; page_id: string }> {
   if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
   const id = parseUuid(rawPageId, "page");
-  return withUserLock(db, scope, async (tx) => {
+  return withUserTryLock(db, scope, async (tx) => {
     const writer = await requireCloudWriterTx(tx, scope.userId, now);
     try {
-      const ready = await findLog(tx, storage, scope.userId, id);
+      const ready = await findLog(tx, storage, scope.userId, id, notebook);
       const after = await rewriteLog(tx, storage, scope.userId, ready, ready.ids.filter((x) => x !== id), now);
       await tx.query(
         `UPDATE live_writers
@@ -277,7 +305,7 @@ export async function undoDelete(
 ): Promise<{ ok: true; restored: boolean; page_id: string }> {
   if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
   const id = parseUuid(rawId, "page");
-  return withUserLock(db, scope, async (tx) => {
+  return withUserTryLock(db, scope, async (tx) => {
     const undo = await requireCloudWriterTx(tx, scope.userId, now);
     if (undo.cloud_undo_page !== id) throw new NotFound("page not found");
     if (undo.cloud_undo_dest_log || undo.cloud_undo_nb_position != null || undo.cloud_undo_nb_after_position != null) {
@@ -320,14 +348,15 @@ export async function reorderPage(
   rawPageId: string,
   afterId: string | null,
   now = Date.now(),
+  notebook?: string | null,
 ): Promise<{ ok: true; page_id: string; after_id: string | null; order: string[] }> {
   if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
   const id = parseUuid(rawPageId, "page");
   const after = afterId && UUID.test(afterId) ? afterId.toLowerCase() : null;
   if (afterId && !after) throw new BadRequest("after_id must be a page id or null");
-  return withUserLock(db, scope, async (tx) => {
+  return withUserTryLock(db, scope, async (tx) => {
     await requireCloudWriterTx(tx, scope.userId, now);
-    const ready = await findLog(tx, storage, scope.userId, id);
+    const ready = await findLog(tx, storage, scope.userId, id, notebook);
     if (after && !ready.ids.includes(after)) throw new NotFound("after page not found");
     if (after === id) {
       await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
@@ -363,6 +392,7 @@ export async function movePage(
   destNotebook: string,
   beforeId: string | null,
   now = Date.now(),
+  sourceNotebook?: string | null,
 ): Promise<{ ok: true; page_id: string; notebook_id: string }> {
   if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
   const id = parseUuid(rawPageId, "page");
@@ -371,9 +401,9 @@ export async function movePage(
   const destId = scratch ? null : destNotebook.toLowerCase();
   const before = beforeId && UUID.test(beforeId) ? beforeId.toLowerCase() : null;
   if (beforeId && !before) throw new BadRequest("before_id must be a page id or null");
-  return withUserLock(db, scope, async (tx) => {
+  return withUserTryLock(db, scope, async (tx) => {
     await requireCloudWriterTx(tx, scope.userId, now);
-    const source = await findLog(tx, storage, scope.userId, id);
+    const source = await findLog(tx, storage, scope.userId, id, sourceNotebook);
     if (source.notebookId === destId) throw new BadRequest("Move needs a different notebook.");
     const dest = await logForNotebook(tx, storage, scope.userId, destId);
     if (before && !dest.ids.includes(before)) throw new NotFound("before page not found");
@@ -421,7 +451,7 @@ export async function placeNotebook(
   if (parentId && !parent) throw new BadRequest("parent_id must be a notebook id or null");
   const before = beforeId && UUID.test(beforeId) ? beforeId.toLowerCase() : null;
   if (beforeId && !before) throw new BadRequest("before_id must be a notebook id or null");
-  return withUserLock(db, scope, async (tx) => {
+  return withUserTryLock(db, scope, async (tx) => {
     await requireCloudWriterTx(tx, scope.userId, now);
     const own = ownedByUserSql("notebooks", "n", 1);
     const all = await tx.query<{ id: string; parent_id: string | null; position: string }>(

@@ -13,8 +13,15 @@ import { asSharedBlobStore, type InkStorage } from "./storage.js";
 
 export { NotFound };
 
-export function deletePage(pool: pg.Pool, storage: InkStorage, scope: SyncScope, raw: string, now = Date.now()) {
-  return sharedDeletePage(pgSqlRunner(pool), asSharedBlobStore(storage), scope, raw, now);
+export function deletePage(
+  pool: pg.Pool,
+  storage: InkStorage,
+  scope: SyncScope,
+  raw: string,
+  notebook: string,
+  now = Date.now(),
+) {
+  return sharedDeletePage(pgSqlRunner(pool), asSharedBlobStore(storage), scope, raw, now, notebook);
 }
 
 export function undoDelete(pool: pg.Pool, storage: InkStorage, scope: SyncScope, raw: string, now = Date.now()) {
@@ -27,9 +34,10 @@ export function reorderPage(
   scope: SyncScope,
   raw: string,
   afterId: string | null,
+  notebook: string,
   now = Date.now(),
 ) {
-  return sharedReorderPage(pgSqlRunner(pool), asSharedBlobStore(storage), scope, raw, afterId, now);
+  return sharedReorderPage(pgSqlRunner(pool), asSharedBlobStore(storage), scope, raw, afterId, now, notebook);
 }
 
 export function movePage(
@@ -39,9 +47,19 @@ export function movePage(
   raw: string,
   destNotebook: string,
   beforeId: string | null,
+  sourceNotebook: string,
   now = Date.now(),
 ) {
-  return sharedMovePage(pgSqlRunner(pool), asSharedBlobStore(storage), scope, raw, destNotebook, beforeId, now);
+  return sharedMovePage(
+    pgSqlRunner(pool),
+    asSharedBlobStore(storage),
+    scope,
+    raw,
+    destNotebook,
+    beforeId,
+    now,
+    sourceNotebook,
+  );
 }
 
 export function placeNotebook(

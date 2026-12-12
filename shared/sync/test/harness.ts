@@ -151,6 +151,7 @@ export class FakePostgres implements SqlRunner {
   };
 
   private readonly lockQueues = new Map<string, Promise<void>>();
+  private readonly heldKeys = new Set<string>();
   lockAcquisitions = 0;
 
   private acquireLock(key: string): Promise<() => void> {
@@ -178,6 +179,15 @@ export class FakePostgres implements SqlRunner {
     heldLocks?: Array<() => void>,
   ): Promise<{ rows: unknown[] }> | { rows: unknown[] } {
     const sql = rawSql.replace(/\s+/g, " ").trim();
+
+    if (sql.startsWith("SELECT pg_try_advisory_xact_lock")) {
+      const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
+      if (this.heldKeys.has(key)) return { rows: [{ locked: false }] };
+      this.heldKeys.add(key);
+      heldLocks?.push(() => this.heldKeys.delete(key));
+      this.lockAcquisitions++;
+      return { rows: [{ locked: true }] };
+    }
 
     if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
       const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
@@ -630,6 +640,10 @@ export class FakePostgres implements SqlRunner {
     const tx: SqlClient = {
       query: async <R = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) => {
         // Acquire advisory lock BEFORE cloning state so waiting transactions observe committed state!
+        if (sql.trim().startsWith("SELECT pg_try_advisory_xact_lock")) {
+          const res = await this.exec(this.state, sql, params, heldLocks);
+          return res as { rows: R[] };
+        }
         if (sql.trim().startsWith("SELECT pg_advisory_xact_lock")) {
           await this.exec(this.state, sql, params, heldLocks);
           return { rows: [] as R[] };
