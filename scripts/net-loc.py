@@ -1,59 +1,44 @@
 #!/usr/bin/env python3
-"""Net LOC from git numstat. Token-free: git + stdlib only.
+"""Net LOC from git numstat. Token-free path rules only.
 
-Usage: scripts/net-loc.py [base] [--check]
+Usage: scripts/net-loc.py [base] [--check] [--self-test]
   base defaults to origin/main (or "base" in .netloc.json). Diff is base...HEAD.
-  Prints production/tests/total net and raw added/deleted. Skips binaries.
+  Headline is production net. Tests are one informational line.
+  Production: app/src/main, server/src, workers/*/src, shared/*/src, web/src,
+  excluding test/, tests/, __tests__, testdata, fixtures, androidTest,
+  *.test.*, *.spec.*. Docs, scripts, lockfiles, generated files do not count.
   --check exits 1 when production net > 0, unless NETLOC_ALLOW=1 or label loc-ok
-  (set via NETLOC_LABELS=comma,separated or GITHUB labels JSON).
-
-Config .netloc.json at the repo root (optional). Keys replace defaults when present:
-  base, exclude, tests   — exclude/tests are path globs (** / * / ?).
-  Paths matching exclude (lockfiles, generated) are omitted. Else tests globs
-  count as tests; everything else is production.
+  (NETLOC_LABELS or the GitHub event labels).
+  --self-test builds a fixture repo and checks the counts.
 """
-import json, os, re, subprocess, sys
+import json, os, subprocess, sys, tempfile
 
-DEFAULTS = {
-    "base": "origin/main",
-    "exclude": [
-        "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock",
-        "**/npm-shrinkwrap.json", "**/Cargo.lock", "**/go.sum", "**/poetry.lock",
-        "**/Pipfile.lock", "**/composer.lock", "**/Gemfile.lock",
-        "**/dist/**", "**/build/**", "**/.next/**", "**/out/**", "**/coverage/**",
-        "**/generated/**", "**/*.min.js", "**/*.min.css", "**/*.map",
-        "**/gradle/wrapper/gradle-wrapper.jar",
-    ],
-    "tests": [
-        "**/src/test/**", "**/src/androidTest/**", "**/test/**", "**/tests/**",
-        "**/__tests__/**", "**/*Test.java", "**/*Tests.java", "**/*Test.kt",
-        "**/*Tests.kt", "**/*.test.js", "**/*.test.ts", "**/*.test.tsx",
-        "**/*.test.mjs", "**/*.spec.js", "**/*.spec.ts", "**/*.spec.tsx",
-        "**/testdata/**", "**/fixtures/**",
-    ],
-}
+PROD = ("app/src/main/", "server/src/", "web/src/")
+SKIP_DIR = {"test", "tests", "__tests__", "testdata", "fixtures", "androidTest"}
+LOCK = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json",
+        "Cargo.lock", "go.sum", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock"}
 
 
-def glob_re(pat):
-    i, out = 0, []
-    if "/" not in pat:
-        pat = "**/" + pat
-    while i < len(pat):
-        if pat.startswith("**/", i):
-            out.append("(?:.*/)?"); i += 3
-        elif pat.startswith("**", i):
-            out.append(".*"); i += 2
-        elif pat[i] == "*":
-            out.append("[^/]*"); i += 1
-        elif pat[i] == "?":
-            out.append("[^/]"); i += 1
-        else:
-            out.append(re.escape(pat[i])); i += 1
-    return re.compile("^" + "".join(out) + "$")
+def prod_path(path):
+    if path.startswith(PROD):
+        return True
+    p = path.split("/")
+    return len(p) >= 4 and p[0] in ("workers", "shared") and p[2] == "src"
 
 
-def matches(path, pats):
-    return any(p.match(path) for p in pats)
+def side(path):
+    parts = path.split("/")
+    name = parts[-1]
+    if any(x in SKIP_DIR for x in parts):
+        return True
+    return ".test." in name or ".spec." in name
+
+
+def skipped(path):
+    name = path.rsplit("/", 1)[-1]
+    if name in LOCK or name.endswith(".lock") or name == "gradle-wrapper.jar":
+        return True
+    return any(x in path.split("/") for x in ("dist", "build", ".next", "generated", "schemas"))
 
 
 def numstat_path(raw):
@@ -67,18 +52,6 @@ def numstat_path(raw):
     return raw.split(" => ", 1)[1]
 
 
-def load_cfg(root):
-    cfg = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
-    path = os.path.join(root, ".netloc.json")
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        for k in ("base", "exclude", "tests"):
-            if k in data:
-                cfg[k] = data[k]
-    return cfg
-
-
 def labels():
     names = [x.strip() for x in os.environ.get("NETLOC_LABELS", "").split(",") if x.strip()]
     ev = os.environ.get("GITHUB_EVENT_PATH")
@@ -89,11 +62,83 @@ def labels():
     return names
 
 
-def fmt(n):
-    return f"{n:+d}"
+def count(base):
+    prod, tests = [0, 0], [0, 0]
+    diff = subprocess.check_output(["git", "diff", "--numstat", f"{base}...HEAD"], text=True, errors="replace")
+    for line in diff.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3 or parts[0] == "-":
+            continue
+        path = numstat_path(parts[2])
+        if skipped(path):
+            continue
+        add, delete = int(parts[0]), int(parts[1])
+        if side(path):
+            tests[0] += add; tests[1] += delete
+        elif prod_path(path):
+            prod[0] += add; prod[1] += delete
+    return prod, tests
+
+
+def report(base):
+    (pa, pd), (ta, td) = count(base)
+    print(f"base {base}...HEAD")
+    print(f"production   net {pa - pd:+d}  raw +{pa}/-{pd}")
+    print(f"tests        net {ta - td:+d}  raw +{ta}/-{td}")
+    return pa - pd
+
+
+def self_test():
+    files = {
+        "app/src/main/A.java": "a\n",
+        "server/src/s.ts": "s\n",
+        "web/src/w.ts": "w\n",
+        "workers/sync/src/k.ts": "k\n",
+        "shared/zdl/src/z.ts": "z\n",
+        "app/src/test/ATest.java": "t\n",
+        "web/src/w.test.ts": "t\n",
+        "shared/zdl/testdata/v.json": "{}\n",
+        "docs/readme.md": "d\n",
+        "scripts/harness.sh": "h\n",
+        "package-lock.json": "{}\n",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*a):
+            subprocess.check_call(["git", *a], cwd=tmp, stdout=subprocess.DEVNULL)
+        git("init", "-q")
+        git("config", "user.email", "netloc@test")
+        git("config", "user.name", "netloc")
+        for path, body in files.items():
+            os.makedirs(os.path.join(tmp, os.path.dirname(path)), exist_ok=True)
+            open(os.path.join(tmp, path), "w").write(body)
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp, text=True).strip()
+        open(os.path.join(tmp, "app/src/main/A.java"), "w").write("a\nb\n")
+        open(os.path.join(tmp, "web/src/w.ts"), "w").write("w\nw2\n")
+        open(os.path.join(tmp, "app/src/test/ATest.java"), "w").write("t\nt2\nt3\n")
+        open(os.path.join(tmp, "docs/readme.md"), "w").write("d\n" * 8)
+        open(os.path.join(tmp, "scripts/harness.sh"), "w").write("h\n" * 5)
+        open(os.path.join(tmp, "package-lock.json"), "w").write("{}\n{}\n")
+        git("add", ".")
+        git("commit", "-qm", "change")
+        here = os.getcwd()
+        os.chdir(tmp)
+        try:
+            (pa, pd), (ta, td) = count(base)
+        finally:
+            os.chdir(here)
+    # production +2 (A.java +1, w.ts +1). tests +2. docs/scripts/lock ignored.
+    if (pa, pd, ta, td) != (2, 0, 2, 0):
+        sys.stderr.write(f"self-test failed: prod +{pa}/-{pd} tests +{ta}/-{td}\n")
+        return 1
+    print("self-test ok")
+    return 0
 
 
 def main():
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
     args = [a for a in sys.argv[1:] if a != "--check"]
     check = "--check" in sys.argv[1:]
     if any(a.startswith("-") for a in args) or len(args) > 1:
@@ -101,35 +146,12 @@ def main():
         return 2
     root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     os.chdir(root)
-    cfg = load_cfg(root)
-    base = args[0] if args else cfg["base"]
-    excl = [glob_re(p) for p in cfg["exclude"]]
-    tests = [glob_re(p) for p in cfg["tests"]]
-    buckets = {"production": [0, 0], "tests": [0, 0]}
-    diff = subprocess.check_output(
-        ["git", "diff", "--numstat", f"{base}...HEAD"], text=True, errors="replace"
-    )
-    for line in diff.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 3 or parts[0] == "-":
-            continue
-        path = numstat_path(parts[2])
-        if matches(path, excl):
-            continue
-        kind = "tests" if matches(path, tests) else "production"
-        buckets[kind][0] += int(parts[0])
-        buckets[kind][1] += int(parts[1])
-    pa, pd = buckets["production"]
-    ta, td = buckets["tests"]
-    rows = [
-        ("production", pa - pd, pa, pd),
-        ("tests", ta - td, ta, td),
-        ("total", (pa + ta) - (pd + td), pa + ta, pd + td),
-    ]
-    print(f"base {base}...HEAD")
-    for name, net, add, delete in rows:
-        print(f"{name:12} net {fmt(net):>6}  raw +{add}/-{delete}")
-    prod_net = pa - pd
+    base = args[0] if args else "origin/main"
+    cfg = os.path.join(root, ".netloc.json")
+    if not args and os.path.isfile(cfg):
+        with open(cfg, encoding="utf-8") as f:
+            base = json.load(f).get("base", base)
+    prod_net = report(base)
     if check and prod_net > 0:
         if os.environ.get("NETLOC_ALLOW") == "1" or "loc-ok" in labels():
             print("check: production net > 0 allowed by override")

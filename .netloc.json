@@ -1,29 +1,3 @@
 {
-  "base": "origin/main",
-  "exclude": [
-    "**/*.lock",
-    "**/package-lock.json",
-    "**/pnpm-lock.yaml",
-    "**/yarn.lock",
-    "**/dist/**",
-    "**/build/**",
-    "**/.next/**",
-    "**/generated/**",
-    "**/gradle/wrapper/gradle-wrapper.jar",
-    "app/schemas/**"
-  ],
-  "tests": [
-    "**/src/test/**",
-    "**/src/androidTest/**",
-    "**/test/**",
-    "**/tests/**",
-    "**/*Test.java",
-    "**/*Tests.java",
-    "**/*Test.kt",
-    "**/*Tests.kt",
-    "**/*.test.ts",
-    "**/*.test.tsx",
-    "**/*.spec.ts",
-    "**/testdata/**"
-  ]
+  "base": "origin/main"
 }
