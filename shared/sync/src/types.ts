@@ -86,9 +86,12 @@ export class MissingBlobsError extends BadRequest {
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const dig = await crypto.subtle.digest("SHA-256", copy);
+  // A 32 MB log is hashed while the source log is still live. Copy only a partial view.
+  const owned =
+    bytes.byteOffset === 0 && bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength
+      ? (bytes as Uint8Array<ArrayBuffer>)
+      : new Uint8Array(bytes);
+  const dig = await crypto.subtle.digest("SHA-256", owned);
   return [...new Uint8Array(dig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 

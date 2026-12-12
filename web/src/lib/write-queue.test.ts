@@ -58,6 +58,7 @@ describe("write queue", () => {
 
   it("retries a busy lock and does not treat other errors as busy", () => {
     expect(busy(409)).toBe(true);
+    expect(busy(503)).toBe(true);
     expect(busy(404)).toBe(false);
     expect(busy(400)).toBe(false);
   });

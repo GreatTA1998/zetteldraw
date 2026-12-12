@@ -68,5 +68,5 @@ export function rollback(ops: WriteOp[], failed: number, base: View): WriteOp[] 
 }
 
 export function busy(status: number): boolean {
-  return status === 409;
+  return status === 409 || status === 503;
 }

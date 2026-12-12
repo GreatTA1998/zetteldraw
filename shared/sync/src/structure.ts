@@ -230,6 +230,7 @@ export async function deletePage(
       const ready = await findLog(tx, storage, scope.userId, id, notebook);
       const live = ready.ids.filter((x) => x !== id);
       const out = appendPageDelete(ready.log, id);
+      ready.log = out.subarray(0, 0);
       const ids = readSliceIndex(out).map((s) => s.id);
       if (ids.length !== live.length || ids.some((page, i) => page !== live[i])) {
         throw new BadRequest("structure write refused: torn log page set mismatch");
@@ -347,6 +348,7 @@ export async function reorderPage(
       return { ok: true, page_id: id, after_id: after, order: ready.ids };
     }
     const out = reorderPageLog(ready.log, id, next.indexOf(id));
+    ready.log = out.subarray(0, 0);
     const ids = readSliceIndex(out).map((s) => s.id);
     if (ids.length !== next.length || ids.some((page, i) => page !== next[i])) {
       throw new BadRequest("structure write refused: torn log page set mismatch");
@@ -390,6 +392,8 @@ export async function movePage(
     if (before && !dest.ids.includes(before)) throw new NotFound("before page not found");
 
     const moved = movePageLogs(source.log, dest.log, id, before);
+    source.log = moved.source.subarray(0, 0);
+    dest.log = moved.dest.subarray(0, 0);
     const destPut = await putLog(tx, storage, scope.userId, dest, moved.dest, "cloud_move_dest", now);
     const sourcePut = await putLog(tx, storage, scope.userId, source, moved.source, "cloud_move_src", now);
     const destIds = readSliceIndex(destPut.out).map((s) => s.id);
