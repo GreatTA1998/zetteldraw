@@ -39,6 +39,7 @@ import {
 } from "./auth";
 import { R2BlobStore, SHA256 } from "./blob-store";
 import { handoffHtml } from "./handoff-page";
+import { listNotebooks, listPages, notebookInk, placeOfPage, WebNotFound } from "./web-reads";
 
 export interface Env {
   INK: R2Bucket;
@@ -119,7 +120,7 @@ function mapError(e: unknown): Response {
   if (e instanceof MissingBlobsError) {
     return json({ error: "missing_blobs", message: e.message, missing_hashes: e.missingHashes }, 400);
   }
-  if (e instanceof NotFound) return json({ error: "not_found", message: e.message }, 404);
+  if (e instanceof NotFound || e instanceof WebNotFound) return json({ error: "not_found", message: e.message }, 404);
   if (e instanceof Error && e.name === "Busy") return json({ error: "busy", message: e.message }, 409);
   if (e instanceof BadRequest) return json({ error: "bad_request", message: e.message }, 400);
   console.error(e);
@@ -326,6 +327,29 @@ export default {
                 : { kind: "device" },
           }),
         );
+      }
+
+      if (request.method === "GET" && path === "/web/notebooks") {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await listNotebooks(db, scope)));
+      }
+
+      const pagesMatch = path.match(/^\/web\/notebooks\/([^/]+)\/pages$/);
+      if (request.method === "GET" && pagesMatch) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await listPages(db, ink, scope, pagesMatch[1], url.searchParams.get("links") !== "0")));
+      }
+
+      const inkMatch = path.match(/^\/web\/notebooks\/([^/]+)\/ink$/);
+      if ((request.method === "GET" || request.method === "HEAD") && inkMatch) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(await notebookInk(db, ink, scope, inkMatch[1], request.method, request.headers.get("if-none-match")));
+      }
+
+      const placeMatch = path.match(/^\/web\/pages\/([^/]+)\/place$/);
+      if (request.method === "GET" && placeMatch) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await placeOfPage(db, ink, scope, placeMatch[1])));
       }
 
       if (request.method === "GET" && path === "/web/backup-status") {
