@@ -5,10 +5,7 @@ final class DiagBatch {
     static final int MAX_CHARS = 48 * 1024;
 
     static int clamp(String all, int cursor) {
-        if (all == null || cursor < 0 || cursor > all.length()) {
-            return 0;
-        }
-        return cursor;
+        return all == null || cursor < 0 || cursor > all.length() ? 0 : cursor;
     }
 
     static String next(String all, int cursor) {

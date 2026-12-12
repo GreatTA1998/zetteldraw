@@ -45,8 +45,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Unified tip branch — bump versionCode on every tip ship.
-        versionCode = 275
-        versionName = "5.54"
+        versionCode = 276
+        versionName = "5.55"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
