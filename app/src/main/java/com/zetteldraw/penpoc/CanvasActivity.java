@@ -3521,11 +3521,13 @@ public final class CanvasActivity extends Activity {
             try {
                 SyncClient client = new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION);
                 org.json.JSONObject w = client.writerStatus();
-                String liveId = w.optString("device_id", "");
-                boolean live = cfg.deviceId().equals(liveId);
-                String block = live ? "" : "This device is not the live writer.";
-                SyncConfig.noteLease(CanvasActivity.this, live, block,
-                        w.optString("device_label", ""), w.optLong("claimed_at", 0L));
+                // Unreachable or empty writer id: keep the last known lease.
+                // Freeze only when the server names a different device.
+                if (!SyncConfig.noteWriterAnswer(CanvasActivity.this, cfg.deviceId(),
+                        w.optString("device_id", ""),
+                        w.optString("device_label", ""), w.optLong("claimed_at", 0L))) {
+                    return;
+                }
                 runOnUiThread(() -> {
                     if (!isDestroyed()) {
                         applySotChrome();

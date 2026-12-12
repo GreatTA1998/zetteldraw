@@ -162,6 +162,24 @@ public record SyncConfig(
         return prefs(context).getBoolean(KEY_LIVE_WRITER, writerBlockMessage(context).isEmpty());
     }
 
+    /**
+     * Apply a {@code GET /web/writer} answer. Freeze only when the server names
+     * a different device. An empty device id, or a failed request handled by
+     * the caller, leaves the last known lease state alone.
+     *
+     * @return false when the answer was not explicit
+     */
+    public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
+                                           String label, long since) {
+        if (thisDeviceId == null || thisDeviceId.isEmpty()
+                || liveDeviceId == null || liveDeviceId.isEmpty()) {
+            return false;
+        }
+        boolean live = thisDeviceId.equals(liveDeviceId);
+        noteLease(context, live, live ? "" : "This device is not the live writer.", label, since);
+        return true;
+    }
+
     public static String sotLabel(Context context) {
         return prefs(context).getString(KEY_SOT_LABEL, "");
     }
