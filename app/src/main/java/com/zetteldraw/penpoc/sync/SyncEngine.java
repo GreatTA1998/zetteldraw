@@ -238,8 +238,9 @@ public final class SyncEngine {
         progress = onProgress;
         store.clearRemoteInkHashes();
         try {
-            if (store.isRestoring() || store.lastSyncedAt() == 0L) {
-                throw new IOException("Wait until cloud restore finishes before Prepare transfer.");
+            if (!PrepareGate.restoreComplete(store.isRestoring(), store.lastSyncedAt(),
+                    store.pullCursor(), 0L)) {
+                throw new IOException("Restore in progress");
             }
             // Boox SoT: drop local Ready rows with no file, repair hashes, PUT blobs,
             // push meta, then tell the server which logs this device still holds.

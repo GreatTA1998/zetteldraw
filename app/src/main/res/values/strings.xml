@@ -70,7 +70,6 @@
     <string name="settings">Settings</string>
     <string name="settings_launch_log">Launch log</string>
     <string name="settings_send_diagnostics">Send diagnostics</string>
-    <string name="settings_send_diagnostics_now">Send now</string>
     <string name="settings_diagnostics_last">Last diagnostics upload: %1$s</string>
     <string name="settings_diagnostics_never">Last diagnostics upload: never</string>
     <string name="settings_sign_in_google">Sign in with Google</string>
@@ -84,7 +83,7 @@
     <string name="settings_sign_in_expired">Sign-in expired. Sign in with Google to continue sync — local notes stay on this device.</string>
     <string name="settings_not_live_writer">This device is not the live writer — uploads are blocked. On the old Boox: Settings → Prepare transfer, then on the web: Hand off. Then sign in here.</string>
     <string name="sot_this_device">Source of truth: this device since %1$s</string>
-    <string name="sot_not_live">Not your live device. Source of truth: %1$s, since %2$s. Hand off to switch.</string>
+    <string name="sot_read_only">Read-only: handed off to %1$s.</string>
     <string name="sot_unknown_device">the live device</string>
     <string name="settings_restore_started">Restoring… Notebooks stay frozen until strokes are Ready.</string>
     <string name="settings_restore_frozen">Restoring… pen and edits stay off until this finishes.</string>
@@ -115,10 +114,11 @@
     <string name="settings_prepare_server_error">Server error. Open Launch log for details, then try again.</string>
     <string name="settings_prepare_upload_failed">Couldn\'t upload notebook ink. Keep Wi‑Fi on and try Prepare transfer again.</string>
     <string name="settings_prepare_update_needed">This app needs an update before transfer. Keep notes on this device for now.</string>
-    <string name="settings_prepare_need_sign_in">Prepare transfer needs Google Sign-In first. Sign in above, wait until sync is caught up, then tap Prepare transfer.</string>
-    <string name="settings_prepare_need_sync">Prepare transfer needs sync. Sign in, wait until sync is caught up, then try again.</string>
-    <string name="settings_prepare_need_live">Prepare transfer only works on the live writer. This device is blocked — use the old live Boox, or web → I no longer have the old device.</string>
-    <string name="settings_prepare_need_restore">Wait until the first cloud restore finishes (sync caught up) before Prepare transfer.</string>
+    <string name="settings_prepare_need_sign_in">Sign in first</string>
+    <string name="settings_prepare_need_sync">Sync is off</string>
+    <string name="settings_prepare_need_live">Not the live device</string>
+    <string name="settings_prepare_need_restore">Restore in progress</string>
+    <string name="settings_prepare_hint_ready">Ready</string>
     <string name="settings_compact_backup">Compact &amp; back-up to cloud</string>
     <string name="settings_compact_working">Compacting and backing up — keep this open…</string>
     <string name="settings_compact_done">%1$s → %2$s (%3$d%% smaller) · %4$d of %5$d backed up</string>

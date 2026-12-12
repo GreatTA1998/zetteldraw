@@ -40,7 +40,7 @@ public final class DiagnosticsUploader {
         IO.execute(() -> runOnce(app, false));
     }
 
-    /** Settings → Send now. */
+    /** Settings → Send diagnostics. Sends immediately, including off Wi-Fi. */
     public static void sendNow(Context ctx) {
         Context app = ctx.getApplicationContext();
         IO.execute(() -> runOnce(app, true));
@@ -51,9 +51,6 @@ public final class DiagnosticsUploader {
             return;
         }
         try {
-            if (!DiagnosticsPrefs.enabled(app)) {
-                return;
-            }
             SyncConfig config = SyncConfig.load(app);
             if (!config.hasGoogleAccount() || config.accessToken().isEmpty()) {
                 return;

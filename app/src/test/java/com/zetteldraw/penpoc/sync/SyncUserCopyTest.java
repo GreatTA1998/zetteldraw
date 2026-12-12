@@ -90,15 +90,11 @@ public class SyncUserCopyTest {
     }
 
     @Test
-    public void sotBannerLiveAndFrozenCopy() {
+    public void sotCopyIsShort() {
         var ctx = ApplicationProvider.getApplicationContext();
-        long since = 1_704_067_200_000L; // 2024-01-01 00:00 UTC; HH:mm is local
-        String live = SyncUserCopy.sotBanner(ctx, true, "GoColor7_2", since);
-        assertTrue(live.startsWith("Source of truth: this device since "));
-        assertTrue(live.contains(":"));
-        String frozen = SyncUserCopy.sotBanner(ctx, false, "GoColor7_2", since);
-        assertTrue(frozen.contains("Not your live device"));
-        assertTrue(frozen.contains("GoColor7_2"));
-        assertTrue(frozen.contains("Hand off to switch"));
+        String live = ctx.getString(com.zetteldraw.penpoc.R.string.sot_this_device, "22:28");
+        assertEquals("Source of truth: this device since 22:28", live);
+        String frozen = ctx.getString(com.zetteldraw.penpoc.R.string.sot_read_only, "GoColor7_2");
+        assertEquals("Read-only: handed off to GoColor7_2.", frozen);
     }
 }

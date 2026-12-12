@@ -71,6 +71,7 @@ import com.zetteldraw.penpoc.nav.CollectionNav;
 import com.zetteldraw.penpoc.nav.CollectionOpen;
 import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
+import com.zetteldraw.penpoc.sync.PrepareGate;
 import com.zetteldraw.penpoc.sync.PrepareOutcome;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
@@ -3083,11 +3084,13 @@ public final class CanvasActivity extends Activity {
 
         addSettingsAction(box, buildUiSizeSection(), dp(8));
 
-        CheckBox diagToggle = inkCheck(R.string.settings_send_diagnostics);
-        diagToggle.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
-        diagToggle.setOnCheckedChangeListener((v, on) ->
-                com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on));
-        addSettingsAction(box, diagToggle, dp(8));
+        Button sendDiag = tinyButton(getString(R.string.settings_send_diagnostics), 13);
+        styleButton(sendDiag, false);
+        onTap(sendDiag, v -> {
+            com.zetteldraw.penpoc.sync.DiagnosticsUploader.sendNow(this);
+            showFeedback(getString(R.string.settings_send_diagnostics));
+        });
+        addSettingsAction(box, sendDiag, dp(8));
         long diagAt = com.zetteldraw.penpoc.sync.DiagnosticsPrefs.lastUploadAt(this);
         String diagLast = diagAt <= 0
                 ? getString(R.string.settings_diagnostics_never)
@@ -3095,13 +3098,6 @@ public final class CanvasActivity extends Activity {
                         new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
                                 .format(new java.util.Date(diagAt)));
         addSettingsAction(box, panelText(diagLast, 11), dp(2));
-        Button sendDiag = tinyButton(getString(R.string.settings_send_diagnostics_now), 13);
-        styleButton(sendDiag, false);
-        onTap(sendDiag, v -> {
-            com.zetteldraw.penpoc.sync.DiagnosticsUploader.sendNow(this);
-            showFeedback(getString(R.string.settings_send_diagnostics_now));
-        });
-        addSettingsAction(box, sendDiag, dp(6));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
@@ -3118,7 +3114,9 @@ public final class CanvasActivity extends Activity {
         addSettingsAction(box, lastBackup, dp(6));
         addSettingsAction(box, statusLine, dp(6));
 
-        long lastOk = ZettelData.repository(this).lastSyncedAt();
+        com.zetteldraw.penpoc.data.SyncStore syncStore = ZettelData.repository(this);
+        PrepareGate.heal(syncStore, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
+        long lastOk = syncStore.lastSyncedAt();
         long lastRestoreAt = SyncConfig.lastRestoreAt(this);
         if (lastRestoreAt > 0) {
             String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
@@ -3130,6 +3128,13 @@ public final class CanvasActivity extends Activity {
         } else if (config.hasGoogleAccount()) {
             addSettingsAction(box, panelText(getString(R.string.settings_last_restore_never), 11), dp(4));
         }
+        if (config.hasGoogleAccount() && !SyncConfig.sessionExpired(this)
+                && SyncConfig.liveWriter(this) && SyncConfig.writerBlockMessage(this).isEmpty()) {
+            String since = SyncConfig.sotSince(this) <= 0L ? "--:--"
+                    : new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(SyncConfig.sotSince(this)));
+            addSettingsAction(box, panelText(getString(R.string.sot_this_device, since), 11), dp(4));
+        }
         String writerBlock = SyncConfig.writerBlockMessage(this);
         boolean sessionExpired = SyncConfig.sessionExpired(this);
         String prepareBlockReason = sessionExpired
@@ -3137,10 +3142,13 @@ public final class CanvasActivity extends Activity {
                 : !config.hasGoogleAccount()
                 ? getString(R.string.settings_prepare_need_sign_in)
                 : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
-                : !writerBlock.isEmpty() ? getString(R.string.settings_prepare_need_live)
-                : restoreFrozen() || lastOk <= 0
-                ? getString(R.string.settings_prepare_need_restore) : null;
-        boolean canPrepare = prepareBlockReason == null;
+                : !writerBlock.isEmpty() || !SyncConfig.liveWriter(this)
+                ? getString(R.string.settings_prepare_need_live)
+                : !PrepareGate.restoreComplete(restoreFrozen(), lastOk,
+                        syncStore.pullCursor(), lastRestoreAt)
+                ? getString(R.string.settings_prepare_need_restore)
+                : getString(R.string.settings_prepare_hint_ready);
+        boolean canPrepare = getString(R.string.settings_prepare_hint_ready).equals(prepareBlockReason);
 
         if (sessionExpired) {
             statusLine.setVisibility(View.VISIBLE);
@@ -3183,8 +3191,8 @@ public final class CanvasActivity extends Activity {
         }
         // Empty/unseeded signed-in device: explicit Retry restore (no Sync now on Play).
         boolean needsRestore = config.hasGoogleAccount() && !sessionExpired
-                && (restoreFrozen() || (lastOk <= 0
-                && ZettelData.repository(this).pullCursor() == 0L));
+                && !PrepareGate.restoreComplete(restoreFrozen(), lastOk,
+                        syncStore.pullCursor(), lastRestoreAt);
         if (needsRestore) {
             Button retryRestore = settingsFooterLink(footer, getString(R.string.settings_retry_restore), gap);
             onTap(retryRestore, v -> {
@@ -3199,9 +3207,7 @@ public final class CanvasActivity extends Activity {
         footLp.topMargin = dp(14);
         footLp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(footer, footLp);
-        if (!canPrepare) {
-            addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
-        }
+        addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
 
         int maxW = Math.max(dp(280), root.getWidth() - dp(12));
         footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
@@ -3490,26 +3496,21 @@ public final class CanvasActivity extends Activity {
     private void applySotChrome() {
         SyncConfig cfg = SyncConfig.load(this);
         boolean signed = cfg.hasGoogleAccount() && !SyncConfig.sessionExpired(this);
-        if (!signed) {
+        if (!signed || restoreFrozen() || !nonWriterFrozen()) {
             sotBanner.setVisibility(View.GONE);
             if (!restoreFrozen()) {
                 inkView.release(PageInkView.Hold.RESTORING);
             }
             return;
         }
-        boolean live = SyncConfig.liveWriter(this) && SyncConfig.writerBlockMessage(this).isEmpty();
-        sotBanner.setText(SyncUserCopy.sotBanner(this, live, SyncConfig.sotLabel(this),
-                SyncConfig.sotSince(this)));
+        String name = SyncConfig.sotLabel(this);
+        if (name.isEmpty()) {
+            name = getString(R.string.sot_unknown_device);
+        }
+        sotBanner.setText(getString(R.string.sot_read_only, name));
         sotBanner.setVisibility(View.VISIBLE);
-        if (restoreFrozen()) {
-            return;
-        }
-        if (nonWriterFrozen()) {
-            inkView.hold(PageInkView.Hold.RESTORING);
-            createPageButton.setVisibility(View.GONE);
-        } else {
-            inkView.release(PageInkView.Hold.RESTORING);
-        }
+        inkView.hold(PageInkView.Hold.RESTORING);
+        createPageButton.setVisibility(View.GONE);
     }
 
     private void refreshWriterLease() {
@@ -3548,7 +3549,9 @@ public final class CanvasActivity extends Activity {
             return;
         }
         SyncStore store = ZettelData.repository(this);
-        if (!store.isRestoring() && store.lastSyncedAt() == 0L && store.pullCursor() == 0L) {
+        PrepareGate.heal(store, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
+        if (!store.isRestoring() && !PrepareGate.restoreComplete(false, store.lastSyncedAt(),
+                store.pullCursor(), SyncConfig.lastRestoreAt(this))) {
             store.setRestoring(true);
         }
     }
@@ -3729,6 +3732,8 @@ public final class CanvasActivity extends Activity {
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
                 SyncStore store = ZettelData.repository(CanvasActivity.this);
+                PrepareGate.heal(store, SyncConfig.lastRestoreAt(CanvasActivity.this),
+                        System.currentTimeMillis());
                 store.ensureUnsyncedQueued();
                 SyncEngine.Result r = new SyncEngine(
                         store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
