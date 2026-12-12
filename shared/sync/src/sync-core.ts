@@ -144,7 +144,7 @@ export async function recordLogVersionTx(
     inkHash: string;
     inkBytes: number;
     replacedByHash: string | null;
-    source: "push" | "prepare_reconcile" | "cloud_structure" | "cloud_undo";
+    source: "push" | "prepare_reconcile" | "cloud_structure" | "cloud_undo" | "cloud_move_dest" | "cloud_move_src";
     rev: number;
     now: number;
   },

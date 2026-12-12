@@ -16,7 +16,10 @@ import {
   handBack,
   handOff,
   MissingBlobsError,
+  movePage,
   NotLiveWriter,
+  placeNotebook,
+  positionBetween,
   prepareSeal,
   pull,
   push,
@@ -841,5 +844,94 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(r2.counts.get).toBe(0);
     expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(b1.hash);
     expect((await getWriterStatus(db, USER.userId, undefined, 2_030)).cloud_edit_count).toBe(4);
+  });
+
+  it("cloud movePage (dest-first two-log write + 0-GET two-log undo) and placeNotebook (cycle guard + undo)", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const NB_A = "aaaa1111-1111-4111-8111-111111111111";
+    const NB_B = "bbbb2222-2222-4222-8222-222222222222";
+    const NB_C = "cccc3333-3333-4333-8333-333333333333";
+    const bA = await makeZdlBlob([PAGE_1, PAGE_2], 21, 2);
+    const bB = await makeZdlBlob([PAGE_3], 22, 2);
+    await r2.put(bA.hash, bA.bytes);
+    await r2.put(bB.hash, bB.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [
+          { id: NB_A, title: "A", position: "a0", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: NB_B, title: "B", position: "a1", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: NB_C, title: "C", position: "a2", parent_id: NB_A, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        logs: [
+          { id: LOG_1, notebook_id: NB_A, ink_hash: bA.hash, ink_bytes: bA.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: LOG_2, notebook_id: NB_B, ink_hash: bB.hash, ink_bytes: bB.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+
+    // Move & place MUST refuse before cloud_live.
+    await expect(movePage(db, r2, USER, PAGE_2, NB_B, null, 1_050)).rejects.toBeInstanceOf(NotLiveWriter);
+    await expect(placeNotebook(db, USER, NB_B, NB_A, null, 1_050)).rejects.toBeInstanceOf(NotLiveWriter);
+
+    await prepareSeal(
+      db,
+      r2,
+      USER,
+      DEV_A,
+      "GoColor7_2",
+      [
+        { id: LOG_1, ink_hash: bA.hash },
+        { id: LOG_2, ink_hash: bB.hash },
+      ],
+      1_100,
+    );
+    await handOff(db, USER.userId, true, { target: "cloud", now: 1_200 });
+
+    // Move PAGE_2 from NB_A -> NB_B (before PAGE_3).
+    const moved = await movePage(db, r2, USER, PAGE_2, NB_B, PAGE_3, 1_300);
+    expect(moved).toEqual({ ok: true, page_id: PAGE_2, notebook_id: NB_B });
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_1)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_1]);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_2, PAGE_3]);
+    expect(db.state.notebook_log_versions.map((v) => v.source)).toEqual(["cloud_move_dest", "cloud_move_src"]);
+
+    // Undo move restores BOTH logs with 0 blob GETs and records both replaced hashes in notebook_log_versions!
+    r2.resetCounts();
+    const undoneMove = await undoDelete(db, r2, USER, PAGE_2, 1_400);
+    expect(undoneMove).toEqual({ ok: true, restored: true, page_id: PAGE_2 });
+    expect(r2.counts.get).toBe(0);
+    expect(r2.counts.size).toBe(2);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(bA.hash);
+    expect(db.state.notebook_logs.get(LOG_2)!.ink_hash).toBe(bB.hash);
+
+    // Cycle guards on placeNotebook: cannot place NB_A under itself or under its child NB_C!
+    await expect(placeNotebook(db, USER, NB_A, NB_A, null, 1_500)).rejects.toThrow(/under itself/i);
+    await expect(placeNotebook(db, USER, NB_A, NB_C, null, 1_500)).rejects.toThrow(/own child/i);
+
+    // Place NB_B before NB_A at top level -> sorts strictly before "a0" -> undo restores ("a1", null)!
+    const placed = await placeNotebook(db, USER, NB_B, null, NB_A, 1_600);
+    expect(placed.parent_id).toBeNull();
+    expect(placed.position < "a0").toBe(true);
+    expect(db.state.notebooks.get(NB_B)!.position).toBe(placed.position);
+
+    const undonePlace = await undoDelete(db, r2, USER, NB_B, 1_700);
+    expect(undonePlace).toEqual({ ok: true, restored: true, page_id: NB_B });
+    expect(db.state.notebooks.get(NB_B)!.position).toBe("a1");
+    expect(db.state.notebooks.get(NB_B)!.parent_id).toBeNull();
+
+    // Base-62 fractional indexing sanity check.
+    expect(positionBetween(null, null)).toBe("a0");
+    expect(positionBetween("a0", "a1")).toBe("a0V");
+    expect(positionBetween(null, "a0")).toBe("Zz");
   });
 });

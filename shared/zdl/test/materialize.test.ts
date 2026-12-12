@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { encodeCompact, materializePages, readSliceIndex, replayZdl } from "../src/zdl.ts";
+import { encodeCompact, insertSlice, materializePages, paperSlice, readSliceIndex, replayZdl } from "../src/zdl.ts";
 
 describe("materializePages", () => {
   it("reorders and drops pages without dropping a live id", () => {
@@ -14,6 +14,19 @@ describe("materializePages", () => {
     expect(ids).toEqual(live);
     const again = replayZdl(out);
     expect(again.slices.map((s) => s.id)).toEqual(live);
+  });
+
+  it("moves one page onto another paper and back", () => {
+    const bytes = readFileSync(new URL("../testdata/v1-two-slices.zdl", import.meta.url));
+    const source = replayZdl(bytes);
+    const id = source.slices[0].id;
+    const piece = paperSlice(source, id);
+    const dest = insertSlice({ pageWidth: source.pageWidth, sliceHeight: source.sliceHeight, slices: [], strokes: [] }, piece, null);
+    const left = materializePages(source, [source.slices[1].id]);
+    expect(readSliceIndex(encodeCompact(dest)).map((s) => s.id)).toEqual([id]);
+    expect(readSliceIndex(encodeCompact(left)).map((s) => s.id)).toEqual([source.slices[1].id]);
+    const back = insertSlice(left, paperSlice(dest, id), source.slices[1].id);
+    expect(back.slices.map((s) => s.id)).toEqual([id, source.slices[1].id]);
   });
 
   it("refuses an unknown page id", () => {

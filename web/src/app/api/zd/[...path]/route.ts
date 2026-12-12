@@ -10,7 +10,8 @@ const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 // Do not forward content-length: fetch decodes br/gzip and leaves the compressed length.
 const PASS_HEADERS = ["content-type", "cache-control", "etag"];
 const UPSTREAM_TIMEOUT_MS = 90_000;
-const PAGE_WRITE = /^pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder)$/;
+const PAGE_WRITE =
+  /^(pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder|move)|notebooks\/[0-9a-fA-F-]{36}\/(place|undo))$/;
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

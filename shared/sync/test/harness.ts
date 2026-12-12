@@ -214,6 +214,13 @@ export class FakePostgres implements SqlRunner {
         cloud_undo_prev: null,
         cloud_undo_after: null,
         cloud_undo_page: null,
+        cloud_undo_dest_log: null,
+        cloud_undo_dest_prev: null,
+        cloud_undo_dest_after: null,
+        cloud_undo_nb_parent: null,
+        cloud_undo_nb_position: null,
+        cloud_undo_nb_after_parent: null,
+        cloud_undo_nb_after_position: null,
       });
       return { rows: [] };
     }
@@ -245,6 +252,13 @@ export class FakePostgres implements SqlRunner {
           cloud_undo_prev: null,
           cloud_undo_after: null,
           cloud_undo_page: null,
+          cloud_undo_dest_log: null,
+          cloud_undo_dest_prev: null,
+          cloud_undo_dest_after: null,
+          cloud_undo_nb_parent: null,
+          cloud_undo_nb_position: null,
+          cloud_undo_nb_after_parent: null,
+          cloud_undo_nb_after_position: null,
         });
       } else if (sql.includes("prepare_reason = 'prepared'")) {
         const [, rev, now, label] = params as [string, number, number, string];
@@ -286,6 +300,17 @@ export class FakePostgres implements SqlRunner {
         row.return_state = null;
         row.prepare_reason = null;
         row.prepared_rev = null;
+        row.cloud_undo_log = null;
+        row.cloud_undo_prev = null;
+        row.cloud_undo_after = null;
+        row.cloud_undo_page = null;
+        row.cloud_undo_dest_log = null;
+        row.cloud_undo_dest_prev = null;
+        row.cloud_undo_dest_after = null;
+        row.cloud_undo_nb_parent = null;
+        row.cloud_undo_nb_position = null;
+        row.cloud_undo_nb_after_parent = null;
+        row.cloud_undo_nb_after_position = null;
         row.last_seen_at = Number(params[1]);
       } else if (sql.includes("lease_state = 'cloud_live'") && sql.includes("return_state = NULL")) {
         row.lease_state = "cloud_live";
@@ -304,17 +329,57 @@ export class FakePostgres implements SqlRunner {
           row.transfer_prepared_at = null;
           row.lost_device_ack_at = null;
         }
+      } else if (sql.includes("cloud_undo_dest_log = $6")) {
+        row.cloud_undo_log = String(params[1]);
+        row.cloud_undo_prev = String(params[2]);
+        row.cloud_undo_after = String(params[3]);
+        row.cloud_undo_page = String(params[4]);
+        row.cloud_undo_dest_log = String(params[5]);
+        row.cloud_undo_dest_prev = String(params[6]);
+        row.cloud_undo_dest_after = String(params[7]);
+        row.cloud_undo_nb_parent = null;
+        row.cloud_undo_nb_position = null;
+        row.cloud_undo_nb_after_parent = null;
+        row.cloud_undo_nb_after_position = null;
+        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
+      } else if (sql.includes("cloud_undo_nb_parent = $3")) {
+        row.cloud_undo_page = String(params[1]);
+        row.cloud_undo_nb_parent = params[2] == null ? null : String(params[2]);
+        row.cloud_undo_nb_position = String(params[3]);
+        row.cloud_undo_nb_after_parent = params[4] == null ? null : String(params[4]);
+        row.cloud_undo_nb_after_position = String(params[5]);
+        row.cloud_undo_log = null;
+        row.cloud_undo_prev = null;
+        row.cloud_undo_after = null;
+        row.cloud_undo_dest_log = null;
+        row.cloud_undo_dest_prev = null;
+        row.cloud_undo_dest_after = null;
+        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
       } else if (sql.includes("cloud_undo_log = $2")) {
         row.cloud_undo_log = String(params[1]);
         row.cloud_undo_prev = String(params[2]);
         row.cloud_undo_after = String(params[3]);
         row.cloud_undo_page = String(params[4]);
+        row.cloud_undo_dest_log = null;
+        row.cloud_undo_dest_prev = null;
+        row.cloud_undo_dest_after = null;
+        row.cloud_undo_nb_parent = null;
+        row.cloud_undo_nb_position = null;
+        row.cloud_undo_nb_after_parent = null;
+        row.cloud_undo_nb_after_position = null;
         row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
       } else if (sql.includes("cloud_undo_log = NULL")) {
         row.cloud_undo_log = null;
         row.cloud_undo_prev = null;
         row.cloud_undo_after = null;
         row.cloud_undo_page = null;
+        row.cloud_undo_dest_log = null;
+        row.cloud_undo_dest_prev = null;
+        row.cloud_undo_dest_after = null;
+        row.cloud_undo_nb_parent = null;
+        row.cloud_undo_nb_position = null;
+        row.cloud_undo_nb_after_parent = null;
+        row.cloud_undo_nb_after_position = null;
         if (sql.includes("cloud_edit_count = cloud_edit_count + 1")) {
           row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
         }
@@ -421,6 +486,31 @@ export class FakePostgres implements SqlRunner {
       return { rows: row ? [{ ink_hash: row.ink_hash, ink_bytes: row.ink_bytes, rev: row.rev }] : [] };
     }
 
+    if (sql === "SELECT parent_id, position FROM notebooks WHERE id = $1") {
+      const row = st.notebooks.get(String(params[0]));
+      return { rows: row ? [{ parent_id: row.parent_id ?? null, position: row.position }] : [] };
+    }
+
+    if (sql.startsWith("UPDATE notebooks SET parent_id = $2, position = $3")) {
+      const row = st.notebooks.get(String(params[0]));
+      if (row) {
+        row.parent_id = params[1] == null ? null : String(params[1]);
+        row.position = String(params[2]);
+        row.updated_at = Number(params[3]);
+        row.rev = ++st.seq;
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("SELECT n.id, n.parent_id, n.position FROM notebooks n")) {
+      const uid = String(params[0]);
+      const rows = [...st.notebooks.values()]
+        .filter((n) => n.deleted_at === null && this.isOwned(st, "notebooks", n.id, uid))
+        .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id.localeCompare(b.id)))
+        .map((n) => ({ id: n.id, parent_id: n.parent_id ?? null, position: n.position }));
+      return { rows };
+    }
+
     if (sql.startsWith("SELECT count(*)::int AS n FROM notebooks n")) {
       const uid = params.length > 0 ? String(params[0]) : null;
       let n = 0;
@@ -456,15 +546,19 @@ export class FakePostgres implements SqlRunner {
         sql.startsWith("SELECT l.id, l.ink_hash, l.ink_bytes, l.notebook_id, l.slice_height") ||
         sql.startsWith("SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.slice_height")) {
       const uid = params.length > 0 ? String(params[0]) : null;
+      const filterNullNb = sql.includes("l.notebook_id IS NULL");
+      const filterNbId = sql.includes("l.notebook_id = $2") ? String(params[1]) : undefined;
       const rows = [...st.notebook_logs.values()]
         .filter(
           (l) =>
             l.deleted_at === null &&
             l.conflict_of === null &&
             l.ink_hash !== null &&
-            this.isOwned(st, "notebook_logs", l.id, uid),
+            this.isOwned(st, "notebook_logs", l.id, uid) &&
+            (!filterNullNb || l.notebook_id === null) &&
+            (filterNbId === undefined || l.notebook_id === filterNbId),
         )
-        .sort((a, b) => a.id.localeCompare(b.id))
+        .sort((a, b) => (b.updated_at - a.updated_at) || (b.rev - a.rev) || a.id.localeCompare(b.id))
         .map((l) => ({ ...l }));
       return { rows };
     }

@@ -35,6 +35,7 @@ interface CardProps {
   inkUrl: string | null;
   onOpen: (index: number) => void;
   onDelete?: () => void;
+  onMove?: () => void;
   onDragPage?: (pageId: string) => void;
 }
 
@@ -50,6 +51,7 @@ export const PageCard = memo(function PageCard({
   inkUrl,
   onOpen,
   onDelete,
+  onMove,
   onDragPage,
 }: CardProps) {
   const links = page.links ?? [];
@@ -71,12 +73,18 @@ export const PageCard = memo(function PageCard({
     <div
       className="relative"
       draggable={!!onDragPage}
-      onDragStart={() => onDragPage?.(page.id)}
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/plain", page.id);
+        onDragPage?.(page.id);
+      }}
       onDragEnd={() => onDragPage?.("")}
       onDragOver={(e) => {
         if (onDragPage) e.preventDefault();
       }}
-      onDrop={() => onDragPage?.(page.id)}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDragPage?.(page.id);
+      }}
     >
     <button
       ref={ref}
@@ -115,6 +123,19 @@ export const PageCard = memo(function PageCard({
         </span>
       )}
     </button>
+    {onMove ? (
+      <button
+        type="button"
+        className="absolute right-12 top-1 z-20 rounded-sm bg-white/90 px-1 text-xs text-neutral-700"
+        aria-label={`Move page ${index + 1}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onMove();
+        }}
+      >
+        Move
+      </button>
+    ) : null}
     {onDelete ? (
       <button
         type="button"

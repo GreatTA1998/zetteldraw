@@ -145,6 +145,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ after_id: afterId }),
     }),
+  movePage: (pageId: string, notebookId: string) =>
+    request<{ ok: true; page_id: string; notebook_id: string }>(`/api/zd/pages/${pageId}/move`, {
+      method: "POST",
+      body: JSON.stringify({ notebook_id: notebookId, before_id: null }),
+    }),
+  placeNotebook: (notebookId: string, parentId: string | null, beforeId: string | null) =>
+    request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {
+      method: "POST",
+      body: JSON.stringify({ parent_id: parentId, before_id: beforeId }),
+    }),
+  undoNotebook: (notebookId: string) =>
+    request<{ ok: true; restored: boolean }>(`/api/zd/notebooks/${notebookId}/undo`, {
+      method: "POST",
+      body: "{}",
+    }),
 };
 
 export interface BackupStatus {

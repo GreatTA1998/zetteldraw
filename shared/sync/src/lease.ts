@@ -41,6 +41,13 @@ export interface LiveWriterRow {
   cloud_undo_prev?: string | null;
   cloud_undo_after?: string | null;
   cloud_undo_page?: string | null;
+  cloud_undo_dest_log?: string | null;
+  cloud_undo_dest_prev?: string | null;
+  cloud_undo_dest_after?: string | null;
+  cloud_undo_nb_parent?: string | null;
+  cloud_undo_nb_position?: string | null;
+  cloud_undo_nb_after_parent?: string | null;
+  cloud_undo_nb_after_position?: string | null;
 }
 
 export interface WriterStatus {
@@ -408,7 +415,10 @@ export async function claimWriter(
              writer_kind = 'device', cloud_edit_count = 0,
              lease_state = 'device_live', prepare_reason = NULL, prepared_rev = NULL,
              handoff_rev = NULL, return_state = NULL,
-             cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL
+             cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL,
+             cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
+             cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
+             cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL
          WHERE user_id = $1`,
         [userId, deviceId, nextLabel, now],
       );
@@ -655,6 +665,10 @@ export async function handOff(
              return_state = NULL,
              prepare_reason = NULL,
              prepared_rev = NULL,
+             cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL,
+             cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
+             cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
+             cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL,
              last_seen_at = $2
          WHERE user_id = $1`,
         [userId, now],

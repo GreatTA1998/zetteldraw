@@ -13,10 +13,12 @@ import {
   insertSyncDiag,
   logHeads,
   MissingBlobsError,
+  movePage,
   NotFound,
   NotLiveWriter,
   parseHeldLogs,
   parseSyncDiagBody,
+  placeNotebook,
   prepareSeal,
   pull,
   push,
@@ -359,17 +361,42 @@ export default {
         return finish(json(await handBack(db, uid, true)));
       }
 
-      const pageWrite = path.match(/^\/web\/pages\/([^/]+)\/(delete|undo|reorder)$/);
+      const pageWrite = path.match(/^\/web\/pages\/([^/]+)\/(delete|undo|reorder|move)$/);
       if (request.method === "POST" && pageWrite) {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         const [, pageId, action] = pageWrite;
         if (action === "delete") return finish(json(await deletePage(db, ink, scope, pageId)));
         if (action === "undo") return finish(json(await undoDelete(db, ink, scope, pageId)));
+        if (action === "move") {
+          const body = (await request.json().catch(() => ({}))) as { notebook_id?: unknown; before_id?: unknown };
+          if (typeof body.notebook_id !== "string") {
+            return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
+          }
+          if (body.before_id !== null && body.before_id !== undefined && typeof body.before_id !== "string") {
+            return finish(json({ error: "bad_request", message: "before_id must be a page id or null" }, 400));
+          }
+          return finish(json(await movePage(db, ink, scope, pageId, body.notebook_id, body.before_id ?? null)));
+        }
         const body = (await request.json().catch(() => ({}))) as { after_id?: unknown };
         if (body.after_id !== null && body.after_id !== undefined && typeof body.after_id !== "string") {
           return finish(json({ error: "bad_request", message: "after_id must be a page id or null" }, 400));
         }
         return finish(json(await reorderPage(db, ink, scope, pageId, body.after_id ?? null)));
+      }
+
+      const nbWrite = path.match(/^\/web\/notebooks\/([^/]+)\/(place|undo)$/);
+      if (request.method === "POST" && nbWrite) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const [, nbId, action] = nbWrite;
+        if (action === "undo") return finish(json(await undoDelete(db, ink, scope, nbId)));
+        const body = (await request.json().catch(() => ({}))) as { parent_id?: unknown; before_id?: unknown };
+        if (body.parent_id !== null && body.parent_id !== undefined && typeof body.parent_id !== "string") {
+          return finish(json({ error: "bad_request", message: "parent_id must be a notebook id or null" }, 400));
+        }
+        if (body.before_id !== null && body.before_id !== undefined && typeof body.before_id !== "string") {
+          return finish(json({ error: "bad_request", message: "before_id must be a notebook id or null" }, 400));
+        }
+        return finish(json(await placeNotebook(db, scope, nbId, body.parent_id ?? null, body.before_id ?? null)));
       }
 
       return finish(new Response("not found", { status: 404, headers: { "cache-control": "no-store" } }));
