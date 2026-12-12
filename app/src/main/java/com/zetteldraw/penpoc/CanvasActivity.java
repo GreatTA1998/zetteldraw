@@ -2857,7 +2857,7 @@ public final class CanvasActivity extends Activity {
             addSettingsAction(box, panelText(getString(R.string.settings_last_restore_never), 11), dp(4));
         }
         if (config.hasGoogleAccount() && !SyncConfig.sessionExpired(this)
-                && SyncConfig.liveWriter(this) && SyncConfig.writerBlockMessage(this).isEmpty()) {
+                && SyncConfig.liveWriter(this)) {
             String since = SyncConfig.sotSince(this) <= 0L ? "--:--"
                     : new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
                     .format(new java.util.Date(SyncConfig.sotSince(this)));
@@ -2870,7 +2870,7 @@ public final class CanvasActivity extends Activity {
                 : !config.hasGoogleAccount()
                 ? getString(R.string.settings_prepare_need_sign_in)
                 : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
-                : !writerBlock.isEmpty() || !SyncConfig.liveWriter(this)
+                : !SyncConfig.liveWriter(this)
                 ? getString(R.string.settings_prepare_need_live)
                 : !PrepareGate.restoreComplete(restoreFrozen(), lastOk,
                         syncStore.pullCursor(), lastRestoreAt)
@@ -3155,8 +3155,7 @@ public final class CanvasActivity extends Activity {
                             }
                         }));
                 if (r.blockedAsNonWriter) {
-                    SyncConfig.noteLease(CanvasActivity.this, false, r.writerBlockMessage,
-                            r.sotLabel, r.sotSince);
+                    noteSyncLease(r);
                     if (r.restoredFromCloud) {
                         SyncConfig.markRestoreComplete(CanvasActivity.this,
                                 r.restoreNotebooks, r.restorePages, System.currentTimeMillis());
@@ -3171,7 +3170,7 @@ public final class CanvasActivity extends Activity {
                                 () -> startCloudRestore(signInMsg));
                     });
                 } else {
-                    SyncConfig.noteLease(CanvasActivity.this, true, "", r.sotLabel, r.sotSince);
+                    noteSyncLease(r);
                     int notebooks = r.restoreNotebooks;
                     int pages = r.restorePages;
                     long at = System.currentTimeMillis();
@@ -3208,13 +3207,15 @@ public final class CanvasActivity extends Activity {
         return repository.isRestoring();
     }
 
+    private void noteSyncLease(SyncEngine.Result r) {
+        SyncConfig.noteLease(this, !r.blockedAsNonWriter,
+                r.blockedAsNonWriter ? r.writerBlockMessage : "", r.sotLabel, r.sotSince);
+    }
+
     /** Signed-in copy that lost the writer lease. Local library stays viewable. */
     private boolean nonWriterFrozen() {
         SyncConfig cfg = SyncConfig.load(this);
-        return cfg.hasGoogleAccount()
-                && !SyncConfig.liveWriter(this)
-                && !SyncConfig.writerBlockMessage(this).isEmpty()
-                && !restoreFrozen();
+        return cfg.hasGoogleAccount() && !SyncConfig.liveWriter(this) && !restoreFrozen();
     }
 
     private boolean editsBlocked() {
@@ -3469,8 +3470,7 @@ public final class CanvasActivity extends Activity {
                         settingsProgress(statusLine, generation, line));
                 if (r.blockedAsNonWriter) {
                     blocked = true;
-                    SyncConfig.noteLease(CanvasActivity.this, false, r.writerBlockMessage,
-                            r.sotLabel, r.sotSince);
+                    noteSyncLease(r);
                     err = getString(R.string.settings_not_live_writer);
                 }
             } catch (SyncClient.SessionExpired e) {

@@ -40,8 +40,6 @@ public record SyncConfig(
     private static final String KEY_LAST_RESTORE_PAGES = "last_restore_pages";
     private static final String KEY_SOT_LABEL = "sot_label";
     private static final String KEY_SOT_SINCE = "sot_since";
-    private static final String KEY_LIVE_WRITER = "live_writer";
-
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
         deviceToken = deviceToken == null ? "" : deviceToken;
@@ -144,10 +142,9 @@ public record SyncConfig(
         prefs(context).edit().putString(KEY_WRITER_BLOCK, message == null ? "" : message).apply();
     }
 
-    /** Persist lease snapshot for the SoT banner + non-writer freeze across process death. */
+    /** Persist lease snapshot. A non-empty writer block is the only frozen state. */
     public static void noteLease(Context context, boolean live, String block, String label, long since) {
         SharedPreferences.Editor edit = prefs(context).edit();
-        edit.putBoolean(KEY_LIVE_WRITER, live);
         edit.putString(KEY_WRITER_BLOCK, live ? "" : (block == null ? "" : block));
         if (label != null) {
             edit.putString(KEY_SOT_LABEL, label);
@@ -159,7 +156,7 @@ public record SyncConfig(
     }
 
     public static boolean liveWriter(Context context) {
-        return prefs(context).getBoolean(KEY_LIVE_WRITER, writerBlockMessage(context).isEmpty());
+        return writerBlockMessage(context).isEmpty();
     }
 
     /**
@@ -237,7 +234,6 @@ public record SyncConfig(
                 .remove(KEY_SESSION_EXPIRED)
                 .remove(KEY_SOT_LABEL)
                 .remove(KEY_SOT_SINCE)
-                .remove(KEY_LIVE_WRITER)
                 .apply();
         SyncScheduler.schedule(context);
     }

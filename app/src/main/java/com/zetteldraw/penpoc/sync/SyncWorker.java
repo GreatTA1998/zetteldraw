@@ -51,8 +51,7 @@ public final class SyncWorker extends Worker {
             SyncEngine.Result r = engine.run();
             if (r.blockedAsNonWriter) {
                 Log.w(TAG, "not live writer: " + r.writerBlockMessage);
-                SyncConfig.noteLease(getApplicationContext(), false, r.writerBlockMessage,
-                        r.sotLabel, r.sotSince);
+                SyncConfig.noteLease(getApplicationContext(), false, r.writerBlockMessage, r.sotLabel, r.sotSince);
                 LaunchLog.mark("sync frozen: not live writer — " + r.writerBlockMessage);
                 return Result.success();
             }

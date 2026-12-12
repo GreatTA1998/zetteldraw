@@ -35,6 +35,16 @@ public class LeaseAnswerTest {
     }
 
     @Test
+    public void writerBlockAloneIsTheFrozenState() {
+        var ctx = ApplicationProvider.getApplicationContext();
+        ctx.getSharedPreferences("zetteldraw_sync", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("live_writer", true).putString("writer_block_msg", "handed off").apply();
+        assertFalse(SyncConfig.liveWriter(ctx));
+        SyncConfig.setWriterBlockMessage(ctx, "");
+        assertTrue(SyncConfig.liveWriter(ctx));
+    }
+
+    @Test
     public void matchingDeviceIdClearsAStaleBlock() {
         var ctx = ApplicationProvider.getApplicationContext();
         SyncConfig.noteLease(ctx, false, "not live", "GoColor7_2", 1L);
