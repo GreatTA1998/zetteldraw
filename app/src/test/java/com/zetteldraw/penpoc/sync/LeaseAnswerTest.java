@@ -63,6 +63,11 @@ public class LeaseAnswerTest {
                 true, true, "handoff_open"));
         assertFalse(SyncConfig.liveWriter(ctx));
         assertTrue(SyncConfig.HANDOFF_READ_ONLY.equals(SyncConfig.writerBlockMessage(ctx)));
+        String failed = "Can't apply the web page edits: downloaded blob hash mismatch for abc. Discard them on zetteldraw.com, or restart Zetteldraw to try again.";
+        SyncConfig.noteLease(ctx, false, failed, "Cloud", 2L);
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "cloud", "Cloud", 2L,
+                true, false, "handoff_open"));
+        assertTrue(failed.equals(SyncConfig.writerBlockMessage(ctx)));
     }
 
     @Test

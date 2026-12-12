@@ -187,8 +187,8 @@ public record SyncConfig(
                 || "handoff_open".equals(state)
                 || "cloud_live".equals(state);
         boolean live = thisDeviceId.equals(liveDeviceId) && !sealed;
-        String block = live ? "" : (sealed ? HANDOFF_READ_ONLY : "This device is not the live writer.");
-        noteLease(context, live, block, label, since);
+        String kept = writerBlockMessage(context);
+        noteLease(context, live, live ? "" : kept.startsWith("Can't apply the web page edits:") ? kept : sealed ? HANDOFF_READ_ONLY : "This device is not the live writer.", label, since);
         return true;
     }
 
