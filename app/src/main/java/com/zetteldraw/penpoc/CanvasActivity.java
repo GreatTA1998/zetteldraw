@@ -3229,7 +3229,7 @@ public final class CanvasActivity extends Activity {
             return;
         }
         String block = SyncConfig.writerBlockMessage(this);
-        if (SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
+        if (SyncConfig.HANDOFF_READ_ONLY.equals(block) || SyncConfig.HANDOFF_FINISHING.equals(block)) {
             sotBanner.setText(block);
         } else {
             String name = SyncConfig.sotLabel(this);

@@ -287,11 +287,24 @@ public final class SyncClient {
 
     /** Claim (or refresh) live-writer status. Always sends {@code synced_rev} for server-enforced pull-before-claim. */
     JSONObject claimWriter(String deviceId, String deviceLabel, long syncedRev) throws IOException {
+        return claimWriter(deviceId, deviceLabel, syncedRev, null);
+    }
+
+    /**
+     * {@code page_order: 1} is the capability a pre-converge APK omits.
+     * {@code pageOrderRev} is sent only after §3.7 verify for that exact revision.
+     */
+    JSONObject claimWriter(String deviceId, String deviceLabel, long syncedRev, Long pageOrderRev)
+            throws IOException {
         try {
             JSONObject body = new JSONObject()
                     .put("device_id", deviceId)
                     .put("device_label", deviceLabel == null ? "" : deviceLabel)
-                    .put("synced_rev", Math.max(0L, syncedRev));
+                    .put("synced_rev", Math.max(0L, syncedRev))
+                    .put("page_order", 1);
+            if (pageOrderRev != null) {
+                body.put("page_order_rev", pageOrderRev.longValue());
+            }
             return request("POST", "/sync/claim-writer", body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (JSONException e) {
             throw new IOException("/sync/claim-writer body", e);

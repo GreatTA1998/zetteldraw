@@ -1055,6 +1055,48 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return sheetStore.localInkLogHash(sheetId);
     }
 
+    /** Open a sheet for Hand-back converge. Height only matters when the log is missing. */
+    public boolean openSheetForConverge(String notebookId) {
+        String sheetId = NotebookPaper.sheetId(notebookId);
+        NotebookLogEntity row;
+        synchronized (lock) {
+            row = dao.notebookLog(sheetId);
+        }
+        int height = row != null && row.sliceHeight > 0 ? row.sliceHeight
+                : (knownPageHeight > 0 ? knownPageHeight : 800);
+        int width = knownPageWidth > 0 ? knownPageWidth : NotebookPaper.PAGE_WIDTH;
+        return ensureSheet(notebookId, width, height);
+    }
+
+    /** Slice ids replayed from the on-disk log. Null when the file is missing or will not replay. */
+    public java.util.List<String> diskPageIds(String sheetId) {
+        try {
+            byte[] bytes = ink.readLog(sheetId);
+            if (bytes == null || bytes.length == 0) {
+                return null;
+            }
+            NotebookPaper paper = NotebookPaper.replay(bytes);
+            ArrayList<String> ids = new ArrayList<>(paper.sliceCount());
+            for (int i = 0; i < paper.sliceCount(); i++) {
+                ids.add(paper.sliceId(i));
+            }
+            return ids;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Block until queued ink writes have reached disk. */
+    public void awaitInkWrites() throws IOException {
+        if (writer instanceof java.util.concurrent.ExecutorService service) {
+            try {
+                service.submit(() -> { }).get(2, java.util.concurrent.TimeUnit.MINUTES);
+            } catch (Exception e) {
+                throw new IOException("ink writer did not finish", e);
+            }
+        }
+    }
+
     private record LogSnap(String id, String inkHash, long inkBytes, long rev, File file, String label) {}
 
     @Override

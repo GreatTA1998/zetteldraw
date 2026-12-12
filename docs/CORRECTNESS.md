@@ -233,6 +233,12 @@ After the sync Worker is deployed, re-run the smoke before bumping `versionCode`
 
 ---
 
+## Hand-back page order
+
+When the server answers `claim-writer` with `converge_required`, the device stays frozen and applies that answer before it claims. `PageOrderConverge` reinstalls each named base through CLAIM_ADOPT when the local hash differs, deletes the listed page ids with `deletePage` plus `commitPendingDelete`, and moves the rest with `placePageBefore` for every id outside a longest subsequence already in order. It then drains the ink writer and requires the on-disk slice ids to equal the answer. The committing claim sends `page_order_rev` only after that check. A failure leaves the lease unclaimed; the next sync starts again from the bases.
+
+`PageOrderConvergeTest` is the JVM harness. It covers many deletes, a full reverse, pages spread across Scratchpad and two notebooks, and a crash injected after every repository op with a rerun from the bases. The same class drives `SyncEngine` against a local claim server: pull, then converge, then a claim that carries the revision; an old server that ignores the new fields; and `not_live_writer` with the update message.
+
 ## Non-guarantees
 
 State these out loud; do not paper over them.

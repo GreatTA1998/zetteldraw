@@ -48,7 +48,13 @@ public final class SyncWorker extends Worker {
         SyncClient client = new SyncClient(config, ZettelDatabase.SCHEMA_VERSION);
         SyncEngine engine = new SyncEngine(store, client, config, System::currentTimeMillis);
         try {
-            SyncEngine.Result r = engine.run();
+            SyncEngine.Result r = engine.run(line -> {
+                if (SyncConfig.HANDOFF_FINISHING.equals(line)) {
+                    SyncConfig.noteLease(getApplicationContext(), false, line,
+                            SyncConfig.sotLabel(getApplicationContext()),
+                            SyncConfig.sotSince(getApplicationContext()));
+                }
+            });
             if (r.blockedAsNonWriter) {
                 Log.w(TAG, "not live writer: " + r.writerBlockMessage);
                 SyncConfig.noteLease(getApplicationContext(), false, r.writerBlockMessage, r.sotLabel, r.sotSince);

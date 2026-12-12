@@ -130,7 +130,7 @@ public final class SyncEngine {
             }
 
             boolean[] pulledForHandoff = {false};
-            boolean live = claimLiveWriter(result, diag, pulledForHandoff);
+            boolean live = claimLiveWriter(result, diag, pulledForHandoff, onProgress);
             fillWriterStatusIfMissing(result);
             if (live) {
                 // Legacy server fallback: if claim returned "claimed" directly without pull_required.
@@ -199,7 +199,7 @@ public final class SyncEngine {
             store.beginRemoteBatch();
             try {
                 boolean[] pulledForHandoff = {false};
-                boolean live = claimLiveWriter(result, diag, pulledForHandoff);
+                boolean live = claimLiveWriter(result, diag, pulledForHandoff, onProgress);
                 fillWriterStatusIfMissing(result);
                 if (!live) return result;
                 if ("claimed".equals(result.claimStatus) && !pulledForHandoff[0]) {
@@ -337,32 +337,64 @@ public final class SyncEngine {
      * returns {@code pull_required} with {@code handoff_rev}, pull under {@code CLAIM_ADOPT}
      * until {@code pullCursor >= handoff_rev} before retrying {@code claim-writer} to commit.
      */
-    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff) throws IOException {
+    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff,
+                                    Consumer<String> onProgress) throws IOException {
         if (config.accessToken().isEmpty()) {
             return true;
         }
         try {
-            JSONObject resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor());
-            copySotFromJson(result, resp);
-            String status = resp.optString("status", "");
-            if ("pull_required".equals(status)) {
-                long targetRev = resp.optLong("handoff_rev", 0L);
-                store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
-                diag.phase("handoff_catch_up");
-                pull(result, null, null, 0);
-                if (targetRev > 0L && store.pullCursor() < targetRev) {
-                    throw new IOException("Handoff pull did not reach server rev " + targetRev);
-                }
-                pulledForHandoff[0] = true;
-                resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor());
+            Long orderRev = null;
+            boolean pulled = false;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                JSONObject resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor(), orderRev);
                 copySotFromJson(result, resp);
-                status = resp.optString("status", "");
+                String status = resp.optString("status", "");
                 if ("pull_required".equals(status)) {
-                    throw new IOException("Handoff still requires pull after catch-up");
+                    if (pulled || orderRev != null) {
+                        throw new IOException("Handoff still requires pull after catch-up");
+                    }
+                    long targetRev = resp.optLong("handoff_rev", 0L);
+                    store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
+                    diag.phase("handoff_catch_up");
+                    pull(result, null, null, 0);
+                    if (targetRev > 0L && store.pullCursor() < targetRev) {
+                        throw new IOException("Handoff pull did not reach server rev " + targetRev);
+                    }
+                    pulledForHandoff[0] = true;
+                    pulled = true;
+                    continue;
                 }
+                if ("converge_required".equals(status)) {
+                    if (orderRev != null) {
+                        throw new IOException("Hand back still requires page order after converge");
+                    }
+                    if (!resp.has("page_order_rev")) {
+                        throw new IOException("Hand back page order missing revision");
+                    }
+                    long rev = resp.optLong("page_order_rev", -1L);
+                    if (rev < 0L) {
+                        throw new IOException("Hand back page order missing revision");
+                    }
+                    emit(onProgress, SyncConfig.HANDOFF_FINISHING);
+                    LaunchLog.mark(SyncConfig.HANDOFF_FINISHING);
+                    diag.phase("converge");
+                    try {
+                        if (!(store instanceof com.zetteldraw.penpoc.data.RoomBoardRepository repo)) {
+                            throw new IOException("Hand back needs the notebook store");
+                        }
+                        PageOrderConverge.apply(repo, resp, client::getBlob);
+                    } catch (IOException e) {
+                        LaunchLog.mark("converge failed: " + e.getMessage());
+                        diag.fail("converge_failed", e, null);
+                        throw e;
+                    }
+                    orderRev = rev;
+                    continue;
+                }
+                result.claimStatus = status;
+                return true;
             }
-            result.claimStatus = status;
-            return true;
+            throw new IOException("Hand back did not claim after pull and page order");
         } catch (SyncClient.NotLiveWriter e) {
             result.blockedAsNonWriter = true;
             result.writerBlockMessage = e.serverMessage;
