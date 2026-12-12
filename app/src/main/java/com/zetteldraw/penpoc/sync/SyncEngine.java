@@ -1,31 +1,35 @@
 package com.zetteldraw.penpoc.sync;
 
 import android.os.Build;
-import android.util.Log;
 
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.data.SyncStore;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
- * One sync pass: claim lease, push (live only), pull, optional length catch-up.
+ * Sync &amp; Prepare state machine (4 local states: RESTORING, LIVE_WRITER, PREPARING, FROZEN_NON_WRITER).
  *
- * <p>Live writer: ink is push-only. Ordinary Prepare does not pull.
- * Non-writer stays read-only. First restore and a handoff take still pull.
+ * <p>Live Google writer is strictly push-only (I-8). Handoff pulls to {@code handoff_rev} before
+ * committing the claim (I-7). Prepare runs a single unlocked manifest pass diffed against
+ * {@code GET /sync/log-heads} (I-9). Non-writer stays frozen.
  */
 public final class SyncEngine {
-    private static final String TAG = "SyncEngine";
     static final int PUSH_BATCH = 50;
     /** Steady-state pull page size. */
     static final int PULL_LIMIT = 40;
@@ -42,12 +46,11 @@ public final class SyncEngine {
     private final SyncClient client;
     private final SyncConfig config;
     private final LongSupplier clock;
-    /** Prepare only: a handoff pull may hit orphan conflict blobs after storage cutover. */
-    private boolean tolerateMissingInkPull;
     /** Prepare UI line; null outside {@link #prepareTransfer}. */
     private Consumer<String> progress;
     /** Cancel button during Prepare; null outside that pass. */
     private java.util.function.BooleanSupplier prepareCancelled;
+    private long prepareDeadlineMs;
 
     public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, LongSupplier clock) {
         this.store = store;
@@ -96,9 +99,6 @@ public final class SyncEngine {
         Result result = new Result();
         store.beginRemoteBatch();
         try {
-            // Google + never-synced: one DB freeze flag until cloud seed finishes.
-            // Writer claim / push of local state only after that. Cursor advances so
-            // Retry / crash resume mid-pull without wiping.
             boolean google = !config.accessToken().isEmpty();
             boolean seeded = store.lastSyncedAt() > 0L || store.pullCursor() > 0L;
             if (google && !seeded && !store.isRestoring()) {
@@ -128,50 +128,33 @@ public final class SyncEngine {
             } else {
                 diag.phase("sync_start");
             }
-            boolean live = claimLiveWriter(result);
-            fillWriterStatus(result);
-            boolean handoffTake = live && "claimed".equals(result.claimStatus);
+
+            boolean[] pulledForHandoff = {false};
+            boolean live = claimLiveWriter(result, diag, pulledForHandoff);
+            fillWriterStatusIfMissing(result);
             if (live) {
-                store.setInkPullPolicy(handoffTake ? SyncStore.InkPullPolicy.CLAIM_ADOPT : SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
+                // Legacy server fallback: if claim returned "claimed" directly without pull_required.
+                if ("claimed".equals(result.claimStatus) && !pulledForHandoff[0] && !result.restoredFromCloud) {
+                    store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
+                    diag.phase("handoff_catch_up");
+                    pull(result, null, null, 0);
+                }
+                store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
                 if (result.restoredFromCloud) {
                     store.queuePlaceholderSeedsForUpload();
                 }
-                if (!handoffTake) {
-                    store.ensureUnsyncedQueued();
-                    diag.phase("push");
-                    push(result);
-                } else {
-                    diag.phase("handoff_catch_up");
+                store.ensureUnsyncedQueued();
+                diag.phase("push");
+                push(result, false);
+                // Live Google writer is strictly push-only (I-8); legacy device-token mode still pulls.
+                if (!google && !result.restoredFromCloud) {
+                    pull(result, null, null, 0);
                 }
             } else {
-                // Frozen non-writer: never CATCH_UP-adopt over the local library.
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
                 diag.phase("non_writer_frozen");
             }
-            IOException pullError = null;
-            if (!result.restoredFromCloud && live && (progress == null || handoffTake)) {
-                try {
-                    pull(result, null, null, 0);
-                } catch (IOException e) {
-                    pullError = e;
-                    Log.w(TAG, "pull failed after live push", e);
-                    LaunchLog.mark("pull failed after live push: " + e.getMessage());
-                    diag.fail("pull", e, counts(0, 0, result.pulledNotebooks));
-                }
-            }
-            if (handoffTake) {
-                store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
-                store.ensureUnsyncedQueued();
-                diag.phase("push");
-                push(result);
-            }
-            if (pullError != null) {
-                if (tolerateMissingInkPull && live && isMissingInkBlob(pullError)) {
-                    LaunchLog.mark("prepare: ignore pull missing ink after live push: " + pullError.getMessage());
-                } else {
-                    throw pullError;
-                }
-            }
+
             if ((live && store.outboxSize() == 0) || result.restoredFromCloud || !live) {
                 store.markSynced(clock.getAsLong());
             }
@@ -185,7 +168,6 @@ public final class SyncEngine {
                 }
             } catch (JSONException ignored) {
             }
-            // restore_complete is the durable completion event Elton queries server-side.
             diag.done(result.restoredFromCloud ? "restore_complete" : "sync_done", c, null);
         } catch (IOException e) {
             diag.fail("sync_failed", e, null);
@@ -197,165 +179,210 @@ public final class SyncEngine {
         return result;
     }
 
-    private static JSONObject counts(int done, int total, int notebooks) {
-        try {
-            return new JSONObject()
-                    .put("logs_done", done)
-                    .put("logs_total", total)
-                    .put("notebooks", notebooks);
-        } catch (JSONException e) {
-            return new JSONObject();
-        }
-    }
-
-    /** Best-effort log-heads count for restore progress; 0 when unavailable. */
-    private int restoreLogTotal() {
-        try {
-            return client.logHeads().getJSONArray("logs").length();
-        } catch (Exception e) {
-            return 0;
-        }
-    }
-
-    /** Queue only changed logs, upload missing blobs, push, then seal. */
+    /**
+     * Single-pass bounded Prepare (I-9): verify lease, hash local live logs once outside the Room
+     * lock, diff against {@code GET /sync/log-heads}, upload and push only what differs, then seal.
+     */
     public Result prepareTransfer(Consumer<String> onProgress,
                                   java.util.function.BooleanSupplier cancelled) throws IOException {
         GATE.lock();
-        tolerateMissingInkPull = true;
         progress = onProgress;
         prepareCancelled = cancelled;
         prepareDeadlineMs = System.currentTimeMillis() + 8 * 60_000L;
+        SyncDiag diag = new SyncDiag(client, config);
+        Result result = new Result();
         try {
             if (!PrepareGate.restoreComplete(store.isRestoring(), store.lastSyncedAt(), store.pullCursor(), 0L)) {
                 throw new IOException("Restore in progress");
             }
-            int gone = store.tombstoneLiveLogsMissingFiles();
-            if (gone > 0) LaunchLog.mark("prepare tombstoned " + gone + " live log(s) with no file");
-            Result result = null;
-            int stalled = 0;
-            for (int pass = 1; pass <= 12; pass++) {
-                checkPrepareCancelled();
-                store.queueAllLiveLogsForUpload();
-                int before = store.outboxSize();
-                emit(onProgress, "Pass " + pass + " of 12 · " + before + " change(s)");
-                uploadLocalInkBlobs(onProgress);
-                result = runLocked(null);
-                if (result.blockedAsNonWriter) return result;
-                if (store.outboxSize() == 0) {
-                    uploadLocalInkBlobs(onProgress);
-                    if (store.outboxSize() == 0) break;
-                }
-                stalled = store.outboxSize() >= before ? stalled + 1 : 0;
-                if (stalled >= 2) throw new IOException(unfinishedPrepare("the cloud push did not clear it"));
-            }
-            if (store.outboxSize() != 0) throw new IOException(unfinishedPrepare("12 passes left it queued"));
-            checkPrepareCancelled();
-            emit(onProgress, "Confirming backup…");
+            client.negotiateSchema();
+            store.beginRemoteBatch();
             try {
-                client.prepareTransfer(config.deviceId(), deviceLabel(), store.heldLiveLogs());
-            } catch (IOException e) {
-                store.clearRemoteInkHashes();
-                throw e;
+                boolean[] pulledForHandoff = {false};
+                boolean live = claimLiveWriter(result, diag, pulledForHandoff);
+                fillWriterStatusIfMissing(result);
+                if (!live) return result;
+                if ("claimed".equals(result.claimStatus) && !pulledForHandoff[0]) {
+                    store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
+                    pull(result, null, null, 0);
+                }
+                store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
+
+                checkPrepareCancelled();
+                int gone = store.tombstoneLiveLogsMissingFiles();
+                if (gone > 0) LaunchLog.mark("prepare tombstoned " + gone + " live log(s) with no file");
+
+                emit(onProgress, "Checking local notebooks…");
+                List<SyncStore.LiveLogEntry> manifest = store.localLiveLogs();
+                Map<String, CloudHead> cloudHeads = fetchLogHeads();
+
+                List<SyncStore.LiveLogEntry> toUpload = new ArrayList<>();
+                List<String> toQueue = new ArrayList<>();
+                for (SyncStore.LiveLogEntry entry : manifest) {
+                    CloudHead head = cloudHeads.get(entry.id());
+                    boolean matchesCloud = head != null
+                            && entry.inkHash().equals(head.hash)
+                            && entry.inkBytes() == head.bytes
+                            && entry.rev() > 0;
+                    if (matchesCloud) {
+                        store.rememberRemoteInkHash(entry.inkHash());
+                    } else {
+                        toUpload.add(entry);
+                        toQueue.add(entry.id());
+                    }
+                }
+
+                uploadEntries(toUpload, onProgress);
+                store.queueLogsForUpload(toQueue);
+                store.ensureUnsyncedQueued();
+
+                if (store.outboxSize() > 0) {
+                    emit(onProgress, "Syncing " + store.outboxSize() + " change(s)…");
+                    push(result, true);
+                    if (result.blockedAsNonWriter) return result;
+                }
+                if (store.outboxSize() != 0) {
+                    throw new IOException(unfinishedPrepare("the cloud push did not clear it"));
+                }
+
+                checkPrepareCancelled();
+                emit(onProgress, "Confirming backup…");
+                sealWithSingleRecovery(manifest, onProgress);
+                store.markSynced(clock.getAsLong());
+                return result;
+            } finally {
+                store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
+                store.endRemoteBatch();
             }
-            return result;
         } finally {
             progress = null;
             prepareCancelled = null;
             prepareDeadlineMs = 0L;
-            tolerateMissingInkPull = false;
             GATE.unlock();
         }
     }
 
-    private long prepareDeadlineMs;
-
-    private String unfinishedPrepare(String why) {
-        String named = store.unfinishedPrepareChange();
-        if (named == null || named.isEmpty()) named = store.outboxSize() + " change(s)";
-        return "Prepare stopped. " + named + " did not finish: " + why
-                + ". Cancel is safe. Try Prepare transfer again.";
-    }
-
-    private void checkPrepareCancelled() throws IOException {
-        if (prepareCancelled != null && prepareCancelled.getAsBoolean()) throw new IOException("Prepare cancelled");
-        if (prepareDeadlineMs > 0L && System.currentTimeMillis() > prepareDeadlineMs) {
-            throw new IOException("Prepare stopped after 8 minutes. Nothing was handed off. Tap Prepare transfer to try again.");
-        }
-    }
-
-    private void uploadLocalInkBlobs(Consumer<String> onProgress) throws IOException {
-        java.util.ArrayList<SyncStore.LocalInkBlob> missing = new java.util.ArrayList<>();
-        for (SyncStore.LocalInkBlob blob : store.localInkBlobs()) {
-            if (!store.isRemoteInkHashKnown(blob.hash())) missing.add(blob);
-        }
-        confirmPresent(missing);
-        int uploaded = 0;
-        for (SyncStore.LocalInkBlob blob : missing) {
-            checkPrepareCancelled();
-            if (store.isRemoteInkHashKnown(blob.hash())) continue;
-            emit(onProgress, "Uploading " + (++uploaded) + " · " + blob.label() + " · " + blob.file().length() + " bytes");
-            LaunchLog.mark("prepare upload " + blob.label() + " bytes=" + blob.file().length());
-            client.putBlob(blob.hash(), blob.file(), config.deviceId());
-            store.rememberRemoteInkHash(blob.hash());
-        }
-        LaunchLog.mark("prepare blobs checked missing=" + missing.size() + " uploaded=" + uploaded);
-    }
-
-    private void confirmPresent(List<SyncStore.LocalInkBlob> blobs) throws IOException {
-        if (blobs.isEmpty()) return;
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+    private void sealWithSingleRecovery(List<SyncStore.LiveLogEntry> manifest,
+                                        Consumer<String> onProgress) throws IOException {
         try {
-            java.util.ArrayList<java.util.concurrent.Future<String>> checks = new java.util.ArrayList<>();
-            for (SyncStore.LocalInkBlob blob : blobs) {
-                String hash = blob.hash();
-                checks.add(pool.submit(() -> client.blobPresent(hash) ? hash : null));
+            client.prepareTransfer(config.deviceId(), deviceLabel(), manifest);
+        } catch (SyncClient.MissingBlobs missing) {
+            LaunchLog.mark("prepare seal reported missing blobs (" + missing.hashes.size() + "), recovering once");
+            store.clearRemoteInkHashes();
+            List<SyncStore.LiveLogEntry> retryUpload;
+            if (missing.hashes.isEmpty()) {
+                retryUpload = manifest;
+            } else {
+                Set<String> wanted = new HashSet<>(missing.hashes);
+                retryUpload = new ArrayList<>();
+                for (SyncStore.LiveLogEntry entry : manifest) {
+                    if (wanted.contains(entry.inkHash())) retryUpload.add(entry);
+                }
             }
-            for (java.util.concurrent.Future<String> check : checks) {
-                String hash = check.get();
-                if (hash != null) store.rememberRemoteInkHash(hash);
+            uploadEntries(retryUpload, onProgress);
+            checkPrepareCancelled();
+            emit(onProgress, "Confirming backup…");
+            try {
+                client.prepareTransfer(config.deviceId(), deviceLabel(), manifest);
+            } catch (IOException e) {
+                store.clearRemoteInkHashes();
+                throw e;
+            }
+        } catch (IOException e) {
+            store.clearRemoteInkHashes();
+            throw e;
+        }
+    }
+
+    private void uploadEntries(List<SyncStore.LiveLogEntry> entries,
+                               Consumer<String> onProgress) throws IOException {
+        int uploaded = 0;
+        for (SyncStore.LiveLogEntry entry : entries) {
+            checkPrepareCancelled();
+            if (store.isRemoteInkHashKnown(entry.inkHash())) continue;
+            emit(onProgress, "Uploading " + (++uploaded) + " · " + entry.label() + " · " + entry.inkBytes() + " bytes");
+            LaunchLog.mark("prepare upload " + entry.label() + " bytes=" + entry.inkBytes());
+            client.putBlob(entry.inkHash(), entry.file(), config.deviceId());
+            store.rememberRemoteInkHash(entry.inkHash());
+        }
+        LaunchLog.mark("prepare blobs checked=" + entries.size() + " uploaded=" + uploaded);
+    }
+
+    private record CloudHead(String hash, long bytes) {}
+
+    private Map<String, CloudHead> fetchLogHeads() throws IOException {
+        Map<String, CloudHead> out = new HashMap<>();
+        try {
+            JSONArray logs = client.logHeads().optJSONArray("logs");
+            if (logs == null) return out;
+            for (int i = 0; i < logs.length(); i++) {
+                JSONObject row = logs.optJSONObject(i);
+                if (row == null) continue;
+                String id = row.optString("id", "");
+                String hash = row.optString("ink_hash", "");
+                long bytes = row.optLong("ink_bytes", -1L);
+                if (!id.isEmpty() && !hash.isEmpty()) {
+                    out.put(id, new CloudHead(hash, bytes));
+                }
             }
         } catch (Exception e) {
-            throw e instanceof IOException ? (IOException) e : new IOException(e.getCause() == null ? e : e.getCause());
-        } finally {
-            pool.shutdownNow();
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("bad log-heads response", e);
         }
+        return out;
     }
 
-    private void emit(Consumer<String> onProgress, String message) {
-        if (onProgress != null) {
-            onProgress.accept(message);
-        } else if (progress != null) {
-            progress.accept(message);
-        }
-    }
-
-    private static long msSince(long startedNanos) {
-        return (System.nanoTime() - startedNanos) / 1_000_000L;
-    }
-
-    private static boolean isMissingInkBlob(IOException e) {
-        String msg = e.getMessage();
-        return msg != null && msg.contains("missing ink blob");
-    }
-
-    /** Google accounts must hold the live-writer lease before any push. */
-    private boolean claimLiveWriter(Result result) throws IOException {
+    /**
+     * Acquire or confirm live-writer lease. Enforces pull-before-claim (I-7): when the server
+     * returns {@code pull_required} with {@code handoff_rev}, pull under {@code CLAIM_ADOPT}
+     * until {@code pullCursor >= handoff_rev} before retrying {@code claim-writer} to commit.
+     */
+    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff) throws IOException {
         if (config.accessToken().isEmpty()) {
-            // Legacy device-token sync: server skips the lease.
             return true;
         }
         try {
-            JSONObject claimed = client.claimWriter(config.deviceId(), deviceLabel());
-            result.claimStatus = claimed.optString("status", "");
+            JSONObject resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor());
+            copySotFromJson(result, resp);
+            String status = resp.optString("status", "");
+            if ("pull_required".equals(status)) {
+                long targetRev = resp.optLong("handoff_rev", 0L);
+                store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
+                diag.phase("handoff_catch_up");
+                pull(result, null, null, 0);
+                if (targetRev > 0L && store.pullCursor() < targetRev) {
+                    throw new IOException("Handoff pull did not reach server rev " + targetRev);
+                }
+                pulledForHandoff[0] = true;
+                resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor());
+                copySotFromJson(result, resp);
+                status = resp.optString("status", "");
+                if ("pull_required".equals(status)) {
+                    throw new IOException("Handoff still requires pull after catch-up");
+                }
+            }
+            result.claimStatus = status;
             return true;
         } catch (SyncClient.NotLiveWriter e) {
             result.blockedAsNonWriter = true;
             result.writerBlockMessage = e.serverMessage;
+            if (!e.sotLabel.isEmpty()) result.sotLabel = e.sotLabel;
+            if (e.sotSince > 0L) result.sotSince = e.sotSince;
             return false;
         }
     }
 
-    private void fillWriterStatus(Result result) {
+    private static void copySotFromJson(Result result, JSONObject resp) {
+        if (resp == null) return;
+        String label = resp.optString("sot_label", "");
+        long since = resp.optLong("sot_since", 0L);
+        if (!label.isEmpty()) result.sotLabel = label;
+        if (since > 0L) result.sotSince = since;
+    }
+
+    /** Fallback to GET /web/writer only when a legacy server omits sot_label in claim-writer. */
+    private void fillWriterStatusIfMissing(Result result) {
+        if (!result.sotLabel.isEmpty()) return;
         try {
             JSONObject w = client.writerStatus();
             result.sotLabel = w.optString("device_label", "");
@@ -370,18 +397,17 @@ public final class SyncEngine {
         return model == null || model.isEmpty() ? "Boox" : model;
     }
 
-    private void push(Result result) throws IOException {
+    private void push(Result result, boolean retryOnceOnStall) throws IOException {
         int startOutbox = store.outboxSize();
         long t0 = System.nanoTime();
         int rounds = 0;
         int blobPuts = 0;
+        int stalled = 0;
         for (int round = 0; round < MAX_ROUNDS; round++) {
             checkPrepareCancelled();
             int before = store.outboxSize();
             SyncStore.PushBatch batch = store.pendingPush(PUSH_BATCH);
-            if (batch.isEmpty()) {
-                break;
-            }
+            if (batch.isEmpty()) break;
             rounds++;
             List<SyncStore.PushResult> results;
             try {
@@ -408,10 +434,20 @@ public final class SyncEngine {
                 }
             }
             result.pushed += batch.notebooks.size() + batch.logs.size() + batch.links.size();
-            if (progress != null && startOutbox > 0) emit(null, "Syncing changes — " + Math.min(startOutbox, Math.max(0, startOutbox - store.outboxSize())) + " of " + startOutbox);
-            if (store.outboxSize() >= before) break;
+            if (progress != null && startOutbox > 0) {
+                emit(null, "Syncing changes — " + Math.min(startOutbox, Math.max(0, startOutbox - store.outboxSize())) + " of " + startOutbox);
+            }
+            if (store.outboxSize() >= before) {
+                stalled++;
+                if (!retryOnceOnStall || stalled >= 2) break;
+            } else {
+                stalled = 0;
+            }
         }
-        if (progress != null) LaunchLog.mark("prepare sync push rounds=" + rounds + " blobPuts=" + blobPuts + " entities=" + result.pushed + " ms=" + msSince(t0));
+        if (progress != null) {
+            LaunchLog.mark("prepare sync push rounds=" + rounds + " blobPuts=" + blobPuts
+                    + " entities=" + result.pushed + " ms=" + msSince(t0));
+        }
     }
 
     private void pull(Result result, Consumer<String> onProgress, int[] restoreDone, int restoreTotal) throws IOException {
@@ -428,23 +464,23 @@ public final class SyncEngine {
             } catch (JSONException e) {
                 throw new IOException("bad pull response", e);
             }
-            // One blob in flight: fetch → apply that log → release (restore OOM fix).
             fetchAndApplyLogs(page, onProgress, restoreDone, restoreTotal);
             result.pulledNotebooks += page.notebooks.size();
             rounds++;
             if (!page.hasMore) break;
         }
-        if (progress != null && !restoring) LaunchLog.mark("prepare sync pull rounds=" + rounds + " ms=" + msSince(t0));
+        if (progress != null && !restoring) {
+            LaunchLog.mark("prepare sync pull rounds=" + rounds + " ms=" + msSince(t0));
+        }
     }
 
     /**
      * Pull JSON omits large Base64 blobs. Fetch at most one missing blob at a
-     * time, apply immediately, clear {@code page.blobs}. BOARD blobs are not
-     * fetched — Hand-off requires Ready-cover; catch-up ink is LOG-only.
+     * time, apply immediately, clear {@code page.blobs}.
      */
     private void fetchAndApplyLogs(SyncStore.PullPage page, Consumer<String> onProgress,
                                    int[] restoreDone, int restoreTotal) throws IOException {
-        java.util.ArrayList<NotebookLogEntity> logs = new java.util.ArrayList<>(page.logs);
+        ArrayList<NotebookLogEntity> logs = new ArrayList<>(page.logs);
         long cursor = page.cursor;
         page.logs.clear();
         // Defer cursor until logs land — mid-page crash must resume these logs.
@@ -454,7 +490,9 @@ public final class SyncEngine {
             NotebookLogEntity log = logs.get(i);
             if (onProgress != null && restoreDone != null && log.deletedAt == null) {
                 restoreDone[0]++;
-                emit(onProgress, restoreTotal > 0 ? "Restoring " + Math.min(restoreDone[0], restoreTotal) + " of " + restoreTotal : "Restoring " + restoreDone[0] + "…");
+                emit(onProgress, restoreTotal > 0
+                        ? "Restoring " + Math.min(restoreDone[0], restoreTotal) + " of " + restoreTotal
+                        : "Restoring " + restoreDone[0] + "…");
             }
             SyncStore.PullPage one = new SyncStore.PullPage();
             one.logs.add(log);
@@ -473,5 +511,51 @@ public final class SyncEngine {
             tail.cursor = cursor;
             store.applyPull(tail);
         }
+    }
+
+    private static JSONObject counts(int done, int total, int notebooks) {
+        try {
+            return new JSONObject()
+                    .put("logs_done", done)
+                    .put("logs_total", total)
+                    .put("notebooks", notebooks);
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
+    }
+
+    /** Best-effort log-heads count for restore progress; 0 when unavailable. */
+    private int restoreLogTotal() {
+        try {
+            return client.logHeads().getJSONArray("logs").length();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String unfinishedPrepare(String why) {
+        String named = store.unfinishedPrepareChange();
+        if (named == null || named.isEmpty()) named = store.outboxSize() + " change(s)";
+        return "Prepare stopped. " + named + " did not finish: " + why
+                + ". Cancel is safe. Try Prepare transfer again.";
+    }
+
+    private void checkPrepareCancelled() throws IOException {
+        if (prepareCancelled != null && prepareCancelled.getAsBoolean()) throw new IOException("Prepare cancelled");
+        if (prepareDeadlineMs > 0L && System.currentTimeMillis() > prepareDeadlineMs) {
+            throw new IOException("Prepare stopped after 8 minutes. Nothing was handed off. Tap Prepare transfer to try again.");
+        }
+    }
+
+    private void emit(Consumer<String> onProgress, String message) {
+        if (onProgress != null) {
+            onProgress.accept(message);
+        } else if (progress != null) {
+            progress.accept(message);
+        }
+    }
+
+    private static long msSince(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 }

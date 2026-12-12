@@ -96,7 +96,7 @@ public class NonWriterFreezeTest {
         SyncEngine.Result r = engine(live, LIVE).run();
         assertFalse(r.blockedAsNonWriter);
         assertEquals(before, live.repo.localInkLogBytes(NotebookPaper.sheetId(null)));
-        assertTrue(server.pullsOn(LIVE) >= 1);
+        assertEquals("live Google writer is strictly push-only (I-8)", 0, server.pullsOn(LIVE));
     }
 
     @Test

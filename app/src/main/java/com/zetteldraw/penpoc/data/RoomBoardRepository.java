@@ -1055,23 +1055,47 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return sheetStore.localInkLogHash(sheetId);
     }
 
+    private record LogSnap(String id, String inkHash, long inkBytes, long rev, File file, String label) {}
+
     @Override
-    public List<LocalInkBlob> localInkBlobs() {
-        ArrayList<LocalInkBlob> out = new ArrayList<>();
+    public List<LiveLogEntry> localLiveLogs() {
+        ArrayList<LogSnap> snaps = new ArrayList<>();
         synchronized (lock) {
             for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                if (row.deletedAt != null || row.conflictOf != null) {
-                    continue;
-                }
-                File file = ink.logFile(row.id);
-                if (!file.isFile() || file.length() == 0) {
-                    continue;
-                }
-                try {
-                    out.add(new LocalInkBlob(InkFileStore.sha256File(file), file, notebookLogLabel(row)));
-                } catch (IOException e) {
-                    LaunchLog.mark("localInkBlobs hash failed " + row.id + ": " + e.getMessage());
-                }
+                if (row.deletedAt != null || row.conflictOf != null) continue;
+                snaps.add(new LogSnap(row.id, row.inkHash, row.inkBytes, row.rev,
+                        ink.logFile(row.id), notebookLogLabel(row)));
+            }
+        }
+        ArrayList<LiveLogEntry> out = new ArrayList<>();
+        ArrayList<LiveLogEntry> drifted = new ArrayList<>();
+        for (LogSnap snap : snaps) {
+            if (!snap.file.isFile() || snap.file.length() == 0) continue;
+            try {
+                long len = snap.file.length();
+                String hash = InkFileStore.sha256File(snap.file);
+                LiveLogEntry entry = new LiveLogEntry(snap.id, hash, len, snap.file, snap.label, snap.rev);
+                out.add(entry);
+                if (!hash.equals(snap.inkHash) || snap.inkBytes != len) drifted.add(entry);
+            } catch (IOException e) {
+                LaunchLog.mark("localLiveLogs hash failed " + snap.id + ": " + e.getMessage());
+            }
+        }
+        if (!drifted.isEmpty()) {
+            long now = System.currentTimeMillis();
+            synchronized (lock) {
+                db.runInTransaction(() -> {
+                    for (LiveLogEntry entry : drifted) {
+                        NotebookLogEntity row = dao.notebookLog(entry.id());
+                        if (row == null || row.deletedAt != null || row.conflictOf != null) continue;
+                        if (!entry.inkHash().equals(row.inkHash) || row.inkBytes != entry.inkBytes()) {
+                            row.inkHash = entry.inkHash();
+                            row.inkBytes = entry.inkBytes();
+                            row.updatedAt = now;
+                            dao.upsertNotebookLog(row);
+                        }
+                    }
+                });
             }
         }
         return out;
@@ -1087,31 +1111,16 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public int queueAllLiveLogsForUpload() {
+    public int queueLogsForUpload(java.util.Collection<String> logIds) {
+        if (logIds == null || logIds.isEmpty()) return 0;
         synchronized (lock) {
             int[] added = {0};
             db.runInTransaction(() -> {
-                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                    if (row.deletedAt != null || row.conflictOf != null || row.inkHash == null) {
-                        continue;
-                    }
-                    File file = ink.logFile(row.id);
-                    if (!file.isFile()) {
-                        continue;
-                    }
-                    String reason = row.rev <= 0 ? "no rev" : "hash differs";
-                    try {
-                        String hash = InkFileStore.sha256File(file);
-                        if (row.rev > 0 && hash.equals(row.inkHash) && row.inkBytes == file.length()) continue;
-                        if (row.rev > 0 && hash.equals(row.inkHash)) reason = "byte count differs";
-                    } catch (IOException e) {
-                        reason = "hash failed";
-                    }
-                    LaunchLog.mark("prepare changed " + row.id + " bytes=" + file.length() + " " + reason);
-                    if (queueIfAbsent(OutboxEntry.LOG, row.id)) added[0]++;
+                for (String id : logIds) {
+                    if (id != null && queueIfAbsent(OutboxEntry.LOG, id)) added[0]++;
                 }
             });
-            if (added[0] > 0) LaunchLog.mark("queueAllLiveLogsForUpload added " + added[0] + " outbox rows");
+            if (added[0] > 0) LaunchLog.mark("queueLogsForUpload added " + added[0] + " outbox rows");
             return added[0];
         }
     }
@@ -1129,37 +1138,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public boolean isRemoteInkHashKnown(String hash) {
         return hash != null && remoteInkHashes.contains(hash);
-    }
-
-    @Override
-    public List<HeldLiveLog> heldLiveLogs() {
-        ArrayList<HeldLiveLog> out = new ArrayList<>();
-        synchronized (lock) {
-            db.runInTransaction(() -> {
-                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                    if (row.deletedAt != null || row.conflictOf != null) {
-                        continue;
-                    }
-                    File file = ink.logFile(row.id);
-                    if (!file.isFile() || file.length() == 0) {
-                        continue;
-                    }
-                    try {
-                        String hash = InkFileStore.sha256File(file);
-                        if (!hash.equals(row.inkHash)) {
-                            row.inkHash = hash;
-                            row.inkBytes = file.length();
-                            row.updatedAt = System.currentTimeMillis();
-                            dao.upsertNotebookLog(row);
-                        }
-                        out.add(new HeldLiveLog(row.id, hash, file.length()));
-                    } catch (IOException e) {
-                        LaunchLog.mark("heldLiveLogs hash failed " + row.id + ": " + e.getMessage());
-                    }
-                }
-            });
-        }
-        return out;
     }
 
     @Override

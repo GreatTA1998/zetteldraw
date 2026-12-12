@@ -49,31 +49,30 @@ public interface SyncStore {
         return "";
     }
 
+    /** One live on-disk Ready log scanned once for Prepare manifest diff + seal. */
+    record LiveLogEntry(String id, String inkHash, long inkBytes, File file, String label, long rev) {}
+
     /**
-     * On-disk Ready {@code .zdl} files for Prepare blob PUTs (sha256 + notebook label).
-     * Labels match Compact &amp; back-up progress copy.
+     * Single unlocked scan of live on-disk Ready {@code .zdl} logs (hashes each file once
+     * outside the Room lock and repairs any stale Room {@code ink_hash}/{@code ink_bytes}).
      */
-    default List<LocalInkBlob> localInkBlobs() {
+    default List<LiveLogEntry> localLiveLogs() {
         return List.of();
     }
 
-    /** One local Ready log Prepare will PUT (and name in the progress chip). */
-    record LocalInkBlob(String hash, File file, String label) {}
-
     /**
-     * Queue every live Ready log for upsert so Prepare can push current
-     * {@code ink_hash} meta alongside blob PUTs (outbox may be empty after sync).
+     * Queue only the given live log ids for upsert when not already in the outbox.
      *
      * @return how many new outbox rows were added
      */
-    default int queueAllLiveLogsForUpload() {
+    default int queueLogsForUpload(java.util.Collection<String> logIds) {
         return 0;
     }
 
     /**
      * Ink hashes confirmed present on the sync host during this Prepare gate
-     * (successful {@code PUT /sync/blob}). {@link #pendingPush} treats these as
-     * meta-only so Syncing changes does not re-stream large logs one-per-batch.
+     * (matching cloud log-head or successful {@code PUT /sync/blob}).
+     * {@link #pendingPush} treats these as meta-only.
      */
     default void rememberRemoteInkHash(String hash) {
     }
@@ -86,14 +85,6 @@ public interface SyncStore {
     }
 
     /**
-     * Live Ready logs still on disk after repairing {@code ink_hash} to the file
-     * sha256 — Prepare reports these as {@code held_logs}.
-     */
-    default List<HeldLiveLog> heldLiveLogs() {
-        return List.of();
-    }
-
-    /**
      * Tombstone live Ready rows whose {@code .zdl} is gone so cloud zombies are
      * pushed away during Prepare (Boox SoT).
      *
@@ -102,9 +93,6 @@ public interface SyncStore {
     default int tombstoneLiveLogsMissingFiles() {
         return 0;
     }
-
-    /** One on-disk Ready log Prepare will keep in the cloud restore set. */
-    record HeldLiveLog(String id, String inkHash, long inkBytes) {}
 
     void markSynced(long now);
 

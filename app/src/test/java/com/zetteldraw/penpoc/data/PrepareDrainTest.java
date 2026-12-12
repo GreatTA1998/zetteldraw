@@ -96,13 +96,26 @@ public class PrepareDrainTest {
         AtomicInteger pushes = new AtomicInteger();
         AtomicInteger blobs = new AtomicInteger();
         AtomicInteger seals = new AtomicInteger();
+        java.util.Map<String, JSONObject> serverLogs = new java.util.concurrent.ConcurrentHashMap<>();
         server = new TinyServer((path, body) -> {
             if (path.startsWith("/sync/blob")) {
                 blobs.incrementAndGet();
             }
             if (path.startsWith("/sync/push")) {
                 pushes.incrementAndGet();
+                JSONArray logs = new JSONObject(body).optJSONArray("logs");
+                if (logs != null) {
+                    for (int i = 0; i < logs.length(); i++) {
+                        JSONObject row = logs.getJSONObject(i);
+                        serverLogs.put(row.getString("id"), row);
+                    }
+                }
                 return applied(body);
+            }
+            if (path.startsWith("/sync/log-heads")) {
+                JSONArray arr = new JSONArray();
+                for (JSONObject row : serverLogs.values()) arr.put(row);
+                return new JSONObject().put("logs", arr).toString();
             }
             if (path.startsWith("/sync/prepare-transfer")) {
                 seals.incrementAndGet();
@@ -116,11 +129,137 @@ public class PrepareDrainTest {
         assertTrue(firstPushes > 0);
         pushes.set(0);
         blobs.set(0);
+        // Even after wiping the in-memory remote hash cache (cold restart), log-heads diff skips PUT/push.
+        device.repo.clearRemoteInkHashes();
         prepare(false);
         assertEquals("unchanged logs stay off the outbox", 0, pushes.get());
-        assertEquals("hashes already on the host are not uploaded again", 0, blobs.get());
+        assertEquals("hashes matching cloud log-heads are not uploaded again", 0, blobs.get());
         assertEquals(2, seals.get());
         assertTrue(firstBlobs >= 0);
+    }
+
+    @Test
+    public void dirtyCloudMissingBlobRecoversOnceAndSeals() throws Exception {
+        // Seed one real ink log on disk + mark rev > 0 so log-heads matches and skips PUT initially.
+        com.zetteldraw.penpoc.Board blank = device.repo.scratchpadPages().isEmpty()
+                ? device.repo.createPage(null)
+                : device.repo.scratchpadPages().get(0);
+        TestInk.appendCovering(blank.paper, TestInk.stroke(10f, 20f, 8));
+        device.repo.saveInk(blank);
+
+        java.util.List<SyncStore.LiveLogEntry> manifest = device.repo.localLiveLogs();
+        assertTrue("seed must produce at least one live log", !manifest.isEmpty());
+        SyncStore.LiveLogEntry target = manifest.get(0);
+
+        AtomicInteger blobPuts = new AtomicInteger();
+        AtomicInteger seals = new AtomicInteger();
+        java.util.Map<String, JSONObject> serverLogs = new java.util.concurrent.ConcurrentHashMap<>();
+        server = new TinyServer((path, body) -> {
+            if (path.startsWith("/sync/blob/")) {
+                blobPuts.incrementAndGet();
+                return "{\"ok\":true}";
+            }
+            if (path.startsWith("/sync/push")) {
+                JSONArray logs = new JSONObject(body).optJSONArray("logs");
+                if (logs != null) {
+                    for (int i = 0; i < logs.length(); i++) {
+                        JSONObject row = logs.getJSONObject(i);
+                        serverLogs.put(row.getString("id"), row);
+                    }
+                }
+                return applied(body);
+            }
+            if (path.startsWith("/sync/log-heads")) {
+                JSONArray arr = new JSONArray();
+                for (JSONObject row : serverLogs.values()) arr.put(row);
+                return new JSONObject().put("logs", arr).toString();
+            }
+            if (path.startsWith("/sync/prepare-transfer")) {
+                int n = seals.incrementAndGet();
+                if (n == 2) {
+                    // Simulate dirty cloud: DB log-heads matched, R2 missing the blob on first seal.
+                    return new TinyServer.Response(400, new JSONObject()
+                            .put("error", "missing_blobs")
+                            .put("message", "1 ink blob missing from storage")
+                            .put("missing_hashes", new JSONArray().put(target.inkHash()))
+                            .toString());
+                }
+                return "{\"ok\":true}";
+            }
+            return route(path);
+        });
+        prepare(false); // Pass 1 populates serverLogs & rev > 0.
+        blobPuts.set(0);
+        device.repo.clearRemoteInkHashes();
+        prepare(false); // Pass 2: 0 initial PUTs, 400 missing_blobs -> 1 recovery PUT -> retry seal succeeds.
+        assertEquals("only the missing hash is re-uploaded", 1, blobPuts.get());
+        assertEquals("initial seal + dirty-cloud 400 + single retry seal", 3, seals.get());
+    }
+
+    @Test
+    public void pullBeforeClaimResumesAfterMidPullFailureAndCommitsWithSyncedRev() throws Exception {
+        AtomicInteger pullAttempts = new AtomicInteger();
+        AtomicInteger commits = new AtomicInteger();
+        java.util.List<Long> sentSyncedRevs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        server = new TinyServer((path, body) -> {
+            if (path.startsWith("/sync/claim-writer")) {
+                long syncedRev = new JSONObject(body).optLong("synced_rev", 0L);
+                sentSyncedRevs.add(syncedRev);
+                if (syncedRev < 7L) {
+                    return "{\"ok\":true,\"status\":\"pull_required\",\"handoff_rev\":7,\"sot_label\":\"Web\",\"sot_since\":100}";
+                }
+                commits.incrementAndGet();
+                return "{\"ok\":true,\"status\":\"claimed\",\"sot_label\":\"Boox\",\"sot_since\":200}";
+            }
+            if (path.startsWith("/sync/pull")) {
+                if (pullAttempts.incrementAndGet() == 1) {
+                    return new TinyServer.Response(503, "{\"error\":\"transient\"}");
+                }
+                return "{\"cursor\":7,\"has_more\":false,\"notebooks\":[],\"boards\":[],"
+                        + "\"logs\":[],\"links\":[],\"blobs\":{}}";
+            }
+            if (path.startsWith("/sync/push")) {
+                return applied(body);
+            }
+            return route(path);
+        });
+
+        try {
+            engine().run();
+            fail("expected mid-pull transient 503");
+        } catch (IOException ignored) {
+        }
+        assertEquals("server must NOT have committed claim before pull reached handoff_rev", 0, commits.get());
+
+        SyncEngine.Result ok = engine().run();
+        assertEquals("claimed", ok.claimStatus);
+        assertEquals(1, commits.get());
+        assertEquals(7L, device.repo.pullCursor());
+        assertTrue("commit claim-writer must carry synced_rev >= 7", sentSyncedRevs.contains(7L));
+    }
+
+    @Test
+    public void nonWriterPrepareStopsBeforeBlobUploadOrSeal() throws Exception {
+        AtomicInteger blobs = new AtomicInteger();
+        AtomicInteger pushes = new AtomicInteger();
+        AtomicInteger seals = new AtomicInteger();
+        server = new TinyServer((path, body) -> {
+            if (path.startsWith("/sync/claim-writer")) {
+                return new TinyServer.Response(403,
+                        "{\"error\":\"not_live_writer\",\"message\":\"other device live\",\"sot_label\":\"BooxA\",\"sot_since\":42}");
+            }
+            if (path.startsWith("/sync/blob")) blobs.incrementAndGet();
+            if (path.startsWith("/sync/push")) pushes.incrementAndGet();
+            if (path.startsWith("/sync/prepare-transfer")) seals.incrementAndGet();
+            return route(path);
+        });
+        SyncEngine.Result r = engine().prepareTransfer(line -> {}, () -> false);
+        assertTrue(r.blockedAsNonWriter);
+        assertEquals("BooxA", r.sotLabel);
+        assertEquals(42L, r.sotSince);
+        assertEquals(0, blobs.get());
+        assertEquals(0, pushes.get());
+        assertEquals(0, seals.get());
     }
 
     @Test
@@ -259,10 +398,12 @@ public class PrepareDrainTest {
     }
 
     private interface Handler {
-        String respond(String path, String body) throws Exception;
+        Object respond(String path, String body) throws Exception;
     }
 
     private static final class TinyServer implements AutoCloseable {
+        record Response(int code, String body) {}
+
         private final ServerSocket socket;
         private final Thread thread;
 
@@ -285,10 +426,13 @@ public class PrepareDrainTest {
                             raw.write(in.read());
                         }
                         String path = requestLine.split(" ")[1];
-                        String response = handler.respond(path, raw.toString(StandardCharsets.UTF_8));
-                        byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+                        Object res = handler.respond(path, raw.toString(StandardCharsets.UTF_8));
+                        Response r = res instanceof Response ? (Response) res : new Response(200, String.valueOf(res));
+                        byte[] bytes = r.body.getBytes(StandardCharsets.UTF_8);
                         OutputStream out = client.getOutputStream();
-                        out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                        String status = r.code == 200 ? "200 OK" : r.code == 400 ? "400 Bad Request"
+                                : r.code == 403 ? "403 Forbidden" : r.code + " Error";
+                        out.write(("HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
                                 + bytes.length + "\r\nConnection: close\r\n\r\n")
                                 .getBytes(StandardCharsets.UTF_8));
                         out.write(bytes);

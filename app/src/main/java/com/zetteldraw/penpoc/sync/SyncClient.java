@@ -129,12 +129,30 @@ public final class SyncClient {
      */
     public static final class NotLiveWriter extends IOException {
         public final String serverMessage;
+        public final String sotLabel;
+        public final long sotSince;
 
         NotLiveWriter(String serverMessage) {
+            this(serverMessage, "", 0L);
+        }
+
+        NotLiveWriter(String serverMessage, String sotLabel, long sotSince) {
             super(serverMessage == null || serverMessage.isEmpty()
                     ? "not the live writer — Prepare transfer on the old Boox, then Hand off on the web"
                     : serverMessage);
             this.serverMessage = getMessage();
+            this.sotLabel = sotLabel == null ? "" : sotLabel;
+            this.sotSince = sotSince;
+        }
+    }
+
+    /** Server seal rejected because one or more R2 ink blobs are missing despite matching DB metadata. */
+    static final class MissingBlobs extends IOException {
+        final java.util.List<String> hashes;
+
+        MissingBlobs(String message, java.util.List<String> hashes) {
+            super(message);
+            this.hashes = hashes;
         }
     }
 
@@ -146,19 +164,6 @@ public final class SyncClient {
      * Stream a large ink file as raw octets (no Base64). Server verifies sha256 == {@code hash}.
      * Used so Prepare transfer can push a 14MB+ Scratchpad without a ~75MB heap spike.
      */
-    /** HEAD only. 404 means the host does not have this hash yet. */
-    boolean blobPresent(String hash) throws IOException {
-        HttpURLConnection conn = open("HEAD", "/sync/blob/" + hash, READ_TIMEOUT_MS);
-        try {
-            int code = conn.getResponseCode();
-            if (code == 404) return false;
-            if (code != 200) readChecked(conn, code);
-            return code == 200;
-        } finally {
-            conn.disconnect();
-        }
-    }
-
     void putBlob(String hash, File file, String deviceId) throws IOException {
         if (file == null || !file.isFile()) {
             throw new IOException("missing blob file for " + hash);
@@ -280,50 +285,46 @@ public final class SyncClient {
         }
     }
 
-    /** Claim (or refresh) live-writer status before pushing. */
-    JSONObject claimWriter(String deviceId, String deviceLabel) throws IOException {
-        return postDevice("/sync/claim-writer", deviceId, deviceLabel);
+    /** Claim (or refresh) live-writer status. Sends {@code synced_rev} for server-enforced pull-before-claim. */
+    JSONObject claimWriter(String deviceId, String deviceLabel, long syncedRev) throws IOException {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("device_id", deviceId)
+                    .put("device_label", deviceLabel == null ? "" : deviceLabel);
+            if (syncedRev > 0L) body.put("synced_rev", syncedRev);
+            return request("POST", "/sync/claim-writer", body.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException("/sync/claim-writer body", e);
+        }
     }
 
-    /** Current source-of-truth device (label + claimed_at). Same Google bearer as sync. */
+    /** Current source-of-truth device (label + claimed_at). Fallback when claim response omits it. */
     public JSONObject writerStatus() throws IOException {
         return request("GET", "/web/writer", null);
     }
 
     /**
-     * Live Boox: after outbox is empty, mark transfer prepared so web Hand off unlocks.
-     * Server also requires cloud backup-status ready.
+     * Live Boox: after outbox is empty, seal transfer prepared so web Hand off unlocks.
      *
      * @param heldLogs on-disk Ready logs (id + content hash) — Boox SoT for restore-critical
      */
     JSONObject prepareTransfer(String deviceId, String deviceLabel,
-                               java.util.List<SyncStore.HeldLiveLog> heldLogs) throws IOException {
+                               java.util.List<SyncStore.LiveLogEntry> heldLogs) throws IOException {
         try {
             org.json.JSONArray held = new org.json.JSONArray();
             if (heldLogs != null) {
-                for (SyncStore.HeldLiveLog row : heldLogs) {
-                    if (row == null || row.id() == null || row.inkHash() == null) {
-                        continue;
-                    }
+                for (SyncStore.LiveLogEntry row : heldLogs) {
+                    if (row == null || row.id() == null || row.inkHash() == null) continue;
                     held.put(new JSONObject().put("id", row.id()).put("ink_hash", row.inkHash()).put("ink_bytes", row.inkBytes()));
                 }
             }
-            JSONObject body = new JSONObject().put("device_id", deviceId).put("device_label", deviceLabel == null ? "" : deviceLabel).put("held_logs", held);
+            JSONObject body = new JSONObject()
+                    .put("device_id", deviceId)
+                    .put("device_label", deviceLabel == null ? "" : deviceLabel)
+                    .put("held_logs", held);
             return request("POST", "/sync/prepare-transfer", body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (JSONException e) {
             throw new IOException("/sync/prepare-transfer body", e);
-        }
-    }
-
-    /** POST JSON with device_id + device_label (claim-writer). */
-    private JSONObject postDevice(String path, String deviceId, String deviceLabel) throws IOException {
-        try {
-            JSONObject body = new JSONObject()
-                    .put("device_id", deviceId)
-                    .put("device_label", deviceLabel == null ? "" : deviceLabel);
-            return request("POST", path, body.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (JSONException e) {
-            throw new IOException(path + " body", e);
         }
     }
 
@@ -408,10 +409,26 @@ public final class SyncClient {
                 }
                 throwIfAuthOrSchema(code, text);
                 if (code < 200 || code >= 300) {
+                    String err = "";
                     String message = "";
+                    java.util.ArrayList<String> missing = new java.util.ArrayList<>();
                     try {
-                        message = new JSONObject(text).optString("message", "");
+                        JSONObject errBody = new JSONObject(text);
+                        err = errBody.optString("error", "");
+                        message = errBody.optString("message", "");
+                        org.json.JSONArray arr = errBody.optJSONArray("missing_hashes");
+                        if (arr != null) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                String h = arr.optString(i, "");
+                                if (!h.isEmpty()) missing.add(h);
+                            }
+                        }
                     } catch (JSONException ignored) {
+                    }
+                    if ("missing_blobs".equals(err) || !missing.isEmpty()
+                            || message.contains("Held ink not in cloud yet")
+                            || message.contains("ink file(s) still missing")) {
+                        throw new MissingBlobs(message.isEmpty() ? text : message, missing);
                     }
                     if (!message.isEmpty()) {
                         throw new IOException(message);
@@ -469,14 +486,18 @@ public final class SyncClient {
         if (code == 401 || code == 403) {
             String err = "";
             String message = "";
+            String sotLabel = "";
+            long sotSince = 0L;
             try {
                 JSONObject errBody = new JSONObject(text == null ? "" : text);
                 err = errBody.optString("error", "");
                 message = errBody.optString("message", "");
+                sotLabel = errBody.optString("sot_label", "");
+                sotSince = errBody.optLong("sot_since", 0L);
             } catch (JSONException ignored) {
             }
             if ("not_live_writer".equals(err)) {
-                throw new NotLiveWriter(message);
+                throw new NotLiveWriter(message, sotLabel, sotSince);
             }
             throw new SessionExpired();
         }
