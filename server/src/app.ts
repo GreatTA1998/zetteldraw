@@ -10,19 +10,21 @@ import {
 import { AuthService, issueAccessToken, type AuthPrincipal } from "./auth.js";
 import type { InkStorage } from "./storage.js";
 import {
+  BadRequest as SharedBadRequest,
+  MissingBlobsError,
+} from "@zetteldraw/sync";
+import {
   logHeads,
+  parseHeldLogs,
+  prepareSeal,
   pull,
   push,
-  reconcilePrepareLiveLogs,
   sha256Hex,
-  tombstoneUnreadableLiveLogs,
-  type HeldLiveLog,
   type SyncScope,
 } from "./sync.js";
 import { BadRequest, parsePushBody } from "./validate.js";
 import { Forbidden, NotFound, registerWebRoutes } from "./web.js";
-import { backupStatus } from "./web.js";
-import { assertCanPush, claimWriter, NotLiveWriter, prepareTransfer } from "./writer.js";
+import { assertCanPush, claimWriter, NotLiveWriter } from "./writer.js";
 import {
   insertSyncDiag,
   parseSyncDiagBody,
@@ -67,28 +69,6 @@ function parseDeviceBody(body: { device_id?: unknown; device_label?: unknown } |
   const deviceLabel = typeof body?.device_label === "string" ? body.device_label.trim() : "";
   if (!deviceId) throw new BadRequest("device_id is required");
   return { deviceId, deviceLabel };
-}
-
-/** Optional Prepare SoT list from tip v255+. Null = older tip (server tombstones unreadable only). */
-function parseHeldLogs(raw: unknown): HeldLiveLog[] | null {
-  if (raw == null) {
-    return null;
-  }
-  if (!Array.isArray(raw)) {
-    throw new BadRequest("held_logs must be an array");
-  }
-  return raw.map((row, i) => {
-    if (!row || typeof row !== "object") {
-      throw new BadRequest(`held_logs[${i}] must be an object`);
-    }
-    const id = typeof (row as { id?: unknown }).id === "string"
-      ? (row as { id: string }).id.trim()
-      : "";
-    const ink_hash = typeof (row as { ink_hash?: unknown }).ink_hash === "string"
-      ? (row as { ink_hash: string }).ink_hash.trim()
-      : "";
-    return { id, ink_hash };
-  });
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -190,9 +170,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return reply.code(403).send({ error: "forbidden", message: err.message });
     }
     if (err instanceof NotLiveWriter) {
-      return reply.code(403).send({ error: "not_live_writer", message: err.message });
+      return reply.code(403).send({
+        error: "not_live_writer",
+        message: err.message,
+        ...(err.sotLabel ? { sot_label: err.sotLabel } : {}),
+        ...(err.sotSince != null ? { sot_since: err.sotSince } : {}),
+      });
     }
-    if (err instanceof BadRequest) {
+    if (err instanceof MissingBlobsError) {
+      return reply.code(400).send({
+        error: "missing_blobs",
+        message: err.message,
+        missing_hashes: err.missingHashes,
+      });
+    }
+    if (err instanceof BadRequest || err instanceof SharedBadRequest) {
       return reply.code(400).send({ error: "bad_request", message: err.message });
     }
     const status = (err as { statusCode?: number }).statusCode;
@@ -217,16 +209,23 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return reply.send({ ok: true });
   });
 
-  app.post<{ Body: { device_id?: unknown; device_label?: unknown } }>("/sync/claim-writer", async (req) => {
-    if (req.principal?.kind !== "google") {
-      throw new Forbidden("Google sign-in required to claim the live writer");
-    }
-    const { deviceId, deviceLabel } = parseDeviceBody(req.body);
-    const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel);
-    return { ok: true, ...result };
-  });
+  app.post<{ Body: { device_id?: unknown; device_label?: unknown; synced_rev?: unknown } }>(
+    "/sync/claim-writer",
+    async (req) => {
+      if (req.principal?.kind !== "google") {
+        throw new Forbidden("Google sign-in required to claim the live writer");
+      }
+      const { deviceId, deviceLabel } = parseDeviceBody(req.body);
+      const syncedRev =
+        typeof req.body?.synced_rev === "number" && Number.isFinite(req.body.synced_rev)
+          ? req.body.synced_rev
+          : undefined;
+      const result = await claimWriter(deps.pool, req.principal.user.id, deviceId, deviceLabel, { syncedRev });
+      return { ok: true, ...result };
+    },
+  );
 
-  /** Live Boox: drain outbox on device, then call this to unlock web Hand off. */
+  /** Live Boox: drain outbox on device, then atomically reconcile & seal under per-user lock. */
   app.post<{
     Body: {
       device_id?: unknown;
@@ -238,46 +237,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       throw new Forbidden("Google sign-in required to Prepare transfer");
     }
     const { deviceId, deviceLabel } = parseDeviceBody(req.body);
-    const scope = scopeOf(req.principal);
     const held = parseHeldLogs(req.body?.held_logs);
-    try {
-      // Boox SoT: drop cloud live Ready rows whose bytes are gone (post–Storage
-      // cutover zombies), or fully align to held_logs when the tip sends them.
-      const reconcile = held
-        ? await reconcilePrepareLiveLogs(deps.pool, deps.storage, scope, held)
-        : {
-            held: 0,
-            aligned: 0,
-            tombstoned: await tombstoneUnreadableLiveLogs(deps.pool, deps.storage, scope),
-          };
-      const backup = await backupStatus(deps.pool, deps.storage, scope);
-      if (!backup.ready_for_device_restore) {
-        const missing = backup.missing.length;
-        throw new BadRequest(
-          missing > 0
-            ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
-            : backup.boards_with_ink > 0
-              ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
-              : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
-        );
-      }
-      const status = await prepareTransfer(
-        deps.pool,
-        req.principal.user.id,
-        deviceId,
-        deviceLabel,
-        true,
-      );
-      return { ok: true, ...status, backup, reconcile };
-    } catch (err) {
-      if (err instanceof NotLiveWriter) {
-        throw err;
-      }
-      if (err instanceof BadRequest) {
-        throw err;
-      }
-      throw new BadRequest(err instanceof Error ? err.message : "Prepare transfer failed");
-    }
+    const sealed = await prepareSeal(deps.pool, deps.storage, scopeOf(req.principal), deviceId, deviceLabel, held);
+    return { ok: true, ...sealed.status, backup: sealed.backup, reconcile: sealed.reconcile };
   });
 
   /**
@@ -347,7 +309,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       throw new BadRequest(`schema_version ${body.schema_version} != ${deps.schemaVersion}`);
     }
     const scope = scopeOf(req.principal);
-    await assertCanPush(deps.pool, scope, body.device_id);
     const results = await push(deps.pool, deps.storage, body, scope);
     req.log.info(
       {

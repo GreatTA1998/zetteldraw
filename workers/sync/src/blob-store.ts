@@ -7,6 +7,8 @@ export interface BlobStore {
   get(hash: string): Promise<Uint8Array>;
   /** Byte length from R2 HEAD. Null when the hash is absent. */
   size(hash: string): Promise<number | null>;
+  /** Single-list presence index (1 R2 subrequest for up to 1,000 blobs). */
+  listHashes(): Promise<Set<string>>;
   /** Stream the object body. Null when the hash is absent. */
   open(hash: string): Promise<{ body: ReadableStream; size: number } | null>;
   /** Store a known-length body. R2 checks sha256 and rejects a mismatch without keeping the object. */
@@ -45,6 +47,20 @@ export class R2BlobStore implements BlobStore {
   async size(hash: string): Promise<number | null> {
     const head = await this.bucket.head(inkKey(hash));
     return head ? head.size : null;
+  }
+
+  async listHashes(): Promise<Set<string>> {
+    const out = new Set<string>();
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.bucket.list({ prefix: "ink/", limit: 1000, cursor });
+      for (const obj of page.objects) {
+        if (obj.key.startsWith("ink/")) out.add(obj.key.slice(4));
+      }
+      if (!page.truncated || !page.cursor) break;
+      cursor = page.cursor;
+    }
+    return out;
   }
 
   async open(hash: string): Promise<{ body: ReadableStream; size: number } | null> {

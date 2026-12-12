@@ -83,7 +83,7 @@ export class WorkerHttpBlobStore implements BlobStore {
         "content-type": "application/octet-stream",
         "content-length": String(bytes.byteLength),
       }),
-      body: bytes,
+      body: new Uint8Array(bytes),
     });
     if (res.status === 201) return "created";
     if (res.status === 204) return "exists";

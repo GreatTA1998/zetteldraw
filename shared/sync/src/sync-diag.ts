@@ -1,11 +1,14 @@
-/** Client restore/sync diagnostics (POST /sync/diag). No ink/tokens. */
+/** Best-effort restore/sync diagnostic breadcrumb parser and writer (no hot-path DDL). */
+
+import type { SqlClient } from "./types.js";
 
 export const SYNC_DIAG_MAX_BYTES = 64 * 1024;
 
 const PHASE_MAX = 64;
 const DEVICE_MAX = 128;
 const MSG_MAX = 240;
-const BODY_MAX = 48 * 1024;
+
+export type SyncDiagDoor = "render" | "worker";
 
 export interface SyncDiagRow {
   userId: string;
@@ -17,11 +20,9 @@ export interface SyncDiagRow {
   counts: Record<string, unknown> | null;
   bytes: number | null;
   elapsedMs: number | null;
-  door: "worker";
+  door: SyncDiagDoor;
   body: string | null;
 }
-
-type Sql = ReturnType<typeof import("postgres")>;
 
 function clip(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max);
@@ -64,14 +65,13 @@ function sanitizeCounts(raw: unknown): Record<string, unknown> | null {
   return Object.keys(out).length ? out : null;
 }
 
-export function parseSyncDiagBody(body: unknown, userId: string): SyncDiagRow | null {
-  const o = asObject(body);
+export function parseSyncDiagBody(rawBody: unknown, userId: string, door: SyncDiagDoor): SyncDiagRow | null {
+  const o = asObject(rawBody);
   if (!o || !userId) return null;
   const phase = typeof o.phase === "string" ? clip(o.phase.trim(), PHASE_MAX) : "";
   if (!phase) return null;
-  const deviceId =
-    typeof o.device_id === "string" ? clip(o.device_id.trim(), DEVICE_MAX) : "";
-  const bodyRaw = typeof o.body === "string" ? o.body : null;
+  const deviceId = typeof o.device_id === "string" ? clip(o.device_id.trim(), DEVICE_MAX) : "";
+  const textBody = typeof o.body === "string" ? clip(o.body, 48 * 1024) : null;
   return {
     userId,
     deviceId,
@@ -82,46 +82,39 @@ export function parseSyncDiagBody(body: unknown, userId: string): SyncDiagRow | 
     counts: sanitizeCounts(o.counts),
     bytes: asInt(o.bytes),
     elapsedMs: asInt(o.elapsed_ms),
-    door: "worker",
-    body: bodyRaw == null ? null : clip(bodyRaw, BODY_MAX),
+    door,
+    body: textBody,
   };
 }
 
-export async function insertSyncDiag(sql: Sql, row: SyncDiagRow): Promise<void> {
-  await sql.unsafe(`
-    CREATE TABLE IF NOT EXISTS sync_diag (
-      id           bigserial PRIMARY KEY,
-      created_at   timestamptz NOT NULL DEFAULT now(),
-      user_id      text NOT NULL,
-      device_id    text NOT NULL DEFAULT '',
-      app_version  integer,
-      launch_id    integer,
-      phase        text NOT NULL,
-      last_error   jsonb,
-      counts       jsonb,
-      bytes        bigint,
-      elapsed_ms   integer,
-      door         text NOT NULL DEFAULT '',
-      body         text
-    );
-    CREATE INDEX IF NOT EXISTS sync_diag_user_created ON sync_diag (user_id, created_at DESC);
-    ALTER TABLE sync_diag ADD COLUMN IF NOT EXISTS body text;
-  `);
-  const lastError = row.lastError == null ? null : JSON.stringify(row.lastError);
-  const counts = row.counts == null ? null : JSON.stringify(row.counts);
-  await sql`
-    INSERT INTO sync_diag
+export async function insertSyncDiag(db: SqlClient, row: SyncDiagRow): Promise<void> {
+  await db.query(
+    `INSERT INTO sync_diag
       (user_id, device_id, app_version, launch_id, phase, last_error, counts, bytes, elapsed_ms, door, body)
-    VALUES
-      (${row.userId}, ${row.deviceId}, ${row.appVersion}, ${row.launchId}, ${row.phase},
-       ${lastError}::jsonb, ${counts}::jsonb, ${row.bytes}, ${row.elapsedMs}, ${row.door}, ${row.body})`;
-  await sql`
-    DELETE FROM sync_diag
-    WHERE created_at < now() - interval '14 days'
-       OR id IN (
-         SELECT id FROM sync_diag
-         WHERE device_id = ${row.deviceId}
-         ORDER BY created_at DESC
-         OFFSET 400
-       )`;
+     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11)`,
+    [
+      row.userId,
+      row.deviceId,
+      row.appVersion,
+      row.launchId,
+      row.phase,
+      row.lastError ? JSON.stringify(row.lastError) : null,
+      row.counts ? JSON.stringify(row.counts) : null,
+      row.bytes,
+      row.elapsedMs,
+      row.door,
+      row.body,
+    ],
+  );
+  await db.query(
+    `DELETE FROM sync_diag
+     WHERE created_at < now() - interval '14 days'
+        OR id IN (
+          SELECT id FROM sync_diag
+          WHERE device_id = $1
+          ORDER BY created_at DESC
+          OFFSET 400
+        )`,
+    [row.deviceId],
+  );
 }

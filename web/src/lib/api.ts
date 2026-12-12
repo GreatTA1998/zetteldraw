@@ -141,6 +141,10 @@ export interface BackupStatus {
 /** Live-writer (source of truth) lease for Play / new-device cutover. */
 export interface WriterStatus {
   state: "live" | "cloud_live" | "handoff_open" | "none";
+  lease_state?: "device_live" | "device_prepared" | "cloud_live" | "handoff_open" | "none";
+  prepare_reason?: "prepared" | "lost_device" | null;
+  prepared_rev?: number | null;
+  handoff_rev?: number | null;
   writer_kind?: "device" | "cloud" | null;
   can_hand_back?: boolean;
   can_cancel_cloud?: boolean;

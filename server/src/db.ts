@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import pg from "pg";
+import type { SqlClient, SqlRunner } from "@zetteldraw/sync";
 
 // bigint columns are epoch millis and revs; both fit in a JS number.
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
@@ -8,9 +9,39 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 export function createPool(databaseUrl: string, caCert?: string): pg.Pool {
   return new pg.Pool({
     connectionString: databaseUrl,
-    max: 10,
+    // Keep total connections (Render 6 + Worker 4 = 10) safely under Supabase Session Pooler's 15-conn cap.
+    max: 6,
     ...(caCert ? { ssl: { ca: caCert, rejectUnauthorized: true } } : {}),
   });
+}
+
+/** Thin pg.Pool adapter for @zetteldraw/sync. */
+export function pgSqlRunner(pool: pg.Pool): SqlRunner {
+  return {
+    async query<T = Record<string, unknown>>(text: string, params: readonly unknown[] = []) {
+      const res = await pool.query(text, params as unknown[]);
+      return { rows: res.rows as T[] };
+    },
+    async transaction<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T> {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const out = await fn({
+          async query<R = Record<string, unknown>>(text: string, params: readonly unknown[] = []) {
+            const res = await client.query(text, params as unknown[]);
+            return { rows: res.rows as R[] };
+          },
+        });
+        await client.query("COMMIT");
+        return out;
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+  };
 }
 
 interface Migration {

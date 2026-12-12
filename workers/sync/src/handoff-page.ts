@@ -1,4 +1,4 @@
-/** Minimal computer Hand off UI — no Render. Google GIS + Worker /web/* APIs. */
+/** Minimal computer Hand off UI — served directly from Cloudflare Worker. */
 export function handoffHtml(googleClientId: string): string {
   return `<!doctype html>
 <html lang="en">
@@ -27,17 +27,18 @@ export function handoffHtml(googleClientId: string): string {
 <body>
 <main>
   <h1>Zetteldraw</h1>
-  <p>Move the live writer to a new Boox. This page does not use the old Render sync server.</p>
+  <p>Move the live writer between your Boox and the cloud.</p>
   <div class="card">
     <div id="signin"></div>
     <div id="panel" hidden>
       <p class="note" id="status">…</p>
       <div class="row">
         <button class="primary" id="handoff" disabled>Hand off</button>
+        <button class="primary" id="handback" hidden>Hand back to a Boox</button>
       </div>
       <div class="row">
         <button class="ghost" id="lost">I no longer have the old device</button>
-        <button class="ghost" id="cancel">Cancel Hand off</button>
+        <button class="ghost" id="cancel" hidden>Cancel</button>
         <button class="ghost" id="out">Sign out</button>
       </div>
     </div>
@@ -65,8 +66,12 @@ async function api(path, method='GET', body){
 }
 async function refresh(){
   const w = await api('/web/writer');
-  $('status').textContent = w.note + (w.backup_ready ? '\\nBackup ready.' : '\\nBackup not ready.');
+  $('status').textContent = w.note;
+  $('handoff').hidden = w.state !== 'live';
   $('handoff').disabled = !w.can_hand_off;
+  $('handback').hidden = !w.can_hand_back;
+  $('lost').hidden = w.state !== 'live' || w.transfer_prepared || w.lost_device_ack;
+  $('cancel').hidden = !(w.state === 'handoff_open' || w.can_cancel_cloud || w.transfer_prepared || w.lost_device_ack);
 }
 async function afterToken(t){
   token = t; sessionStorage.setItem('zd1', t);
@@ -87,6 +92,7 @@ window.onload = () => {
   });
   google.accounts.id.renderButton($('signin'), { theme: 'outline', size: 'large', width: 320 });
   $('handoff').onclick = async () => { try { err(''); await api('/web/writer/hand-off','POST',{}); await refresh(); } catch(e){ err(e.message);} };
+  $('handback').onclick = async () => { try { err(''); await api('/web/writer/hand-back','POST',{}); await refresh(); } catch(e){ err(e.message);} };
   $('lost').onclick = async () => {
     if (!confirm('Confirm you no longer have the old Boox?')) return;
     try { err(''); await api('/web/writer/lost-device','POST',{}); await refresh(); } catch(e){ err(e.message);}

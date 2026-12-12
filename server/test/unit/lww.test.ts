@@ -1,20 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { needsConflictCopy, resolveLink, resolveLog, resolveNotebook, type LogRow } from "../../src/lww.js";
+import { resolveLink, resolveLog, resolveNotebook, type LogRow } from "../../src/lww.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
-const newId = () => "22222222-2222-4222-8222-222222222222";
-
-describe("needsConflictCopy", () => {
-  it("only when the loser has live ink the winner lacks", () => {
-    const a = { ink_hash: HASH_A, deleted_at: null as number | null };
-    expect(needsConflictCopy(a, { ...a, ink_hash: HASH_B })).toBe(true);
-    expect(needsConflictCopy(a, a)).toBe(false);
-    expect(needsConflictCopy({ ...a, ink_hash: null }, a)).toBe(false);
-    expect(needsConflictCopy(a, { ...a, deleted_at: 1 })).toBe(true);
-  });
-});
 
 describe("resolveLog", () => {
   function log(over: Partial<LogRow> = {}): LogRow {
@@ -33,49 +22,34 @@ describe("resolveLog", () => {
     };
   }
 
-  it("exception path: shelves the other log whole and does not split it", () => {
-    const { rev: _rev, ...row } = log({ ink_hash: HASH_B, ink_bytes: 80, updated_at: 200 });
-    const won = resolveLog(log({ rev: 9 }), { ...row, base_rev: 4 }, newId);
-    expect(won.status).toBe("conflict_won");
-    expect(won.write?.ink_hash).toBe(HASH_B);
-    expect(won.copy).toMatchObject({
-      id: newId(),
-      conflict_of: ID,
-      ink_hash: HASH_A,
-      ink_bytes: 40,
-      slice_height: 1420,
-      deleted_at: null,
-    });
-    expect(won.copy).not.toHaveProperty("rev");
-
-    const lost = resolveLog(log({ rev: 9 }), { ...row, updated_at: 50, base_rev: 4 }, newId);
-    expect(lost.status).toBe("conflict_lost");
-    expect(lost.write).toBeNull();
-    expect(lost.restamp).toBe(true);
-    expect(lost.copy?.ink_hash).toBe(HASH_B);
-    expect(lost.copy?.ink_bytes).toBe(80);
-  });
-
-  it("refuses a shorter live incoming even with a newer clock or matching base_rev", () => {
+  it("accepts a shorter live incoming from the live writer (compaction / page deletion, F2 fix)", () => {
     const existing = log({ rev: 9, ink_bytes: 17_000_000, ink_hash: HASH_A, updated_at: 100 });
     const { rev: _rev, ...shortRow } = log({
       ink_hash: HASH_B,
       ink_bytes: 500_000,
       updated_at: 999_999,
     });
-    const refused = resolveLog(existing, { ...shortRow, base_rev: 9 }, newId);
-    expect(refused.status).toBe("conflict_lost");
-    expect(refused.write).toBeNull();
-    expect(refused.restamp).toBe(true);
-    expect(refused.copy).toMatchObject({
-      conflict_of: ID,
-      ink_hash: HASH_B,
-      ink_bytes: 500_000,
-    });
+    const applied = resolveLog(existing, { ...shortRow, base_rev: 9 });
+    expect(applied).toEqual({ status: "applied", write: shortRow, restamp: false });
+  });
 
-    const refusedLww = resolveLog(existing, { ...shortRow, base_rev: 4 }, newId);
-    expect(refusedLww.status).toBe("conflict_lost");
-    expect(refusedLww.write).toBeNull();
+  it("treats identical retry as idempotent noop without rewriting", () => {
+    const existing = log({ rev: 9 });
+    const { rev: _rev, ...same } = existing;
+    expect(resolveLog(existing, { ...same, base_rev: 4 })).toEqual({
+      status: "applied",
+      write: null,
+      restamp: false,
+    });
+  });
+
+  it("resolves stale base_rev by updated_at without conflict_of shelves (history goes to notebook_log_versions)", () => {
+    const { rev: _rev, ...row } = log({ ink_hash: HASH_B, ink_bytes: 80, updated_at: 200 });
+    const won = resolveLog(log({ rev: 9 }), { ...row, base_rev: 4 });
+    expect(won).toEqual({ status: "conflict_won", write: row, restamp: false });
+
+    const lost = resolveLog(log({ rev: 9 }), { ...row, updated_at: 50, base_rev: 4 });
+    expect(lost).toEqual({ status: "conflict_lost", write: null, restamp: true });
   });
 });
 
@@ -94,10 +68,10 @@ describe("resolveNotebook", () => {
   };
   it("LWW without copies", () => {
     expect(resolveNotebook(nb, { ...nb, title: "jokes", updated_at: 200, base_rev: 1 }).status).toBe("conflict_won");
-    expect(resolveNotebook(nb, { ...nb, title: "jokes", updated_at: 50, base_rev: 1 })).toMatchObject({
+    expect(resolveNotebook(nb, { ...nb, title: "jokes", updated_at: 50, base_rev: 1 })).toEqual({
       status: "conflict_lost",
+      write: null,
       restamp: true,
-      copy: null,
     });
     expect(resolveNotebook(nb, { ...nb, base_rev: 1 }).status).toBe("applied");
   });
@@ -126,7 +100,7 @@ describe("resolveNotebook", () => {
       updated_at: 0,
       base_rev: 0,
     };
-    expect(resolveNotebook(stored, seed)).toMatchObject({
+    expect(resolveNotebook(stored, seed)).toEqual({
       status: "conflict_lost",
       restamp: true,
       write: null,
@@ -147,10 +121,10 @@ describe("resolveLink", () => {
   it("is last-write-wins and keeps no conflict copy", () => {
     expect(resolveLink(null, { ...link, base_rev: 0 }).status).toBe("applied");
     expect(resolveLink(link, { ...link, deleted_at: 200, updated_at: 200, base_rev: 1 }).status).toBe("conflict_won");
-    expect(resolveLink(link, { ...link, deleted_at: 50, updated_at: 50, base_rev: 1 })).toMatchObject({
+    expect(resolveLink(link, { ...link, deleted_at: 50, updated_at: 50, base_rev: 1 })).toEqual({
       status: "conflict_lost",
+      write: null,
       restamp: true,
-      copy: null,
     });
     expect(resolveLink(link, { ...link, base_rev: 1 }).status).toBe("applied");
   });

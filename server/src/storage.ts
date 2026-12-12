@@ -17,6 +17,15 @@ export interface InkStorage {
   get(hash: string): Promise<Buffer>;
 }
 
+export function asSharedBlobStore(storage: InkStorage): import("@zetteldraw/sync").BlobStore {
+  return {
+    has: (hash) => storage.has(hash),
+    get: (hash) => storage.get(hash),
+    put: (hash, bytes) =>
+      storage.put(hash, Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)),
+  };
+}
+
 /** Adapts BlobStore (Uint8Array) to the Buffer-based InkStorage used by Fastify routes. */
 export class BlobStoreInkAdapter implements InkStorage {
   constructor(private readonly store: BlobStore) {}

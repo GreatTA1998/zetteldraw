@@ -8,18 +8,19 @@
     "node": ">=22"
   },
   "scripts": {
-    "prebuild": "npm run build --prefix ../shared/zdl",
+    "prebuild": "npm run build --prefix ../shared/sync",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "predev": "npm run build --prefix ../shared/zdl",
+    "predev": "npm run build --prefix ../shared/sync",
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pretest": "npm run build --prefix ../shared/zdl",
+    "pretest": "npm run build --prefix ../shared/sync",
     "test": "vitest run test/unit",
     "test:integration": "bash scripts/integration.sh",
     "smoke:prod": "bash scripts/smoke-sync-prod.sh"
   },
   "dependencies": {
+    "@zetteldraw/sync": "file:../shared/sync",
     "@zetteldraw/zdl": "file:../shared/zdl",
     "fastify": "^5.12.5",
     "fractional-indexing": "^4.0.0",

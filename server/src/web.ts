@@ -1,13 +1,21 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
+import {
+  backupStatus as sharedBackupStatus,
+  type BackupMissing,
+  type BackupStatus,
+} from "@zetteldraw/sync";
 import { isUnowned, ownedByUser, type OwnerTable } from "./accounts.js";
+import { pgSqlRunner } from "./db.js";
 import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
-import { MissingBlobError, type InkStorage } from "./storage.js";
+import { asSharedBlobStore, MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
 import { deletePage, reorderPage, undoDelete } from "./structure.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 import { readSliceIndex, ZdlFormatError } from "./zdl.js";
+
+export type { BackupMissing, BackupStatus };
 /**
  * Read endpoints for the web overview. Notebook/page mutations are refused —
  * the companion is strictly read-only for ink. The only write it offers is
@@ -483,102 +491,12 @@ export async function placeOfPage(
   return place;
 }
 
-export interface BackupMissing {
-  table: "boards" | "notebook_logs";
-  id: string;
-  ink_hash: string;
-}
-
-/**
- * Whether Hand-off / lost-device restore may unlock.
- *
- * Notebook list on the web can look fine while a notebook_log
- * (the Boox source of truth after v20) is missing from S3 — this check catches that.
- *
- * Uncovered live BOARD ink (no Ready {@code notebook_logs} for the same notebook)
- * must not unlock Hand-off: every inked notebook must already have Ready
- * {@code .zdl} cover. Covered BOARD rows are residue and are excluded from
- * {@link BackupStatus#boards_with_ink}.
- */
-export interface BackupStatus {
-  ok: boolean;
-  ready_for_device_restore: boolean;
-  notebooks: number;
-  /** Live board ink rows with no covering Ready notebook_log — blocks Hand-off. */
-  boards_with_ink: number;
-  logs_with_ink: number;
-  missing: BackupMissing[];
-  note: string;
-}
-
-export async function backupStatus(
+export function backupStatus(
   pool: pg.Pool,
   storage: InkStorage,
   scope: SyncScope,
 ): Promise<BackupStatus> {
-  const { sql, params } = scopeParams(scope);
-  const nOwn = sql("notebooks", "n");
-  const bOwn = sql("boards", "b");
-  // notebook_logs / row_owners use table_name 'notebook_logs'
-  const logOwn =
-    scope.kind === "user"
-      ? ownedByUser("notebook_logs" as OwnerTable, "l", 1)
-      : `NOT EXISTS (SELECT 1 FROM row_owners o WHERE o.table_name = 'notebook_logs' AND o.row_id = l.id)`;
-  // Same notebook_id (null = Scratchpad) — Ready .zdl covers BoardEntity .zdi residue.
-  const boardCoveredByLog = `EXISTS (
-      SELECT 1 FROM notebook_logs l
-      WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL
-        AND ${logOwn}
-        AND ((b.notebook_id IS NULL AND l.notebook_id IS NULL)
-             OR (b.notebook_id IS NOT NULL AND l.notebook_id = b.notebook_id))
-    )`;
-
-  const notebooks = await pool.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM notebooks n WHERE n.deleted_at IS NULL AND ${nOwn}`,
-    params,
-  );
-  const boards = await pool.query<{ id: string; ink_hash: string }>(
-    `SELECT b.id, b.ink_hash FROM boards b
-     WHERE ${LIVE} AND ${bOwn} AND b.ink_hash IS NOT NULL
-       AND NOT ${boardCoveredByLog}`,
-    params,
-  );
-  const logs = await pool.query<{ id: string; ink_hash: string }>(
-    `SELECT l.id, l.ink_hash FROM notebook_logs l
-     WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL AND ${logOwn}`,
-    params,
-  );
-
-  const missing: BackupMissing[] = [];
-  for (const row of boards.rows) {
-    if (!(await storage.has(row.ink_hash))) {
-      missing.push({ table: "boards", id: row.id, ink_hash: row.ink_hash });
-    }
-  }
-  for (const row of logs.rows) {
-    if (!(await storage.has(row.ink_hash))) {
-      missing.push({ table: "notebook_logs", id: row.id, ink_hash: row.ink_hash });
-    }
-  }
-
-  const uncoveredBoards = boards.rows.length;
-  const ok = missing.length === 0;
-  // Hand-off unlocks only when every inked notebook is Ready-covered and all
-  // restore-critical blobs (uncovered boards + logs) are in object storage.
-  const ready = ok && uncoveredBoards === 0;
-  return {
-    ok,
-    ready_for_device_restore: ready,
-    notebooks: notebooks.rows[0]?.n ?? 0,
-    boards_with_ink: uncoveredBoards,
-    logs_with_ink: logs.rows.length,
-    missing,
-    note: ready
-      ? "All restore-critical ink blobs are in object storage. Ready notebook logs cover every inked notebook. A fresh signed-in device can pull them."
-      : uncoveredBoards > 0
-        ? "Uncovered page blob(s) remain — run Prepare transfer on the live Boox so Ready notebook logs cover them before Hand-off."
-        : "Some restore-critical ink hashes are in Postgres but missing from object storage. Do not uninstall the Boox until sync re-uploads them.",
-  };
+  return sharedBackupStatus(pgSqlRunner(pool), asSharedBlobStore(storage), scope);
 }
 
 /** Serve Ready {@code .zdl} bytes for client canvas replay. */
@@ -645,18 +563,18 @@ export function registerWebRoutes(
       if (scope.kind !== "user") {
         throw new Forbidden("Google sign-in required");
       }
-      const backup = await backupStatus(pool, storage, scope);
-      return getWriterStatus(pool, scope.userId, backup.ready_for_device_restore);
+      return getWriterStatus(pool, scope.userId);
     });
 
-    app.post("/web/writer/hand-off", async (req) => {
+    app.post<{ Body?: { target?: unknown } }>("/web/writer/hand-off", async (req) => {
       const scope = scopeOf(req);
       if (scope.kind !== "user") {
         throw new Forbidden("Google sign-in required");
       }
+      const target = req.body?.target === "device" ? "device" : "cloud";
       const backup = await backupStatus(pool, storage, scope);
       try {
-        return await handOff(pool, scope.userId, backup.ready_for_device_restore);
+        return await handOff(pool, scope.userId, backup.ready_for_device_restore, { target });
       } catch (err) {
         throw new BadRequest(err instanceof Error ? err.message : "Hand off failed");
       }
@@ -680,9 +598,8 @@ export function registerWebRoutes(
       if (scope.kind !== "user") {
         throw new Forbidden("Google sign-in required");
       }
-      const backup = await backupStatus(pool, storage, scope);
       try {
-        return await cancelHandOff(pool, scope.userId, backup.ready_for_device_restore);
+        return await cancelHandOff(pool, scope.userId, true);
       } catch (err) {
         throw new BadRequest(err instanceof Error ? err.message : "Cancel failed");
       }
@@ -693,9 +610,8 @@ export function registerWebRoutes(
       if (scope.kind !== "user") {
         throw new Forbidden("Google sign-in required");
       }
-      const backup = await backupStatus(pool, storage, scope);
       try {
-        return await handBack(pool, scope.userId, backup.ready_for_device_restore);
+        return await handBack(pool, scope.userId, true);
       } catch (err) {
         throw new BadRequest(err instanceof Error ? err.message : "Hand back failed");
       }

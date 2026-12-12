@@ -1,0 +1,737 @@
+/**
+ * Deterministic invariant test suite for @zetteldraw/sync.
+ * Verifies every flaw F1-F9 is closed and invariants I-1..I-9 hold directly on the shared core.
+ */
+
+import { describe, expect, it } from "vitest";
+import { readSliceIndex } from "@zetteldraw/zdl";
+import {
+  ackLostDevice,
+  backupStatus,
+  cancelHandOff,
+  claimWriter,
+  deletePage,
+  getWriterStatus,
+  HANDOFF_MS,
+  handBack,
+  handOff,
+  MissingBlobsError,
+  NotLiveWriter,
+  prepareSeal,
+  pull,
+  push,
+  reorderPage,
+  SCHEMA_VERSION,
+  undoDelete,
+} from "../src/index.js";
+import { FakePostgres, makeZdlBlob, MemoryR2Store } from "./harness.js";
+
+const USER = { kind: "user", userId: "user-elton" } as const;
+const DEV_A = "device-boox-a";
+const DEV_B = "device-boox-b";
+const LOG_1 = "11111111-1111-4111-8111-111111111111";
+const LOG_2 = "22222222-2222-4222-8222-222222222222";
+const PAGE_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const PAGE_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const PAGE_3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
+  it("F1 / I-2: non-writer prepareSeal is rejected BEFORE any DB mutation (0 tombstones)", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const blob = await makeZdlBlob([PAGE_1], 1);
+    await r2.put(blob.hash, blob.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: blob.hash,
+            ink_bytes: blob.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      100,
+    );
+
+    // Hostile non-writer B tries prepareSeal holding a DIFFERENT log (would tombstone LOG_1 under F1!).
+    const fakeBlob = await makeZdlBlob([PAGE_2], 99);
+    await r2.put(fakeBlob.hash, fakeBlob.bytes);
+    await expect(
+      prepareSeal(db, r2, USER, DEV_B, "Boox B", [{ id: LOG_2, ink_hash: fakeBlob.hash }], 200),
+    ).rejects.toBeInstanceOf(NotLiveWriter);
+
+    // LOG_1 MUST still be live, untouched, with 0 versions tombstoned!
+    const stored = db.state.notebook_logs.get(LOG_1)!;
+    expect(stored.deleted_at).toBeNull();
+    expect(stored.ink_hash).toBe(blob.hash);
+    expect(db.state.notebook_log_versions).toHaveLength(0);
+    expect((await getWriterStatus(db, USER.userId)).lease_state).toBe("device_live");
+  });
+
+  it("F2 / I-5: live writer shrink (compaction / page deletion) applies cleanly and logs prior hash in notebook_log_versions", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const big = await makeZdlBlob([PAGE_1, PAGE_2, PAGE_3], 1, 8);
+    const small = await makeZdlBlob([PAGE_1], 2, 1);
+    expect(small.bytes.byteLength).toBeLessThan(big.bytes.byteLength);
+    await r2.put(big.hash, big.bytes);
+    await r2.put(small.hash, small.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+    const r1 = await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: big.hash,
+            ink_bytes: big.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      100,
+    );
+    expect(r1[0].status).toBe("applied");
+
+    const r2Res = await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: small.hash,
+            ink_bytes: small.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 200,
+            deleted_at: null,
+            base_rev: r1[0].rev,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      200,
+    );
+    expect(r2Res[0].status).toBe("applied");
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(small.hash);
+    // Zero conflict_of shelves!
+    expect([...db.state.notebook_logs.values()].filter((l) => l.conflict_of != null)).toHaveLength(0);
+    // Previous hash preserved in append-only recovery table (I-5)!
+    expect(db.state.notebook_log_versions).toHaveLength(1);
+    expect(db.state.notebook_log_versions[0]).toMatchObject({
+      log_id: LOG_1,
+      ink_hash: big.hash,
+      replaced_by_hash: small.hash,
+      source: "push",
+    });
+  });
+
+  it("F3 / I-1 / I-4: concurrent push vs handOff serialize under per-user lock; mutating push invalidates device_prepared while idempotent retry does not", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const b1 = await makeZdlBlob([PAGE_1], 1);
+    const b2 = await makeZdlBlob([PAGE_1, PAGE_2], 2);
+    await r2.put(b1.hash, b1.bytes);
+    await r2.put(b2.hash, b2.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+    const first = await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: b1.hash,
+            ink_bytes: b1.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      100,
+    );
+    await prepareSeal(db, r2, USER, DEV_A, "Boox A", [{ id: LOG_1, ink_hash: b1.hash }], 150);
+    expect((await getWriterStatus(db, USER.userId)).lease_state).toBe("device_prepared");
+
+    // Idempotent push retry MUST NOT clear device_prepared (I-4)!
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: b1.hash,
+            ink_bytes: b1.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      160,
+    );
+    expect((await getWriterStatus(db, USER.userId)).lease_state).toBe("device_prepared");
+
+    // Concurrent race: mutating push vs handOff — NEVER may both succeed!
+    const [pushOutcome, handOffOutcome] = await Promise.allSettled([
+      push(
+        db,
+        r2,
+        {
+          schema_version: SCHEMA_VERSION,
+          device_id: DEV_A,
+          notebooks: [],
+          logs: [
+            {
+              id: LOG_1,
+              notebook_id: null,
+              ink_hash: b2.hash,
+              ink_bytes: b2.bytes.byteLength,
+              slice_height: 1420,
+              conflict_of: null,
+              created_at: 100,
+              updated_at: 200,
+              deleted_at: null,
+              base_rev: first[0].rev,
+            },
+          ],
+          links: [],
+          blobs: {},
+        },
+        USER,
+        200,
+      ),
+      handOff(db, USER.userId, true, { now: 200 }),
+    ]);
+
+    const bothSucceeded = pushOutcome.status === "fulfilled" && handOffOutcome.status === "fulfilled";
+    expect(bothSucceeded).toBe(false);
+    if (pushOutcome.status === "fulfilled") {
+      // Push won -> invalidated device_prepared -> handOff rejected!
+      expect(handOffOutcome.status).toBe("rejected");
+      expect((await getWriterStatus(db, USER.userId)).lease_state).toBe("device_live");
+      expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(b2.hash);
+    } else {
+      // HandOff won -> cloud_live -> push rejected with NotLiveWriter!
+      expect(handOffOutcome.status).toBe("fulfilled");
+      expect(pushOutcome.reason).toBeInstanceOf(NotLiveWriter);
+      expect((await getWriterStatus(db, USER.userId)).lease_state).toBe("cloud_live");
+      expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(b1.hash);
+    }
+  });
+
+  it("I-6 / I-7: cloud edits block Cancel, undo uses storage.size() (0 GETs), handBack enforces pull-before-claim", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const initial = await makeZdlBlob([PAGE_1, PAGE_2, PAGE_3], 7);
+    await r2.put(initial.hash, initial.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: initial.hash,
+            ink_bytes: initial.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      100,
+    );
+    await prepareSeal(db, r2, USER, DEV_A, "Boox A", [{ id: LOG_1, ink_hash: initial.hash }], 120);
+    await handOff(db, USER.userId, true, { now: 130 });
+
+    // 0 cloud edits -> cancel succeeds and returns to device_live.
+    const cancelled = await cancelHandOff(db, USER.userId, true, 135);
+    expect(cancelled.lease_state).toBe("device_live");
+
+    // Re-prepare -> handOff -> cloud delete + undo + reorder.
+    await prepareSeal(db, r2, USER, DEV_A, "Boox A", [{ id: LOG_1, ink_hash: initial.hash }], 140);
+    await handOff(db, USER.userId, true, { now: 150 });
+
+    const del = await deletePage(db, r2, USER, PAGE_2, 160);
+    expect(del.deleted).toBe(true);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_1)!.ink_hash!)).map((s) => s.id)).toEqual([
+      PAGE_1,
+      PAGE_3,
+    ]);
+
+    // Cancel MUST be refused after cloud edit (I-6)!
+    await expect(cancelHandOff(db, USER.userId, true, 165)).rejects.toThrow(/edited pages/i);
+
+    // Undo uses storage.size() — ZERO storage.get() calls!
+    r2.resetCounts();
+    const undone = await undoDelete(db, r2, USER, PAGE_2, 170);
+    expect(undone.restored).toBe(true);
+    expect(r2.counts.get).toBe(0);
+    expect(r2.counts.size).toBe(1);
+
+    // Reorder PAGE_3 to front -> rev advances.
+    const reordered = await reorderPage(db, r2, USER, PAGE_3, null, 180);
+    expect(reordered.order).toEqual([PAGE_3, PAGE_1, PAGE_2]);
+    const latestRev = db.state.notebook_logs.get(LOG_1)!.rev;
+
+    // Hand back stamps handoff_rev = latestRev and 48h handoff_until window.
+    const back = await handBack(db, USER.userId, true, 190);
+    expect(back.lease_state).toBe("handoff_open");
+    expect(back.device_id).toBe("cloud");
+    expect(back.handoff_rev).toBe(latestRev);
+    expect(back.handoff_until).toBe(190 + HANDOFF_MS);
+
+    // I-7: Device B with stale syncedRev inside the 48h window gets pull_required and server stays handoff_open!
+    const needPull = await claimWriter(db, USER.userId, DEV_B, "Boox B", {
+      syncedRev: latestRev - 1,
+      now: 190 + 1000,
+    });
+    expect(needPull.status).toBe("pull_required");
+    expect(needPull.claimed).toBe(false);
+    expect(needPull.handoff_rev).toBe(latestRev);
+    expect((await getWriterStatus(db, USER.userId, undefined, 190 + 1000)).lease_state).toBe("handoff_open");
+
+    // Device B pulls to latestRev, then claims -> succeeds!
+    const pulled = await pull(db, r2, SCHEMA_VERSION, 0, 40, USER);
+    expect(pulled.cursor).toBe(latestRev);
+    const claimed = await claimWriter(db, USER.userId, DEV_B, "Boox B", {
+      syncedRev: pulled.cursor,
+      now: 190 + 2000,
+    });
+    expect(claimed.status).toBe("claimed");
+    expect((await getWriterStatus(db, USER.userId, undefined, 190 + 2000)).lease_state).toBe("device_live");
+  });
+
+  it("48h handoff_until fallback + post-seal edit safety + v278 handoff_open device_id='cloud' freeze contract", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const b1 = await makeZdlBlob([PAGE_1, PAGE_2], 1);
+    const bPostSeal = await makeZdlBlob([PAGE_1, PAGE_2, PAGE_3], 2);
+    await r2.put(b1.hash, b1.bytes);
+    await r2.put(bPostSeal.hash, bPostSeal.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    const first = await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: b1.hash,
+            ink_bytes: b1.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 1_000,
+            updated_at: 1_000,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+
+    // Seal on Prepare.
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: b1.hash }], 1_100);
+    expect((await getWriterStatus(db, USER.userId, undefined, 1_100)).transfer_prepared).toBe(true);
+
+    // Post-seal edit MUST invalidate the seal AND preserve the edit (NEVER silently dropped!).
+    const postSealPush = await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: bPostSeal.hash,
+            ink_bytes: bPostSeal.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 1_000,
+            updated_at: 1_200,
+            deleted_at: null,
+            base_rev: first[0].rev,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_200,
+    );
+    expect(postSealPush[0].status).toBe("applied");
+    const afterPostSeal = await getWriterStatus(db, USER.userId, undefined, 1_200);
+    expect(afterPostSeal.lease_state).toBe("device_live");
+    expect(afterPostSeal.transfer_prepared).toBe(false);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(bPostSeal.hash);
+    expect(db.state.notebook_log_versions.some((v) => v.ink_hash === b1.hash)).toBe(true);
+    // Hand off is refused until re-Prepared so the post-seal edit cannot be left out of the snapshot!
+    await expect(handOff(db, USER.userId, true, { target: "device", now: 1_250 })).rejects.toThrow(/locked/i);
+
+    // Re-prepare with the post-seal edit, then open direct device handoff_open (target='device').
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: bPostSeal.hash }], 1_300);
+    const opened = await handOff(db, USER.userId, true, { target: "device", now: 1_400 });
+    expect(opened.lease_state).toBe("handoff_open");
+    // v278 regression guard (handoff-freeze-v278.md): even when return_state is device_live,
+    // GET /web/writer MUST report device_id="cloud" while handoff_open so older APKs freeze too!
+    expect(opened.device_id).toBe("cloud");
+    expect(opened.handoff_open).toBe(true);
+    expect(opened.handoff_until).toBe(1_400 + HANDOFF_MS);
+
+    // While handoff_open is active, DEV_A cannot push (throws NotLiveWriter).
+    await expect(
+      push(
+        db,
+        r2,
+        { schema_version: SCHEMA_VERSION, device_id: DEV_A, notebooks: [], logs: [], links: [], blobs: {} },
+        USER,
+        1_400 + 60_000,
+      ),
+    ).rejects.toBeInstanceOf(NotLiveWriter);
+
+    // After 48h expiry without any claim: safely returns SAME device DEV_A to device_live with 0 data deleted!
+    const expiredAt = 1_400 + HANDOFF_MS;
+    const afterExpiry = await getWriterStatus(db, USER.userId, undefined, expiredAt);
+    expect(afterExpiry.lease_state).toBe("device_live");
+    expect(afterExpiry.device_id).toBe(DEV_A);
+    expect(afterExpiry.handoff_open).toBe(false);
+    expect(afterExpiry.handoff_until).toBeNull();
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(bPostSeal.hash);
+
+    // DEV_B is rejected after expiry (it did not claim in time), while DEV_A can push again!
+    await expect(claimWriter(db, USER.userId, DEV_B, "Boox B", { now: expiredAt + 1 })).rejects.toBeInstanceOf(
+      NotLiveWriter,
+    );
+    const resumed = await push(
+      db,
+      r2,
+      { schema_version: SCHEMA_VERSION, device_id: DEV_A, notebooks: [], logs: [], links: [], blobs: {} },
+      USER,
+      expiredAt + 2,
+    );
+    expect(resumed).toEqual([]);
+
+    // Now test 48h expiry from cloud_live (after a cloud edit): MUST return to cloud_live, NEVER device_live!
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: bPostSeal.hash }], expiredAt + 10);
+    await handOff(db, USER.userId, true, { target: "cloud", now: expiredAt + 20 });
+    await deletePage(db, r2, USER, PAGE_3, expiredAt + 30);
+    const hashAfterCloudEdit = db.state.notebook_logs.get(LOG_1)!.ink_hash!;
+    const hb = await handBack(db, USER.userId, true, expiredAt + 40);
+    expect(hb.lease_state).toBe("handoff_open");
+    expect(hb.handoff_until).toBe(expiredAt + 40 + HANDOFF_MS);
+
+    const cloudExpiredAt = expiredAt + 40 + HANDOFF_MS;
+    const backToCloud = await getWriterStatus(db, USER.userId, undefined, cloudExpiredAt);
+    expect(backToCloud.lease_state).toBe("cloud_live");
+    expect(backToCloud.device_id).toBe("cloud");
+    expect(backToCloud.cloud_edit_count).toBe(1);
+    expect(backToCloud.can_cancel_cloud).toBe(false);
+    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(hashAfterCloudEdit);
+    // DEV_A is still blocked so cloud edits cannot be clobbered!
+    await expect(
+      push(
+        db,
+        r2,
+        { schema_version: SCHEMA_VERSION, device_id: DEV_A, notebooks: [], logs: [], links: [], blobs: {} },
+        USER,
+        cloudExpiredAt + 1,
+      ),
+    ).rejects.toBeInstanceOf(NotLiveWriter);
+  });
+
+  it("9a53ea3 regression guard: notebook owner can push a log whose row_owners stamp drifted", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const NB_1 = "44444444-4444-4444-8444-444444444444";
+    const blob = await makeZdlBlob([PAGE_1], 5);
+    await r2.put(blob.hash, blob.bytes);
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [
+          {
+            id: NB_1,
+            title: "Work",
+            kind: "notebook",
+            archived: 0,
+            sort_order: 0,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        logs: [],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      100,
+    );
+    // Simulate drifted row_owners entry on LOG_1 pointing to another user while NB_1 belongs to USER.
+    db.state.row_owners.set(`notebook_logs:${LOG_1}`, "stale-other-user");
+    const res = await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: NB_1,
+            ink_hash: blob.hash,
+            ink_bytes: blob.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 200,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      200,
+    );
+    expect(res[0].status).toBe("applied");
+    expect(db.state.row_owners.get(`notebook_logs:${LOG_1}`)).toBe(USER.userId);
+  });
+
+  it("O(1) R2 subrequest budget: backupStatus uses 1 listHashes(), getWriterStatus uses 0 R2 calls, pull skips GET on >256 KiB blobs", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+
+    // Seed 60 distinct logs (above Workers Free 50 external subrequest cap if done via HEADs!).
+    const logs = [];
+    for (let i = 0; i < 60; i++) {
+      const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`;
+      const pageId = `10000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`;
+      const blob = await makeZdlBlob([pageId], i + 1);
+      await r2.put(blob.hash, blob.bytes);
+      logs.push({
+        id,
+        notebook_id: null,
+        ink_hash: blob.hash,
+        ink_bytes: blob.bytes.byteLength,
+        slice_height: 1420,
+        conflict_of: null,
+        created_at: 100,
+        updated_at: 100,
+        deleted_at: null,
+        base_rev: 0,
+      });
+    }
+    await push(
+      db,
+      r2,
+      { schema_version: SCHEMA_VERSION, device_id: DEV_A, notebooks: [], logs, links: [], blobs: {} },
+      USER,
+      100,
+    );
+
+    r2.resetCounts();
+    const status = await backupStatus(db, r2, USER);
+    expect(status.ready_for_device_restore).toBe(true);
+    expect(status.logs_with_ink).toBe(60);
+    expect(r2.counts.list).toBe(1);
+    expect(r2.counts.has).toBe(0);
+    expect(r2.counts.get).toBe(0);
+
+    r2.resetCounts();
+    await getWriterStatus(db, USER.userId);
+    expect(r2.counts).toEqual({ has: 0, get: 0, put: 0, size: 0, list: 0 });
+
+    // Large >256 KiB blob on pull uses size() ONLY — 0 get() calls!
+    const huge = new Uint8Array(300 * 1024);
+    huge[0] = 0x5a;
+    const hugeHash = "f".repeat(64);
+    await r2.put(hugeHash, huge);
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_2,
+            notebook_id: null,
+            ink_hash: hugeHash,
+            ink_bytes: huge.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 200,
+            updated_at: 200,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      200,
+    );
+    const revBeforeHuge = db.state.notebook_logs.get(LOG_2)!.rev - 1;
+    r2.resetCounts();
+    const pulledHuge = await pull(db, r2, SCHEMA_VERSION, revBeforeHuge, 40, USER);
+    expect(pulledHuge.logs).toHaveLength(1);
+    expect(pulledHuge.blobs[hugeHash]).toBeUndefined();
+    expect(r2.counts.size).toBe(1);
+    expect(r2.counts.get).toBe(0);
+  });
+
+  it("MissingBlobsError surfaces exact missing hashes on dirty cloud and leaves DB clean", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const b1 = await makeZdlBlob([PAGE_1], 1);
+    await r2.put(b1.hash, b1.bytes);
+    await claimWriter(db, USER.userId, DEV_A, "Boox A", { now: 100 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          {
+            id: LOG_1,
+            notebook_id: null,
+            ink_hash: b1.hash,
+            ink_bytes: b1.bytes.byteLength,
+            slice_height: 1420,
+            conflict_of: null,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+            base_rev: 0,
+          },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      100,
+    );
+    // Simulate dirty cloud: blob vanished from R2 while metadata remained in Postgres.
+    r2.blobs.delete(b1.hash);
+    try {
+      await prepareSeal(db, r2, USER, DEV_A, "Boox A", [{ id: LOG_1, ink_hash: b1.hash }], 120);
+      expect.fail("expected MissingBlobsError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(MissingBlobsError);
+      expect((err as MissingBlobsError).missingHashes).toEqual([b1.hash]);
+    }
+    expect((await getWriterStatus(db, USER.userId)).lease_state).toBe("device_live");
+
+    // Re-uploading just that missing hash lets prepareSeal succeed.
+    await r2.put(b1.hash, b1.bytes);
+    const sealed = await prepareSeal(db, r2, USER, DEV_A, "Boox A", [{ id: LOG_1, ink_hash: b1.hash }], 130);
+    expect(sealed.status.lease_state).toBe("device_prepared");
+
+    // Lost-device ack also enters explicit device_prepared(lost_device).
+    await cancelHandOff(db, USER.userId, true);
+    const lost = await ackLostDevice(db, USER.userId, true, 140);
+    expect(lost.lease_state).toBe("device_prepared");
+    expect(lost.prepare_reason).toBe("lost_device");
+  });
+});

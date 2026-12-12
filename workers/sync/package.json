@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "precheck": "npm run build --prefix ../../shared/sync",
     "check": "tsc --noEmit",
-    "test": "node --experimental-strip-types src/prepare-reconcile.test.ts && node --experimental-strip-types src/blob-stream.test.ts",
+    "test": "node --experimental-strip-types src/blob-stream.test.ts",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@zetteldraw/sync": "file:../../shared/sync",
+    "@zetteldraw/zdl": "file:../../shared/zdl",
     "jose": "^5.9.6",
     "postgres": "^3.4.5"
   },

@@ -22,27 +22,34 @@ function age(ms: number) {
   return `${Math.floor(d / 86_400_000)} d ago`;
 }
 
-function sealed(w: WriterStatus) {
-  if (w.lost_device_ack) return true;
-  const p = w.transfer_prepared_at;
-  return p != null && (w.last_seen_at == null || p >= w.last_seen_at);
-}
-
-/** SAFE / NOT-safe cutover banner from backup + writer status. */
+/** SAFE / NOT-safe cutover banner driven by explicit server lease_state (never clock heuristics). */
 export function SwitchBanner({ backup, writer }: { backup: BackupStatus; writer?: WriterStatus }) {
   const ready = backup.ready_for_device_restore && backup.missing.length === 0;
-  const ok = writer ? sealed(writer) : false;
+  const leaseState =
+    writer?.lease_state ??
+    (writer?.state === "handoff_open"
+      ? "handoff_open"
+      : writer?.state === "cloud_live"
+        ? "cloud_live"
+        : writer?.transfer_prepared || writer?.lost_device_ack
+          ? "device_prepared"
+          : writer?.state === "live"
+            ? "device_live"
+            : "none");
   const preparedAt = writer?.transfer_prepared_at ?? null;
-  const lastEdit = writer?.last_seen_at ?? null;
-  const editsNewer = preparedAt != null && lastEdit != null && lastEdit > preparedAt && !writer?.lost_device_ack;
+  const lastSeen = writer?.last_seen_at ?? null;
 
   let tone: "safe" | "warn" | "danger" = "danger";
   let headline = "NOT safe yet";
   let line: string;
-  if (writer?.state === "handoff_open" && ready && ok) {
+  if (leaseState === "handoff_open" && ready) {
     tone = "safe";
     headline = "SAFE to switch devices";
-    line = "Hand off done: safe to install the Play app.";
+    line = "Hand off open: sign in on the new Boox to pull and claim.";
+  } else if (leaseState === "cloud_live" && ready) {
+    tone = "safe";
+    headline = "Cloud is live writer";
+    line = "Devices are read-only. Tap Hand back to let a Boox pull and claim.";
   } else if (!ready) {
     const why =
       backup.boards_with_ink > 0
@@ -51,13 +58,11 @@ export function SwitchBanner({ backup, writer }: { backup: BackupStatus; writer?
           ? `${backup.missing.length} blob(s) missing from storage`
           : "Cloud backup incomplete";
     line = `${why}. Next: Run Prepare transfer on the Boox.`;
-  } else if (writer?.transfer_prepared && !ok) {
-    line = "Edits after Prepare. Next: Run Prepare transfer on the Boox.";
-  } else if (writer?.can_hand_off && ok) {
+  } else if (leaseState === "device_prepared" && writer?.can_hand_off) {
     tone = "warn";
     line = "Ready to Hand off. Next: Tap Hand off.";
-  } else if (!writer?.transfer_prepared && !writer?.lost_device_ack) {
-    line = "Prepare not done. Next: Run Prepare transfer on the Boox.";
+  } else if (leaseState === "device_live") {
+    line = "Prepare not done (or newer Boox edits cleared Prepare). Next: Run Prepare transfer on the Boox.";
   } else {
     tone = "warn";
     line = writer?.note ?? "Waiting on live-writer status.";
@@ -84,9 +89,7 @@ export function SwitchBanner({ backup, writer }: { backup: BackupStatus; writer?
               ? `Lost-device confirmed ${stamp(writer.lost_device_ack_at)}`
               : "Prepare not recorded"}
           {" · "}
-          {lastEdit != null
-            ? `Last edit on Boox: ${stamp(lastEdit)}${editsNewer ? " — newer than Prepare" : ""}`
-            : "Last edit on Boox: —"}
+          {lastSeen != null ? `Last seen: ${stamp(lastSeen)}` : "Last seen: —"}
         </p>
         <details className="mt-1 text-xs">
           <summary className="cursor-pointer select-none text-muted-foreground">Details</summary>

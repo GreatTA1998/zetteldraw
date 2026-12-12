@@ -28,12 +28,13 @@ function relative(ms: number | null): string {
   return `${Math.floor(delta / 86_400_000)}d ago`;
 }
 
-function untilLabel(until: number | null): string {
-  if (until === null) return "";
-  const left = until - Date.now();
-  if (left <= 0) return "expired";
-  const hours = Math.ceil(left / 3_600_000);
-  return hours >= 24 ? `${Math.ceil(hours / 24)}d left` : `${hours}h left`;
+function untilLabel(ms: number | null): string {
+  if (ms === null) return "";
+  const rem = ms - Date.now();
+  if (rem <= 0) return "expired";
+  const hours = Math.floor(rem / 3_600_000);
+  const mins = Math.floor((rem % 3_600_000) / 60_000);
+  return hours > 0 ? `${hours}h ${mins}m left` : `${mins}m left`;
 }
 
 export function HandOffDialog({ open, onOpenChange }: Props) {
@@ -284,30 +285,33 @@ function StatusBlock({ status }: { status: WriterStatus }) {
 /** ASCII-style flow that stays readable without becoming a card collage. */
 function HandoffDiagram({ status }: { status: WriterStatus }) {
   const oldActive = status.state === "live";
+  const cloudLive = status.state === "cloud_live";
   const waiting = status.state === "handoff_open";
   const none = status.state === "none";
   const prepared = status.transfer_prepared || status.lost_device_ack;
   const mid = waiting
-    ? "Hand off open — waiting for new device…"
-    : none
-      ? "first sign-in claims live writer"
-      : prepared
-        ? "Hand off unlocked → new device claims"
-        : "Boox: Prepare transfer → then Hand off";
+    ? "Hand off open — waiting for Boox pull + claim…"
+    : cloudLive
+      ? "Cloud is live writer — tap Hand back to invite a Boox"
+      : none
+        ? "first sign-in claims live writer"
+        : prepared
+          ? "Hand off unlocked → Cloud becomes live writer"
+          : "Boox: Prepare transfer → then Hand off";
   return (
     <div
       aria-hidden
       className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-3 font-mono text-[11px] leading-relaxed text-muted-foreground sm:text-xs"
     >
-      <pre className="overflow-x-auto whitespace-pre">{`  ${none ? "[ no live Boox ]" : oldActive ? (prepared ? "[ Live Boox ]  prepared" : "[ Live Boox ]*") : "[ Old Boox ]"}
-           |  ${none ? "push" : prepared || waiting ? "push blocked after Hand off" : "push · Prepare transfer"}
+      <pre className="overflow-x-auto whitespace-pre">{`  ${none ? "[ no live Boox ]" : oldActive ? (prepared ? "[ Live Boox ]  prepared" : "[ Live Boox ]*") : "[ Old Boox ] (read-only)"}
+           |  ${none ? "push" : cloudLive || waiting ? "blocked" : prepared ? "ready to Hand off" : "push · Prepare transfer"}
            v
-      [ Cloud backup ]
+      ${cloudLive ? "[ Cloud ]* (live writer)" : "[ Cloud backup ]"}
            |
            ${mid}
            |
            v
-  ${waiting ? "[ New Boox ]  ← pull, then claim*" : "[ New Boox ]"}`}</pre>
+  ${waiting ? "[ Boox ]  ← pull to rev, then claim*" : "[ Next Boox ]"}`}</pre>
     </div>
   );
 }

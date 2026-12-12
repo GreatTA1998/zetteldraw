@@ -7,7 +7,7 @@ import { accessToken, serverUrl } from "@/lib/server-config";
  * strictly read-only.
  */
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
-const PASS_HEADERS = ["content-type", "cache-control", "etag", "content-length"];
+const PASS_HEADERS = ["content-type", "cache-control", "etag"];
 const PAGE_WRITE = /^pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder)$/;
 
 type Ctx = { params: Promise<{ path: string[] }> };

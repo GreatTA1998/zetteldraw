@@ -285,13 +285,13 @@ public final class SyncClient {
         }
     }
 
-    /** Claim (or refresh) live-writer status. Sends {@code synced_rev} for server-enforced pull-before-claim. */
+    /** Claim (or refresh) live-writer status. Always sends {@code synced_rev} for server-enforced pull-before-claim. */
     JSONObject claimWriter(String deviceId, String deviceLabel, long syncedRev) throws IOException {
         try {
             JSONObject body = new JSONObject()
                     .put("device_id", deviceId)
-                    .put("device_label", deviceLabel == null ? "" : deviceLabel);
-            if (syncedRev > 0L) body.put("synced_rev", syncedRev);
+                    .put("device_label", deviceLabel == null ? "" : deviceLabel)
+                    .put("synced_rev", Math.max(0L, syncedRev));
             return request("POST", "/sync/claim-writer", body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (JSONException e) {
             throw new IOException("/sync/claim-writer body", e);
