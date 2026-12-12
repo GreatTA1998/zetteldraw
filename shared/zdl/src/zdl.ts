@@ -19,6 +19,7 @@ const OP_DELETE = 2;
 const OP_TRANSLATE = 3;
 const OP_TEAR = 4;
 const OP_EXTEND = 5;
+const TEAR_DELETE = 1;
 const TEAR_WIPE = 2;
 const STROKE_POINT_BYTES = 28;
 const BASE_WIDTH_PX = 5.91;
@@ -665,4 +666,61 @@ export function insertSlice(dest: ZdlPaper, piece: ZdlPaper, beforeId: string | 
   const slices = base.slices.slice();
   slices.splice(at, 0, slice);
   return { pageWidth: dest.pageWidth || piece.pageWidth, sliceHeight: dest.sliceHeight || piece.sliceHeight, slices, strokes };
+}
+
+function writeIdBytes(id: string): Uint8Array {
+  const body = new TextEncoder().encode(id);
+  const out = new Uint8Array(2 + body.byteLength);
+  new DataView(out.buffer).setUint16(0, body.byteLength);
+  out.set(body, 2);
+  return out;
+}
+
+/**
+ * Delete one page by appending the same tear the app writes.
+ * Does not replay-and-clone the whole paper, which does not fit in the free sync heap.
+ */
+export function appendPageDelete(bytes: ArrayBuffer | Uint8Array, pageId: string): Uint8Array {
+  const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const slices = readSliceIndex(src);
+  const slice = slices.findIndex((s) => s.id === pageId);
+  if (slice < 0) throw new ZdlFormatError("page not found");
+  const paper = replayZdl(src);
+  const top = originOf(
+    paper.slices.map((s) => s.height),
+    slice,
+  );
+  const bottom = top + paper.slices[slice].height;
+  const newIds: string[] = [];
+  for (const stroke of paper.strokes) {
+    if (stroke.bounds.bottom < top || stroke.bounds.top >= bottom) continue;
+    if (whollyInside(stroke, top, bottom)) continue;
+    const pieces = split(stroke, top, bottom);
+    let keptId = false;
+    for (const piece of pieces) {
+      if (!piece.inside && !keptId) {
+        keptId = true;
+        continue;
+      }
+      newIds.push(crypto.randomUUID());
+    }
+  }
+  const idParts = newIds.map(writeIdBytes);
+  const idBytes = idParts.reduce((n, part) => n + part.byteLength, 0);
+  const payload = new Uint8Array(5 + 4 + idBytes);
+  const view = new DataView(payload.buffer);
+  view.setUint8(0, TEAR_DELETE);
+  view.setInt32(1, slice);
+  view.setInt32(5, newIds.length);
+  let o = 9;
+  for (const part of idParts) {
+    payload.set(part, o);
+    o += part.byteLength;
+  }
+  const out = new Uint8Array(src.byteLength + 5 + payload.byteLength);
+  out.set(src, 0);
+  out[src.byteLength] = OP_TEAR;
+  new DataView(out.buffer).setInt32(src.byteLength + 1, payload.byteLength);
+  out.set(payload, src.byteLength + 5);
+  return out;
 }

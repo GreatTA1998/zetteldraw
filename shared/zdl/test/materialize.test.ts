@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { encodeCompact, insertSlice, materializePages, paperSlice, readSliceIndex, replayZdl } from "../src/zdl.ts";
+import { appendPageDelete, encodeCompact, insertSlice, materializePages, paperSlice, readSliceIndex, replayZdl } from "../src/zdl.ts";
 
 describe("materializePages", () => {
   it("reorders and drops pages without dropping a live id", () => {
@@ -33,5 +33,13 @@ describe("materializePages", () => {
     const bytes = readFileSync(new URL("../testdata/v1-two-slices.zdl", import.meta.url));
     const paper = replayZdl(bytes);
     expect(() => materializePages(paper, ["missing-page"])).toThrow(/not a unique live page/);
+  });
+
+  it("deletes one page by appending a tear", () => {
+    const bytes = readFileSync(new URL("../testdata/v1-two-slices.zdl", import.meta.url));
+    const before = readSliceIndex(bytes).map((s) => s.id);
+    const out = appendPageDelete(bytes, before[0]);
+    expect(readSliceIndex(out).map((s) => s.id)).toEqual(before.slice(1));
+    expect(replayZdl(out).slices.map((s) => s.id)).toEqual(before.slice(1));
   });
 });

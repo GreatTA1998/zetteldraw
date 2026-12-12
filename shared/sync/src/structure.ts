@@ -6,6 +6,7 @@
  */
 
 import {
+  appendPageDelete,
   encodeCompact,
   insertSlice,
   materializePages,
@@ -273,7 +274,28 @@ export async function deletePage(
     const writer = await requireCloudWriterTx(tx, scope.userId, now);
     try {
       const ready = await findLog(tx, storage, scope.userId, id, notebook);
-      const after = await rewriteLog(tx, storage, scope.userId, ready, ready.ids.filter((x) => x !== id), now);
+      const live = ready.ids.filter((x) => x !== id);
+      const out = appendPageDelete(await storage.get(ready.hash), id);
+      const ids = readSliceIndex(out).map((s) => s.id);
+      if (ids.length !== live.length || ids.some((page, i) => page !== live[i])) {
+        throw new BadRequest("structure write refused: torn log page set mismatch");
+      }
+      const after = await sha256Hex(out);
+      await storage.put(after, out);
+      await recordLogVersionTx(tx, {
+        logId: ready.logId,
+        userId: scope.userId,
+        inkHash: ready.hash,
+        inkBytes: ready.bytes,
+        replacedByHash: after,
+        source: "cloud_structure",
+        rev: ready.rev,
+        now,
+      });
+      await tx.query(
+        `UPDATE notebook_logs SET ink_hash = $2, ink_bytes = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
+        [ready.logId, after, out.byteLength, now],
+      );
       await tx.query(
         `UPDATE live_writers
          SET cloud_undo_log = $2, cloud_undo_prev = $3, cloud_undo_after = $4, cloud_undo_page = $5,
