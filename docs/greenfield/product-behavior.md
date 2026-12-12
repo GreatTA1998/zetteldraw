@@ -83,7 +83,7 @@ Move / reorder resolve by **page id**; cross-notebook dest rewrite before source
 | **Live writer** | **Push-only** — never adopt remote over local (except equal/idempotent). Never short-overwrite longer local disk. |
 | **Non-writer / first restore / Hand off claim** | Catch-up pull may adopt longer remote. |
 
-**Ceremony:** live Boox Settings → **Prepare transfer** (final sync + server ack; stays on device) → computer web Settings → **Hand off** → new device signs in and **claims**. Hand off stays **disabled** until Prepare transfer **or** higher-friction lost-device confirm, **and** backup is ready. Cancel Hand off restores the previous live writer. Never-synced device: pull before push; untouched seeds must not clobber cloud.
+**Ceremony:** live Boox Settings → **Prepare transfer** (final sync + server ack; stays on device) → computer web notebook bar → **Hand off** → new device signs in and **claims**. Hand off stays **disabled** until Prepare transfer **or** higher-friction lost-device confirm, **and** backup is ready. Cancel Hand off restores the previous live writer. Never-synced device: pull before push; untouched seeds must not clobber cloud.
 
 Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
 

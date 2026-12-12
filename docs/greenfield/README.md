@@ -97,7 +97,7 @@ Deeper historical argument (legacy repo): [CORRECTNESS.md](../CORRECTNESS.md), [
 
 ![Web Hand off ceremony](./media/web-hand-off.png)
 
-*Settings → Move to a new device / Hand off modal (blocked until Prepare transfer or lost-device).*
+*Notebook bar → Hand off modal (blocked until Prepare transfer or lost-device).*
 
 ![Web library overview](./media/web-library-overview.png)
 
