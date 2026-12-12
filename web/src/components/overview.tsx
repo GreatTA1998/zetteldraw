@@ -2,7 +2,7 @@
 
 import { AlertCircle, Grid2x2, Grid3x3, Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
@@ -117,6 +117,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
   const writing = useRef(false);
   const [writeBusy, setWriteBusy] = useState(false);
+  const { mutate } = useSWRConfig();
   const refreshMs = viewerTarget !== null || writeBusy ? 0 : REFRESH_MS;
   const notebooksRes = useSWR<NotebooksResponse>(api.notebooksKey, fetcher, {
     refreshInterval: refreshMs,
@@ -142,6 +143,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       enrichingLinks.current = true;
       void fetcher<PagesResponse>(api.pagesKey(selected.id))
         .then((full) => {
+          if (writing.current) {
+            enrichingLinks.current = false;
+            return;
+          }
           if (full.notebook_id === selected.id) void pagesRes.mutate(full, { revalidate: false });
           else enrichingLinks.current = false;
         })
@@ -222,25 +227,38 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     setWriteBusy(false);
   }
 
-  function refreshLibrary() {
-    void pagesRes.mutate();
-    void notebooksRes.mutate();
+  function showPages(notebookId: string, next: Page[]) {
+    void mutate(`${api.pagesKey(notebookId)}?links=0`, { notebook_id: notebookId, pages: next }, { revalidate: false });
+  }
+
+  function showCount(notebookId: string, delta: number) {
+    void notebooksRes.mutate(
+      (cur) =>
+        cur && {
+          notebooks: cur.notebooks.map((n) =>
+            n.id === notebookId && n.page_count >= 0 ? { ...n, page_count: n.page_count + delta } : n,
+          ),
+        },
+      { revalidate: false },
+    );
   }
 
   function moveSelected(notebookId: string) {
     const pageId = movePageId;
-    if (!pageId || !selected || !beginWrite()) return;
+    if (!pageId || !selected || !pages || !beginWrite()) return;
+    const before = pages;
     setMovePageId(null);
-    toast.loading("Moving page…");
+    showPages(selected.id, before.filter((page) => page.id !== pageId));
+    showCount(selected.id, -1);
     void api
       .movePage(pageId, notebookId, selected.id)
       .then(() => {
-        refreshLibrary();
-        toast.dismiss();
+        showCount(notebookId, 1);
         toast("Page moved");
       })
       .catch((err) => {
-        toast.dismiss();
+        showPages(selected.id, before);
+        showCount(selected.id, 1);
         toast.error(err instanceof Error ? err.message : "Move failed");
       })
       .finally(endWrite);
@@ -407,29 +425,37 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   onDelete={
                     cloudWriter
                       ? () => {
-                          if (!selected || !beginWrite()) return;
-                          toast.loading("Deleting page…");
+                          if (!selected || !pages || !beginWrite()) return;
+                          const before = pages;
+                          const notebookId = selected.id;
+                          showPages(notebookId, before.filter((item) => item.id !== page.id));
+                          showCount(notebookId, -1);
                           void api
-                            .deletePage(page.id, selected.id)
+                            .deletePage(page.id, notebookId)
                             .then(() => {
-                              refreshLibrary();
-                              toast.dismiss();
                               toast("Page deleted", {
                                 duration: 5000,
                                 action: {
                                   label: "Undo",
                                   onClick: () => {
                                     if (!beginWrite()) return;
+                                    showPages(notebookId, before);
+                                    showCount(notebookId, 1);
                                     void api
                                       .undoDeletePage(page.id)
-                                      .then(() => refreshLibrary())
+                                      .catch((err) => {
+                                        showPages(notebookId, before.filter((item) => item.id !== page.id));
+                                        showCount(notebookId, -1);
+                                        toast.error(err instanceof Error ? err.message : "Undo failed");
+                                      })
                                       .finally(endWrite);
                                   },
                                 },
                               });
                             })
                             .catch((err) => {
-                              toast.dismiss();
+                              showPages(notebookId, before);
+                              showCount(notebookId, 1);
                               toast.error(err instanceof Error ? err.message : "Delete failed");
                             })
                             .finally(endWrite);
@@ -455,10 +481,12 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                           const next = reorder(pages, moved, overId);
                           if (!next) return;
                           if (!selected || !beginWrite()) return;
+                          const before = pages;
+                          showPages(selected.id, next.pages);
                           void api
                             .reorderPage(moved, next.afterId, selected.id)
-                            .then(() => refreshLibrary())
                             .catch((err) => {
+                              showPages(selected.id, before);
                               toast.error(err instanceof Error ? err.message : "Reorder failed");
                             })
                             .finally(endWrite);
