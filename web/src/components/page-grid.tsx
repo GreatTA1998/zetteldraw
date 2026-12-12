@@ -35,11 +35,7 @@ interface CardProps {
   inkUrl: string | null;
   onOpen: (index: number) => void;
   onDelete?: () => void;
-  drag?: {
-    setNodeRef: (node: HTMLElement | null) => void;
-    style?: React.CSSProperties;
-    handle?: React.HTMLAttributes<HTMLButtonElement>;
-  };
+  onDragPage?: (pageId: string) => void;
 }
 
 /**
@@ -54,7 +50,7 @@ export const PageCard = memo(function PageCard({
   inkUrl,
   onOpen,
   onDelete,
-  drag,
+  onDragPage,
 }: CardProps) {
   const links = page.links ?? [];
   const ref = useRef<HTMLButtonElement>(null);
@@ -72,7 +68,15 @@ export const PageCard = memo(function PageCard({
     return () => io.disconnect();
   }, [compact]);
   return (
-    <div ref={drag?.setNodeRef} style={drag?.style} className="relative">
+    <div
+      className="relative"
+      draggable={!!onDragPage}
+      onDragStart={() => onDragPage?.(page.id)}
+      onDragOver={(e) => {
+        if (onDragPage) e.preventDefault();
+      }}
+      onDrop={() => onDragPage?.(page.id)}
+    >
     <button
       ref={ref}
       type="button"
@@ -121,16 +125,6 @@ export const PageCard = memo(function PageCard({
         }}
       >
         Delete
-      </button>
-    ) : null}
-    {drag?.handle ? (
-      <button
-        type="button"
-        className="absolute bottom-1 left-1 z-20 rounded-sm bg-white/90 px-1 text-[0.65rem] text-neutral-600"
-        aria-label={`Reorder page ${index + 1}`}
-        {...drag.handle}
-      >
-        Move
       </button>
     ) : null}
     </div>

@@ -6,7 +6,7 @@ import {
   type Principal,
 } from "./auth";
 import { backupStatus } from "./backup";
-import { deletePage, materializeCloud, NotFound, reorderPage, undoDelete } from "./structure";
+import { deletePage, NotFound, reorderPage, undoDelete } from "./structure";
 import { handoffHtml } from "./handoff-page";
 import { R2InkStore, SHA256, sha256Hex } from "./ink";
 import {
@@ -190,9 +190,7 @@ export default {
         const deviceLabel = typeof body.device_label === "string" ? body.device_label.trim() : "";
         if (!deviceId) return finish(json({ error: "bad_request", message: "device_id is required" }, 400));
         await ensureCloudWriter(sql);
-        const result = await claimWriter(sql, uid, deviceId, deviceLabel, Date.now(), (tx, userId) =>
-          materializeCloud(tx, ink, userId),
-        );
+        const result = await claimWriter(sql, uid, deviceId, deviceLabel);
         return finish(json({ ok: true, ...result }));
       }
 
@@ -383,7 +381,7 @@ export default {
         const action = pageWrite[2];
         try {
           if (action === "delete") return finish(json(await deletePage(sql, ink, uid, pageId)));
-          if (action === "undo") return finish(json(await undoDelete(sql, uid, pageId)));
+          if (action === "undo") return finish(json(await undoDelete(sql, ink, uid, pageId)));
           const body = (await readJson(request).catch(() => ({}))) as { after_id?: unknown };
           const after = body.after_id;
           if (after !== null && after !== undefined && typeof after !== "string") {

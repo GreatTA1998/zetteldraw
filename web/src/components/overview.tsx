@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
-import { SortablePages } from "@/components/sortable-pages";
+import { toast } from "sonner";
+import { reorder } from "@/lib/reorder";
 import { prefetchPaper } from "@/components/page-ink-canvas";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
@@ -121,6 +122,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
   const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
   const enrichingLinks = useRef(false);
+  const dragId = useRef<string | null>(null);
   const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
@@ -308,19 +310,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           ) : pages.length === 0 ? (
             <EmptyNotebook title={selected?.title ?? "this notebook"} />
           ) : (
-            writerRes.data?.state === "cloud_live" ? (
-              <SortablePages
-                pages={pages}
-                columns={columns}
-                inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
-                onOpen={openAt}
-                onChanged={() => {
-                  pagesRes.mutate();
-                  notebooksRes.mutate();
-                  writerRes.mutate();
-                }}
-              />
-            ) : (
             <div className="grid" style={gridStyle(columns)}>
               {pages.map((page, i) => (
                 <PageCard
@@ -331,10 +320,46 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   compact={columns >= 10}
                   inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
+                  onDelete={
+                    writerRes.data?.state === "cloud_live"
+                      ? () => {
+                          void api.deletePage(page.id).then(() => {
+                            pagesRes.mutate();
+                            notebooksRes.mutate();
+                            writerRes.mutate();
+                            toast("Page deleted", {
+                              duration: 5000,
+                              action: {
+                                label: "Undo",
+                                onClick: () => {
+                                  void api.undoDeletePage(page.id).then(() => pagesRes.mutate());
+                                },
+                              },
+                            });
+                          }).catch((err) => toast.error(err instanceof Error ? err.message : "Delete failed"));
+                        }
+                      : undefined
+                  }
+                  onDragPage={
+                    writerRes.data?.state === "cloud_live"
+                      ? (overId) => {
+                          if (!dragId.current) {
+                            dragId.current = overId;
+                            return;
+                          }
+                          const moved = dragId.current;
+                          dragId.current = null;
+                          const next = reorder(pages, moved, overId);
+                          if (!next) return;
+                          void api.reorderPage(moved, next.afterId).then(() => pagesRes.mutate()).catch((err) => {
+                            toast.error(err instanceof Error ? err.message : "Reorder failed");
+                          });
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </div>
-            )
           )}
         </div>
       </div>

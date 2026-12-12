@@ -51,8 +51,6 @@ interface Row {
   cloud_edit_count?: number | null;
 }
 
-export type Materialize = (client: pg.PoolClient, userId: string) => Promise<void>;
-
 async function load(pool: pg.Pool | pg.PoolClient, userId: string): Promise<Row | null> {
   const res = await pool.query<Row>("SELECT * FROM live_writers WHERE user_id = $1", [userId]);
   return res.rows[0] ?? null;
@@ -323,7 +321,6 @@ export async function claimWriter(
   deviceId: string,
   deviceLabel: string,
   now = Date.now(),
-  materialize?: Materialize,
 ): Promise<{ claimed: boolean; status: "already" | "claimed" | "first" }> {
   if (!deviceId || deviceId.length < 8) {
     throw new Error("device_id is required");
@@ -357,14 +354,12 @@ export async function claimWriter(
           "Hand off is open. Cancel Hand off on the web to keep writing from this device, or finish signing in on the new device.",
         );
       }
-      if (materialize) {
-        await materialize(client, userId);
-      }
       await client.query(
         `UPDATE live_writers
          SET device_id = $2, device_label = $3, claimed_at = $4, last_seen_at = $4,
              handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL,
-             writer_kind = 'device', cloud_edit_count = 0
+             writer_kind = 'device', cloud_edit_count = 0,
+             cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL
          WHERE user_id = $1`,
         [userId, deviceId, label || shortId(deviceId), now],
       );

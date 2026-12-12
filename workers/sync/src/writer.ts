@@ -47,8 +47,6 @@ type Row = {
 };
 
 type Sql = ReturnType<typeof postgres>;
-export type Materialize = (tx: Sql, userId: string) => Promise<void>;
-
 function num(v: unknown): number | null {
   if (v == null) return null;
   const n = typeof v === "number" ? v : Number(v);
@@ -128,15 +126,10 @@ export async function ensureCloudWriter(sql: Sql): Promise<void> {
   await sql.unsafe(`
     ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS writer_kind text NOT NULL DEFAULT 'device';
     ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_edit_count integer NOT NULL DEFAULT 0;
-    CREATE TABLE IF NOT EXISTS page_placements (
-      user_id text NOT NULL,
-      page_id uuid NOT NULL,
-      notebook_id uuid,
-      position text NOT NULL,
-      deleted_at bigint,
-      updated_at bigint NOT NULL,
-      PRIMARY KEY (user_id, page_id)
-    );
+    ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_undo_log uuid;
+    ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_undo_prev text;
+    ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_undo_after text;
+    ALTER TABLE live_writers ADD COLUMN IF NOT EXISTS cloud_undo_page uuid;
     CREATE TABLE IF NOT EXISTS structure_ops (
       id uuid PRIMARY KEY,
       user_id text NOT NULL,
@@ -286,7 +279,6 @@ export async function claimWriter(
   deviceId: string,
   deviceLabel: string,
   now = Date.now(),
-  materialize?: Materialize,
 ): Promise<{ claimed: boolean; status: "already" | "claimed" | "first" }> {
   if (!deviceId || deviceId.length < 8) throw new Error("device_id is required");
   const label = (deviceLabel || "").slice(0, 120);
@@ -311,12 +303,12 @@ export async function claimWriter(
       if (kindOf(row) !== "cloud" && row.device_id === deviceId) {
         throw new NotLiveWriter("Hand off is open. Cancel Hand off on the web to keep writing from this device.");
       }
-      if (materialize) await materialize(tx as unknown as Sql, userId);
       await tx`
         UPDATE live_writers
         SET device_id = ${deviceId}, device_label = ${label || shortId(deviceId)}, claimed_at = ${now}, last_seen_at = ${now},
             handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL,
-            writer_kind = 'device', cloud_edit_count = 0
+            writer_kind = 'device', cloud_edit_count = 0,
+            cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL
         WHERE user_id = ${userId}`;
       return { claimed: true, status: "claimed" as const };
     }

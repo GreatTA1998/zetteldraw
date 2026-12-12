@@ -5,7 +5,7 @@ import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
 import { MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
-import { applyOverlay, deletePage, materializeCloud, reorderPage, undoDelete } from "./structure.js";
+import { deletePage, reorderPage, undoDelete } from "./structure.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 import { readSliceIndex, ZdlFormatError } from "./zdl.js";
 /**
@@ -244,9 +244,8 @@ export async function placesOf(
     if (out.size >= want.size) break;
     const nb = log.notebook_id;
     if (nb !== null && !titles.has(nb)) continue;
-    const raw = await pagesFromReadyLog(storage, log, nb);
-    if (!raw) continue;
-    const pages = await applyOverlay(pool, scope, nb, raw);
+    const pages = await pagesFromReadyLog(storage, log, nb);
+    if (!pages) continue;
     placeFromPages(
       pages,
       nb === null ? SCRATCHPAD : nb,
@@ -377,9 +376,8 @@ export async function listNotebooks(
     if (!pages) {
       return { page_count: 0, last_edited_at: null };
     }
-    const shown = await applyOverlay(pool, scope, notebookId, pages);
     return {
-      page_count: shown.length,
+      page_count: pages.length,
       last_edited_at: log.updated_at,
     };
   };
@@ -444,8 +442,7 @@ async function pagesIn(
   if (!log) {
     return [];
   }
-    const fromReady = await pagesFromReadyLog(storage, log, notebookId);
-  return applyOverlay(db, scope, notebookId, fromReady ?? []);
+  return (await pagesFromReadyLog(storage, log, notebookId)) ?? [];
 }
 
 export async function listPages(
@@ -716,8 +713,9 @@ export function registerWebRoutes(
   });
 
   app.post<{ Params: { id: string } }>("/web/pages/:id/undo", async (req) => {
+    if (!storage) throw new BadRequest("ink storage is required");
     try {
-      return await undoDelete(pool, scopeOf(req), req.params.id);
+      return await undoDelete(pool, storage, scopeOf(req), req.params.id);
     } catch (err) {
       if (err instanceof NotFound || (err instanceof Error && (err.name === "NotFound" || err.name === "NotLiveWriter"))) throw err;
       throw new BadRequest(err instanceof Error ? err.message : "Undo failed");

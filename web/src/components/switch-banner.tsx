@@ -39,15 +39,7 @@ export function SwitchBanner({ backup, writer }: { backup: BackupStatus; writer?
   let tone: "safe" | "warn" | "danger" = "danger";
   let headline = "NOT safe yet";
   let line: string;
-  if (writer?.state === "cloud_live") {
-    tone = "safe";
-    headline = "Cloud is the live writer";
-    line = "Web can delete and reorder pages. Hand back when a Boox should write again.";
-  } else if (writer?.state === "handoff_open" && writer.writer_kind === "cloud") {
-    tone = "warn";
-    headline = "Hand back open";
-    line = "Sign in on the Boox that should claim the lease. Cloud stays the writer until that claim.";
-  } else if (writer?.state === "handoff_open" && ready && ok) {
+  if (writer?.state === "handoff_open" && ready && ok) {
     tone = "safe";
     headline = "SAFE to switch devices";
     line = "Hand off done: safe to install the Play app.";
