@@ -384,11 +384,10 @@ export default {
         return finish(json(await reorderPage(db, ink, scope, pageId, body.after_id ?? null)));
       }
 
-      const nbWrite = path.match(/^\/web\/notebooks\/([^/]+)\/(place|undo)$/);
+      const nbWrite = path.match(/^\/web\/notebooks\/([^/]+)\/place$/);
       if (request.method === "POST" && nbWrite) {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const [, nbId, action] = nbWrite;
-        if (action === "undo") return finish(json(await undoDelete(db, ink, scope, nbId)));
+        const [, nbId] = nbWrite;
         const body = (await request.json().catch(() => ({}))) as { parent_id?: unknown; before_id?: unknown };
         if (body.parent_id !== null && body.parent_id !== undefined && typeof body.parent_id !== "string") {
           return finish(json({ error: "bad_request", message: "parent_id must be a notebook id or null" }, 400));

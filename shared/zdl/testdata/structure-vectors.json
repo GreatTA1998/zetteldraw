@@ -1,0 +1,130 @@
+{
+  "pages": [
+    {
+      "name": "placeBeforePageFourYieldsOneThreeTwoFour",
+      "source": ["p1", "p2", "p3", "p4"],
+      "strokes": { "p1": "a", "p2": "b", "p3": "c", "p4": "d" },
+      "op": "reorder",
+      "page": "p2",
+      "before": "p4",
+      "expect": ["p1", "p3", "p2", "p4"]
+    },
+    {
+      "name": "placePageBeforePageOneBecomesNewFirst",
+      "source": ["p1", "p2", "p3"],
+      "strokes": { "p1": "a", "p2": "b", "p3": "c" },
+      "op": "reorder",
+      "page": "p3",
+      "before": "p1",
+      "expect": ["p3", "p1", "p2"]
+    },
+    {
+      "name": "placeBeforeSelfIsNoOp",
+      "source": ["p1", "p2"],
+      "strokes": { "p1": "a", "p2": "b" },
+      "op": "reorder",
+      "page": "p1",
+      "before": "p1",
+      "expect": ["p1", "p2"]
+    },
+    {
+      "name": "placePageBeforeMovesAcrossNotebooksAndKeepsId",
+      "source": ["moved"],
+      "dest": ["stay", "anchor"],
+      "strokes": { "moved": "moved", "stay": "stay", "anchor": "anchor" },
+      "op": "move",
+      "page": "moved",
+      "before": "stay",
+      "expectSource": [],
+      "expectDest": ["moved", "stay", "anchor"]
+    },
+    {
+      "name": "deletingTheOnlyPageLeavesSheetEmpty",
+      "source": ["only"],
+      "strokes": { "only": "ink" },
+      "op": "delete",
+      "page": "only",
+      "expect": []
+    },
+    {
+      "name": "deleteMiddlePageKeepsNeighbors",
+      "source": ["p1", "p2", "p3"],
+      "strokes": { "p1": "a", "p2": "b", "p3": "c" },
+      "op": "delete",
+      "page": "p2",
+      "expect": ["p1", "p3"]
+    }
+  ],
+  "trees": [
+    {
+      "name": "placeReordersAmongSiblings",
+      "notebooks": [
+        { "name": "alpha", "parent": null, "position": "a0" },
+        { "name": "beta", "parent": null, "position": "a1" },
+        { "name": "gamma", "parent": null, "position": "a2" }
+      ],
+      "shown": { "alpha": null, "beta": null, "gamma": null },
+      "place": { "notebook": "gamma", "parent": null, "before": "alpha" },
+      "expectOrder": { "top": ["gamma", "alpha", "beta"] },
+      "expectParent": { "gamma": null }
+    },
+    {
+      "name": "placeNestsBeforeASibling",
+      "notebooks": [
+        { "name": "shelf", "parent": null, "position": "a0" },
+        { "name": "chapter", "parent": "shelf", "position": "a1" },
+        { "name": "notes", "parent": "shelf", "position": "a2" },
+        { "name": "other", "parent": null, "position": "a3" }
+      ],
+      "place": { "notebook": "other", "parent": "shelf", "before": "chapter" },
+      "expectOrder": { "shelf": ["other", "chapter", "notes"] },
+      "expectParent": { "other": "shelf" }
+    },
+    {
+      "name": "placeAlreadyInSlotWritesNothing",
+      "notebooks": [
+        { "name": "shelf", "parent": null, "position": "a0" },
+        { "name": "chapter", "parent": "shelf", "position": "a1" },
+        { "name": "notes", "parent": "shelf", "position": "a2" }
+      ],
+      "place": { "notebook": "chapter", "parent": "shelf", "before": "notes" },
+      "noop": true,
+      "expectParent": { "chapter": "shelf" },
+      "expectPosition": { "chapter": "a1" }
+    },
+    {
+      "name": "refusedPlaceIntoChildLeavesRows",
+      "notebooks": [
+        { "name": "shelf", "parent": null, "position": "a0" },
+        { "name": "chapter", "parent": "shelf", "position": "a1" },
+        { "name": "scene", "parent": "chapter", "position": "a2" }
+      ],
+      "place": { "notebook": "shelf", "parent": "scene", "before": null },
+      "refused": true
+    },
+    {
+      "name": "danglingParentShowsAtTopAndNoopKeepsPointer",
+      "notebooks": [
+        { "name": "shelf", "parent": null, "position": "a0" },
+        { "name": "orphan", "parent": "ffffffff-ffff-4fff-8fff-ffffffffffff", "position": "a1" }
+      ],
+      "shown": { "shelf": null, "orphan": null },
+      "place": { "notebook": "orphan", "parent": null, "before": null },
+      "noop": true,
+      "expectStoredParent": { "orphan": "ffffffff-ffff-4fff-8fff-ffffffffffff" }
+    },
+    {
+      "name": "loopMembersShowAtTopAndDropRepairsPointer",
+      "notebooks": [
+        { "name": "ringA", "parent": "ringB", "position": "a0" },
+        { "name": "ringB", "parent": "ringA", "position": "a1" },
+        { "name": "under", "parent": "ringB", "position": "a2" },
+        { "name": "shelf", "parent": null, "position": "a3" }
+      ],
+      "shown": { "ringA": null, "ringB": null, "under": "ringB", "shelf": null },
+      "place": { "notebook": "ringB", "parent": "ringA", "before": null },
+      "expectStoredParent": { "ringA": null, "ringB": "ringA", "under": "ringB" },
+      "expectOrder": { "ringA": ["ringB"] }
+    }
+  ]
+}

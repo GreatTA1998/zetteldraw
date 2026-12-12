@@ -11,6 +11,7 @@ import type { BoardRow, LogRow, NotebookRow } from "./lww.js";
 import type { SyncScope } from "./sync.js";
 import { asSharedBlobStore, MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
+import { shownParent } from "@zetteldraw/sync";
 import { deletePage, movePage, placeNotebook, reorderPage, undoDelete } from "./structure.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 import { readSliceIndex, ZdlFormatError } from "./zdl.js";
@@ -394,6 +395,7 @@ export async function listNotebooks(
     readyByNotebook.get(notebookId) ?? { page_count: 0, last_edited_at: null };
 
   const scratchReady = readyMeta(null);
+  const tree = new Map(notebooks.rows.map((n) => [n.id, { id: n.id, parent_id: n.parent_id }]));
   const notebookRows = notebooks.rows.map((n) => {
     const ready = readyMeta(n.id);
     return {
@@ -401,7 +403,7 @@ export async function listNotebooks(
       kind: "notebook" as const,
       title: n.title,
       position: n.position,
-      parent_id: n.parent_id,
+      parent_id: shownParent(tree, n.id),
       page_count: ready.page_count,
       last_edited_at: ready.last_edited_at,
       updated_at: n.updated_at,
@@ -717,17 +719,6 @@ export function registerWebRoutes(
       }
     },
   );
-
-  app.post<{ Params: { id: string } }>("/web/notebooks/:id/undo", async (req) => {
-    if (!storage) throw new BadRequest("ink storage is required");
-    try {
-      return await undoDelete(pool, storage, scopeOf(req), req.params.id);
-    } catch (err) {
-      if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && err.name === "NotLiveWriter") throw err;
-      throw new BadRequest(err instanceof Error ? err.message : "Undo failed");
-    }
-  });
 
   app.patch("/web/notebooks/:id", async (_req, reply) =>
     reply.code(405).send({ error: "read_only", message: "The web companion cannot rename notebooks." }),

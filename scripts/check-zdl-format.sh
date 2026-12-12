@@ -20,11 +20,11 @@ if (( WRITER > MAX )); then
   echo "writerVersion $WRITER > max supportedVersions $MAX" >&2
   exit 1
 fi
-if rg -n 'const VERSION(_LEGACY)?\s*=' web/src/lib/zdl-paper.ts server/src/zdl.ts 2>/dev/null; then
+if rg -n 'const VERSION(_LEGACY)?\s*=' web/src server/src/zdl.ts 2>/dev/null; then
   echo "web/server must not redefine VERSION — import @zetteldraw/zdl" >&2
   exit 1
 fi
-if ! rg -q '@zetteldraw/zdl' web/src/lib/zdl-paper.ts server/src/zdl.ts; then
+if ! rg -q '@zetteldraw/zdl' web/src server/src/zdl.ts; then
   echo "web/server must import @zetteldraw/zdl" >&2
   exit 1
 fi

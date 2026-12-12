@@ -1,4 +1,4 @@
-import { replayZdl } from "./zdl-paper";
+import { replayZdl } from "@zetteldraw/zdl";
 
 self.onmessage = (event: MessageEvent<ArrayBuffer>) => {
   try {

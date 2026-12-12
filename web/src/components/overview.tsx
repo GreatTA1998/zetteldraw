@@ -218,17 +218,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         notebooksRes.mutate();
         writerRes.mutate();
         toast.dismiss();
-        toast("Page moved", {
-          duration: 5000,
-          action: {
-            label: "Undo",
-            onClick: () =>
-              void api.undoDeletePage(pageId).then(() => {
-                pagesRes.mutate();
-                notebooksRes.mutate();
-              }),
-          },
-        });
+        toast("Page moved");
       })
       .catch((err) => {
         toast.dismiss();
@@ -244,13 +234,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       .then(() => {
         notebooksRes.mutate();
         writerRes.mutate();
-        toast("Notebook placed", {
-          duration: 5000,
-          action: {
-            label: "Undo",
-            onClick: () => void api.undoNotebook(selected.id).then(() => notebooksRes.mutate()),
-          },
-        });
+        toast("Notebook placed");
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"));
   }
@@ -305,13 +289,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   .then(() => {
                     notebooksRes.mutate();
                     writerRes.mutate();
-                    toast("Notebook moved", {
-                      duration: 5000,
-                      action: {
-                        label: "Undo",
-                        onClick: () => void api.undoNotebook(notebookId).then(() => notebooksRes.mutate()),
-                      },
-                    });
+                    toast("Notebook moved");
                   })
                   .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"));
               }

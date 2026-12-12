@@ -11,7 +11,7 @@ const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 const PASS_HEADERS = ["content-type", "cache-control", "etag"];
 const UPSTREAM_TIMEOUT_MS = 90_000;
 const PAGE_WRITE =
-  /^(pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder|move)|notebooks\/[0-9a-fA-F-]{36}\/(place|undo))$/;
+  /^(pages\/[0-9a-fA-F-]{36}\/(delete|undo|reorder|move)|notebooks\/[0-9a-fA-F-]{36}\/place)$/;
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

@@ -3,7 +3,7 @@ export interface Notebook {
   kind: "scratchpad" | "notebook";
   title: string;
   position: string | null;
-  /** Null for Scratchpad and top-level notebooks. Absent on older servers. */
+  /** Shown parent. A missing or looping stored parent is returned as null. */
   parent_id?: string | null;
   /** -1 when the notebook has a Ready log whose page count is not cached yet. */
   page_count: number;
@@ -154,11 +154,6 @@ export const api = {
     request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {
       method: "POST",
       body: JSON.stringify({ parent_id: parentId, before_id: beforeId }),
-    }),
-  undoNotebook: (notebookId: string) =>
-    request<{ ok: true; restored: boolean }>(`/api/zd/notebooks/${notebookId}/undo`, {
-      method: "POST",
-      body: "{}",
     }),
 };
 

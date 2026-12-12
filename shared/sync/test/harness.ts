@@ -368,6 +368,8 @@ export class FakePostgres implements SqlRunner {
         row.cloud_undo_nb_after_parent = null;
         row.cloud_undo_nb_after_position = null;
         row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
+      } else if (sql.includes("cloud_edit_count = cloud_edit_count + 1") && !sql.includes("cloud_undo")) {
+        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
       } else if (sql.includes("cloud_undo_log = NULL")) {
         row.cloud_undo_log = null;
         row.cloud_undo_prev = null;
@@ -489,6 +491,16 @@ export class FakePostgres implements SqlRunner {
     if (sql === "SELECT parent_id, position FROM notebooks WHERE id = $1") {
       const row = st.notebooks.get(String(params[0]));
       return { rows: row ? [{ parent_id: row.parent_id ?? null, position: row.position }] : [] };
+    }
+
+    if (sql.startsWith("UPDATE notebooks SET parent_id = NULL, updated_at = $2")) {
+      const row = st.notebooks.get(String(params[0]));
+      if (row) {
+        row.parent_id = null;
+        row.updated_at = Number(params[1]);
+        row.rev = ++st.seq;
+      }
+      return { rows: [] };
     }
 
     if (sql.startsWith("UPDATE notebooks SET parent_id = $2, position = $3")) {

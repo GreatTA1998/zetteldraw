@@ -712,23 +712,11 @@ describe("randomized property/fuzz sync & lease state machine", () => {
     let places = 0;
     let undos = 0;
     let reorders = 0;
-    let lastPageRefusals = 0;
+    let lastPageDeletes = 0;
     let races = 0;
     let handBacks = 0;
     let expectedEditCount = 0;
-    type UndoTrack =
-      | { kind: "delete"; logId: string; pageId: string; prevPages: string[]; afterHash: string }
-      | {
-          kind: "move";
-          srcLogId: string;
-          destLogId: string;
-          pageId: string;
-          srcPrevPages: string[];
-          destPrevPages: string[];
-          srcAfterHash: string;
-          destAfterHash: string;
-        }
-      | { kind: "place"; nbId: string; prevParent: string | null; prevPos: string; afterParent: string | null; afterPos: string };
+    type UndoTrack = { kind: "delete"; logId: string; pageId: string; prevPages: string[]; afterHash: string };
     let lastUndo: UndoTrack | null = null;
 
     for (let step = 0; step < 1000; step++) {
@@ -812,25 +800,21 @@ describe("randomized property/fuzz sync & lease state machine", () => {
       // While cloud_live, Boox pushes MUST ALWAYS fail with NotLiveWriter.
       const op = Math.floor(rng() * 14);
       if (op <= 2) {
-        // Delete a page (sometimes even on a 1-page notebook to verify refusal!).
+        // Delete a page, including the last page of a notebook.
         const logId = pick(LOG_IDS);
         const cur = expectedPages.get(logId)!;
         if (cur.length === 0) continue;
         const victim = pick(cur);
-        if (cur.length <= 1) {
-          await expect(deletePage(db, r2, USER, victim, now)).rejects.toThrow(/at least one page/i);
-          lastPageRefusals++;
-        } else {
-          const r = await deletePage(db, r2, USER, victim, now);
-          expect(r.deleted).toBe(true);
-          deletes++;
-          expectedEditCount++;
-          const next = cur.filter((p) => p !== victim);
-          const afterHash = db.state.notebook_logs.get(logId)!.ink_hash!;
-          expectedPages.set(logId, next);
-          allCommittedHashes.add(afterHash);
-          lastUndo = { kind: "delete", logId, pageId: victim, prevPages: cur, afterHash };
-        }
+        const r = await deletePage(db, r2, USER, victim, now);
+        expect(r.deleted).toBe(true);
+        deletes++;
+        expectedEditCount++;
+        if (cur.length <= 1) lastPageDeletes++;
+        const next = cur.filter((p) => p !== victim);
+        const afterHash = db.state.notebook_logs.get(logId)!.ink_hash!;
+        expectedPages.set(logId, next);
+        allCommittedHashes.add(afterHash);
+        lastUndo = { kind: "delete", logId, pageId: victim, prevPages: cur, afterHash };
       } else if (op <= 4) {
         // Cross-notebook page move (dest-first two-log write) between notebooks 0 & 1!
         const srcIdx = rng() < 0.5 ? 0 : 1;
@@ -856,16 +840,7 @@ describe("randomized property/fuzz sync & lease state machine", () => {
           expectedPages.set(destLogId, nextDest);
           allCommittedHashes.add(srcAfterHash);
           allCommittedHashes.add(destAfterHash);
-          lastUndo = {
-            kind: "move",
-            srcLogId,
-            destLogId,
-            pageId: victim,
-            srcPrevPages: srcCur,
-            destPrevPages: destCur,
-            srcAfterHash,
-            destAfterHash,
-          };
+          lastUndo = null;
         }
       } else if (op <= 6) {
         // Notebook place (parent_id + fractional position) with cycle safety!
@@ -877,55 +852,23 @@ describe("randomized property/fuzz sync & lease state machine", () => {
           if (res.parent_id !== (prevRow.parent_id ?? null) || res.position !== prevRow.position) {
             places++;
             expectedEditCount++;
-            lastUndo = {
-              kind: "place",
-              nbId,
-              prevParent: prevRow.parent_id ?? null,
-              prevPos: prevRow.position,
-              afterParent: res.parent_id,
-              afterPos: res.position,
-            };
           }
         } catch (err) {
           // Cycle rejections are expected when targetParent is self or descendant.
           expect(err instanceof Error ? err.message : "").toMatch(/under itself|own child|position/i);
         }
       } else if (op <= 8) {
-        // Undo last delete, move, or notebook place (verifying 0 blob GETs on log undos)!
-        if (lastUndo) {
+        // Undo is only the open page delete. Move, reorder, and place leave no undo slot.
+        if (lastUndo?.kind === "delete") {
           r2.resetCounts();
-          if (lastUndo.kind === "delete") {
-            const curHash = db.state.notebook_logs.get(lastUndo.logId)!.ink_hash!;
-            if (curHash === lastUndo.afterHash) {
-              const r = await undoDelete(db, r2, USER, lastUndo.pageId, now);
-              expect(r.restored).toBe(true);
-              expect(r2.counts.get).toBe(0);
-              undos++;
-              expectedPages.set(lastUndo.logId, lastUndo.prevPages);
-              lastUndo = null;
-            }
-          } else if (lastUndo.kind === "move") {
-            const curSrc = db.state.notebook_logs.get(lastUndo.srcLogId)!.ink_hash!;
-            const curDest = db.state.notebook_logs.get(lastUndo.destLogId)!.ink_hash!;
-            if (curSrc === lastUndo.srcAfterHash && curDest === lastUndo.destAfterHash) {
-              const r = await undoDelete(db, r2, USER, lastUndo.pageId, now);
-              expect(r.restored).toBe(true);
-              expect(r2.counts.get).toBe(0);
-              undos++;
-              expectedPages.set(lastUndo.srcLogId, lastUndo.srcPrevPages);
-              expectedPages.set(lastUndo.destLogId, lastUndo.destPrevPages);
-              lastUndo = null;
-            }
-          } else if (lastUndo.kind === "place") {
-            const nb = db.state.notebooks.get(lastUndo.nbId)!;
-            if ((nb.parent_id ?? null) === lastUndo.afterParent && nb.position === lastUndo.afterPos) {
-              const r = await undoDelete(db, r2, USER, lastUndo.nbId, now);
-              expect(r.restored).toBe(true);
-              expect(db.state.notebooks.get(lastUndo.nbId)!.position).toBe(lastUndo.prevPos);
-              expect(db.state.notebooks.get(lastUndo.nbId)!.parent_id ?? null).toBe(lastUndo.prevParent);
-              undos++;
-              lastUndo = null;
-            }
+          const curHash = db.state.notebook_logs.get(lastUndo.logId)!.ink_hash!;
+          if (curHash === lastUndo.afterHash) {
+            const r = await undoDelete(db, r2, USER, lastUndo.pageId, now);
+            expect(r.restored).toBe(true);
+            expect(r2.counts.get).toBe(0);
+            undos++;
+            expectedPages.set(lastUndo.logId, lastUndo.prevPages);
+            lastUndo = null;
           }
         }
       } else if (op <= 10) {
@@ -936,12 +879,12 @@ describe("randomized property/fuzz sync & lease state machine", () => {
           const moved = pick(cur);
           const after = rng() < 0.35 ? null : pick(cur);
           const r = await reorderPage(db, r2, USER, moved, after, now);
+          lastUndo = null;
           if (r.order.join() !== cur.join()) {
             reorders++;
             expectedEditCount++;
             expectedPages.set(logId, r.order);
             allCommittedHashes.add(db.state.notebook_logs.get(logId)!.ink_hash!);
-            lastUndo = null;
           }
         }
       } else if (op === 11) {
@@ -968,15 +911,17 @@ describe("randomized property/fuzz sync & lease state machine", () => {
           ]);
           expect(hbRes.status).toBe("fulfilled");
           handBacks++;
-          if (editRes.status === "fulfilled" && editRes.value.order.join() !== cur.join()) {
-            reorders++;
-            expectedEditCount++;
-            expectedPages.set(logId, editRes.value.order);
-            allCommittedHashes.add(db.state.notebook_logs.get(logId)!.ink_hash!);
-          } else if (editRes.status === "rejected") {
+          if (editRes.status === "fulfilled") {
+            lastUndo = null;
+            if (editRes.value.order.join() !== cur.join()) {
+              reorders++;
+              expectedEditCount++;
+              expectedPages.set(logId, editRes.value.order);
+              allCommittedHashes.add(db.state.notebook_logs.get(logId)!.ink_hash!);
+            }
+          } else {
             expect(editRes.reason).toBeInstanceOf(NotLiveWriter);
           }
-          lastUndo = null;
         }
       } else {
         // Explicit handBack to cycle back to a Boox and verify full end-to-end round-trip.
@@ -1016,7 +961,7 @@ describe("randomized property/fuzz sync & lease state machine", () => {
     expect(places).toBeGreaterThanOrEqual(30);
     expect(undos).toBeGreaterThanOrEqual(30);
     expect(reorders).toBeGreaterThanOrEqual(40);
-    expect(lastPageRefusals).toBeGreaterThanOrEqual(1);
+    expect(lastPageDeletes).toBeGreaterThanOrEqual(1);
     expect(races).toBeGreaterThanOrEqual(15);
     expect(handBacks).toBeGreaterThanOrEqual(25);
     expect(db.state.structure_ops.length).toBeGreaterThanOrEqual(deletes + moves + places + undos + reorders);

@@ -16,6 +16,7 @@ import {
 } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserLock } from "./lease.js";
 import { positionBetween } from "./order.js";
+import { isAbove, shownParent } from "./tree.js";
 import { recordLogVersionTx } from "./sync-core.js";
 import {
   BadRequest,
@@ -151,12 +152,15 @@ async function rewriteLog(
   live: string[],
   now: number,
 ): Promise<string> {
-  if (live.length === 0) throw new BadRequest("A notebook must keep at least one page.");
   if (live.length !== new Set(live).size || live.some((id) => !ready.ids.includes(id))) {
     throw new BadRequest("structure write refused: page set would change");
   }
   if (live.length === ready.ids.length && live.every((id, i) => id === ready.ids[i])) return ready.hash;
-  const nextPaper = materializePages(replayZdl(await storage.get(ready.hash)), live);
+  const paper = replayZdl(await storage.get(ready.hash));
+  const nextPaper =
+    live.length === 0
+      ? { pageWidth: paper.pageWidth, sliceHeight: paper.sliceHeight, slices: [], strokes: [] }
+      : materializePages(paper, live);
   const out = encodeCompact(nextPaper);
   const ids = readSliceIndex(out).map((s) => s.id);
   if (ids.length !== live.length || ids.some((id, i) => id !== live[i])) {
@@ -263,7 +267,7 @@ export async function deletePage(
   });
 }
 
-/** Undo the single most recent cloud structure edit (page delete, page move, or notebook place). */
+/** Undo the open page-delete slot. Move, reorder, and place do not leave an undo. */
 export async function undoDelete(
   db: SqlRunner,
   storage: BlobStore,
@@ -276,71 +280,32 @@ export async function undoDelete(
   return withUserLock(db, scope, async (tx) => {
     const undo = await requireCloudWriterTx(tx, scope.userId, now);
     if (undo.cloud_undo_page !== id) throw new NotFound("page not found");
-
-    if (undo.cloud_undo_nb_position != null || undo.cloud_undo_nb_after_position != null) {
-      const nb = (
-        await tx.query<{ parent_id: string | null; position: string }>(
-          "SELECT parent_id, position FROM notebooks WHERE id = $1",
-          [id],
-        )
-      ).rows[0];
-      if (!nb) throw new NotFound("notebook not found");
-      if (
-        nb.position === undo.cloud_undo_nb_position &&
-        (nb.parent_id ?? null) === (undo.cloud_undo_nb_parent ?? null)
-      ) {
-        return { ok: true, restored: false, page_id: id };
-      }
-      if (
-        nb.position !== undo.cloud_undo_nb_after_position ||
-        (nb.parent_id ?? null) !== (undo.cloud_undo_nb_after_parent ?? null)
-      ) {
-        throw new BadRequest("Undo refused: the notebook changed after this place.");
-      }
-      await tx.query(
-        `UPDATE notebooks SET parent_id = $2, position = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
-        [id, undo.cloud_undo_nb_parent ?? null, undo.cloud_undo_nb_position, now],
-      );
-    } else {
-      if (!undo.cloud_undo_log || !undo.cloud_undo_prev) throw new NotFound("page not found");
-      const src = (
-        await tx.query<{ ink_hash: string | null; ink_bytes: number; rev: number }>(
-          "SELECT ink_hash, ink_bytes, rev FROM notebook_logs WHERE id = $1",
-          [undo.cloud_undo_log],
-        )
-      ).rows[0];
-      if (src?.ink_hash === undo.cloud_undo_prev && !undo.cloud_undo_dest_log) {
-        return { ok: true, restored: false, page_id: id };
-      }
-      if (src?.ink_hash !== undo.cloud_undo_after) {
-        throw new BadRequest("Undo refused: the notebook changed after this edit.");
-      }
-      if (undo.cloud_undo_dest_log) {
-        if (!undo.cloud_undo_dest_prev) {
-          throw new BadRequest("Undo refused: destination snapshot missing.");
-        }
-        await restoreLogTx(
-          tx,
-          storage,
-          scope.userId,
-          undo.cloud_undo_dest_log,
-          undo.cloud_undo_dest_after ?? null,
-          undo.cloud_undo_dest_prev,
-          "Undo refused: the destination changed after this move.",
-          now,
-        );
-      }
-      await restoreLogTx(
-        tx,
-        storage,
-        scope.userId,
-        undo.cloud_undo_log,
-        undo.cloud_undo_after ?? null,
-        undo.cloud_undo_prev,
-        "Undo refused: the notebook changed after this edit.",
-        now,
-      );
+    if (undo.cloud_undo_dest_log || undo.cloud_undo_nb_position != null || undo.cloud_undo_nb_after_position != null) {
+      throw new NotFound("page not found");
     }
+    if (!undo.cloud_undo_log || !undo.cloud_undo_prev) throw new NotFound("page not found");
+    const src = (
+      await tx.query<{ ink_hash: string | null; ink_bytes: number; rev: number }>(
+        "SELECT ink_hash, ink_bytes, rev FROM notebook_logs WHERE id = $1",
+        [undo.cloud_undo_log],
+      )
+    ).rows[0];
+    if (src?.ink_hash === undo.cloud_undo_prev) {
+      return { ok: true, restored: false, page_id: id };
+    }
+    if (src?.ink_hash !== undo.cloud_undo_after) {
+      throw new BadRequest("Undo refused: the notebook changed after this delete.");
+    }
+    await restoreLogTx(
+      tx,
+      storage,
+      scope.userId,
+      undo.cloud_undo_log,
+      undo.cloud_undo_after ?? null,
+      undo.cloud_undo_prev,
+      "Undo refused: the notebook changed after this delete.",
+      now,
+    );
 
     await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
     await audit(tx, scope.userId, "undo", id, {}, now);
@@ -364,12 +329,18 @@ export async function reorderPage(
     await requireCloudWriterTx(tx, scope.userId, now);
     const ready = await findLog(tx, storage, scope.userId, id);
     if (after && !ready.ids.includes(after)) throw new NotFound("after page not found");
-    if (after === id) return { ok: true, page_id: id, after_id: after, order: ready.ids };
+    if (after === id) {
+      await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
+      return { ok: true, page_id: id, after_id: after, order: ready.ids };
+    }
     const without = ready.ids.filter((x) => x !== id);
     const at = after === null ? 0 : without.indexOf(after) + 1;
     const next = without.slice();
     next.splice(at, 0, id);
-    if (next.join() === ready.ids.join()) return { ok: true, page_id: id, after_id: after, order: ready.ids };
+    if (next.join() === ready.ids.join()) {
+      await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
+      return { ok: true, page_id: id, after_id: after, order: ready.ids };
+    }
     await rewriteLog(tx, storage, scope.userId, ready, next, now);
     await tx.query(
       `UPDATE live_writers
@@ -383,7 +354,7 @@ export async function reorderPage(
   });
 }
 
-/** Move one page to another notebook. Destination is written before source loses the page; undo restores both. */
+/** Move one page to another notebook. Destination is written before source loses the page. */
 export async function movePage(
   db: SqlRunner,
   storage: BlobStore,
@@ -425,34 +396,14 @@ export async function movePage(
 
     await tx.query(
       `UPDATE live_writers
-       SET cloud_undo_log = $2, cloud_undo_prev = $3, cloud_undo_after = $4, cloud_undo_page = $5,
-           cloud_undo_dest_log = $6, cloud_undo_dest_prev = $7, cloud_undo_dest_after = $8,
-           cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
-           cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL,
+       SET ${CLEAR_UNDO_SQL},
            cloud_edit_count = cloud_edit_count + 1
        WHERE user_id = $1`,
-      [scope.userId, source.logId, source.hash, sourcePut.hash, id, dest.logId, dest.hash, destPut.hash],
+      [scope.userId],
     );
     await audit(tx, scope.userId, "move", id, { from: source.notebookId, to: destId, before_id: before }, now);
     return { ok: true, page_id: id, notebook_id: destId ?? "scratchpad" };
   });
-}
-
-function isAbove(rows: Map<string, { id: string; parent_id: string | null }>, id: string, from: string): boolean {
-  const seen = new Set<string>();
-  let cursor: string | null = from;
-  while (cursor && rows.has(cursor) && !seen.has(cursor)) {
-    seen.add(cursor);
-    if (cursor === id) return true;
-    cursor = rows.get(cursor)?.parent_id ?? null;
-  }
-  return false;
-}
-
-function shownParent(rows: Map<string, { id: string; parent_id: string | null }>, id: string): string | null {
-  const row = rows.get(id);
-  if (!row?.parent_id || !rows.has(row.parent_id) || isAbove(rows, id, row.parent_id)) return null;
-  return row.parent_id;
 }
 
 /** Place a notebook under parentId, before beforeId. Null beforeId appends. */
@@ -503,19 +454,21 @@ export async function placeNotebook(
       return { ok: true, notebook_id: id, parent_id: parent, position: row.position };
     }
     const position = positionBetween(left, right);
+    if (parent && isAbove(rows, id, parent)) {
+      let loop = rows.get(parent)!;
+      while (shownParent(rows, loop.id)) loop = rows.get(loop.parent_id!)!;
+      await tx.query(
+        `UPDATE notebooks SET parent_id = NULL, updated_at = $2, rev = nextval('sync_rev') WHERE id = $1`,
+        [loop.id, now],
+      );
+    }
     await tx.query(
       `UPDATE notebooks SET parent_id = $2, position = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
       [id, parent, position, now],
     );
     await tx.query(
-      `UPDATE live_writers
-       SET cloud_undo_page = $2, cloud_undo_nb_parent = $3, cloud_undo_nb_position = $4,
-           cloud_undo_nb_after_parent = $5, cloud_undo_nb_after_position = $6,
-           cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL,
-           cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
-           cloud_edit_count = cloud_edit_count + 1
-       WHERE user_id = $1`,
-      [scope.userId, id, row.parent_id, row.position, parent, position],
+      `UPDATE live_writers SET cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1`,
+      [scope.userId],
     );
     await audit(tx, scope.userId, "place_notebook", id, { parent_id: parent, before_id: before }, now);
     return { ok: true, notebook_id: id, parent_id: parent, position };

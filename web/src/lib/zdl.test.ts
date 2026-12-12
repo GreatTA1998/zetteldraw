@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { replayZdl, strokesForSlice, ZdlFormatError } from "./zdl-paper";
+import { replayZdl, strokesForSlice, ZdlFormatError } from "@zetteldraw/zdl";
 
 function zdl(
   sliceHeight: number,

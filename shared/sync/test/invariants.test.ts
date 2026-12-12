@@ -846,7 +846,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect((await getWriterStatus(db, USER.userId, undefined, 2_030)).cloud_edit_count).toBe(4);
   });
 
-  it("cloud movePage (dest-first two-log write + 0-GET two-log undo) and placeNotebook (cycle guard + undo)", async () => {
+  it("cloud movePage and placeNotebook keep delete undo only, and a loop drop repairs the ignored parent", async () => {
     const db = new FakePostgres();
     const r2 = new MemoryR2Store();
     const NB_A = "aaaa1111-1111-4111-8111-111111111111";
@@ -905,29 +905,43 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_2, PAGE_3]);
     expect(db.state.notebook_log_versions.map((v) => v.source)).toEqual(["cloud_move_dest", "cloud_move_src"]);
 
-    // Undo move restores BOTH logs with 0 blob GETs and records both replaced hashes in notebook_log_versions!
-    r2.resetCounts();
-    const undoneMove = await undoDelete(db, r2, USER, PAGE_2, 1_400);
-    expect(undoneMove).toEqual({ ok: true, restored: true, page_id: PAGE_2 });
-    expect(r2.counts.get).toBe(0);
-    expect(r2.counts.size).toBe(2);
-    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(bA.hash);
-    expect(db.state.notebook_logs.get(LOG_2)!.ink_hash).toBe(bB.hash);
+    // Move has no undo. Putting the page back is a second move.
+    await expect(undoDelete(db, r2, USER, PAGE_2, 1_400)).rejects.toThrow();
+    const movedBack = await movePage(db, r2, USER, PAGE_2, NB_A, null, 1_410);
+    expect(movedBack.notebook_id).toBe(NB_A);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_1)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_1, PAGE_2]);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_3]);
 
     // Cycle guards on placeNotebook: cannot place NB_A under itself or under its child NB_C!
     await expect(placeNotebook(db, USER, NB_A, NB_A, null, 1_500)).rejects.toThrow(/under itself/i);
     await expect(placeNotebook(db, USER, NB_A, NB_C, null, 1_500)).rejects.toThrow(/own child/i);
 
-    // Place NB_B before NB_A at top level -> sorts strictly before "a0" -> undo restores ("a1", null)!
+    // Place has no undo, and it leaves an open delete undo in place.
+    const deleted = await deletePage(db, r2, USER, PAGE_2, 1_550);
+    expect(deleted.deleted).toBe(true);
     const placed = await placeNotebook(db, USER, NB_B, null, NB_A, 1_600);
     expect(placed.parent_id).toBeNull();
     expect(placed.position < "a0").toBe(true);
     expect(db.state.notebooks.get(NB_B)!.position).toBe(placed.position);
+    await expect(undoDelete(db, r2, USER, NB_B, 1_700)).rejects.toThrow();
+    const undone = await undoDelete(db, r2, USER, PAGE_2, 1_710);
+    expect(undone.restored).toBe(true);
 
-    const undonePlace = await undoDelete(db, r2, USER, NB_B, 1_700);
-    expect(undonePlace).toEqual({ ok: true, restored: true, page_id: NB_B });
-    expect(db.state.notebooks.get(NB_B)!.position).toBe("a1");
-    expect(db.state.notebooks.get(NB_B)!.parent_id).toBeNull();
+    // A loop shows both members at the top. Placing one under the other cuts the ignored pointer.
+    db.state.notebooks.get(NB_A)!.parent_id = NB_B;
+    db.state.notebooks.get(NB_B)!.parent_id = NB_A;
+    const repaired = await placeNotebook(db, USER, NB_B, NB_A, null, 1_800);
+    expect(repaired.parent_id).toBe(NB_A);
+    expect(db.state.notebooks.get(NB_A)!.parent_id).toBeNull();
+    expect(db.state.notebooks.get(NB_B)!.parent_id).toBe(NB_A);
+
+    // Deleting the last page of a notebook is allowed, and undo restores that log.
+    const only = await deletePage(db, r2, USER, PAGE_3, 1_900);
+    expect(only.deleted).toBe(true);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!))).toEqual([]);
+    const restoredOnly = await undoDelete(db, r2, USER, PAGE_3, 1_910);
+    expect(restoredOnly.restored).toBe(true);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_2)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_3]);
 
     // Base-62 fractional indexing sanity check.
     expect(positionBetween(null, null)).toBe("a0");

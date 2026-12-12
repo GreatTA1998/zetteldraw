@@ -9,7 +9,7 @@ import {
   type PaperStroke,
   type ZdlPaper,
   ZdlFormatError,
-} from "@/lib/zdl-paper";
+} from "@zetteldraw/zdl";
 import { PAGE_ASPECT } from "@/components/page-grid";
 
 const paperCache = new Map<string, Promise<ZdlPaper>>();
