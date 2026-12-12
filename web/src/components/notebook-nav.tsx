@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   notebooks: Notebook[] | undefined;
+  loadFailed?: boolean;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
   onSignOut?: () => void;
@@ -48,7 +49,7 @@ function trailTo(notebooks: Notebook[], selectedId: string | undefined): string[
   return trail;
 }
 
-export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Props) {
+export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSelect, onSignOut }: Props) {
   const [handOffOpen, setHandOffOpen] = useState(false);
   const trail = useMemo(
     () => (notebooks ? trailTo(notebooks, selectedId) : []),
@@ -75,7 +76,8 @@ export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Prop
     <div className="shrink-0 border-b bg-background">
       <NavBar
         ariaLabel="Notebooks"
-        items={topLevel}
+        items={loadFailed && !notebooks ? [] : topLevel}
+        failed={loadFailed && !notebooks}
         selectedId={selectedId}
         onSelect={onSelect}
         trailing={
@@ -123,6 +125,7 @@ export function NotebookNav({ notebooks, selectedId, onSelect, onSignOut }: Prop
 function NavBar({
   ariaLabel,
   items,
+  failed = false,
   selectedId,
   onSelect,
   nested = false,
@@ -130,6 +133,7 @@ function NavBar({
 }: {
   ariaLabel: string;
   items: Notebook[] | undefined;
+  failed?: boolean;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
   nested?: boolean;
@@ -144,7 +148,9 @@ function NavBar({
     >
       <nav aria-label={ariaLabel} className="min-w-0 flex-1 overflow-x-auto">
         <ul className="flex w-max items-center gap-0.5 py-1">
-          {items === undefined ? (
+          {failed ? (
+            <li className="px-2 text-xs text-destructive">Notebooks did not load.</li>
+          ) : items === undefined ? (
             <>
               {Array.from({ length: 4 }, (_, i) => (
                 <li key={i}>

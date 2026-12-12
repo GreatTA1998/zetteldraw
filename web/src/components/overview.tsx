@@ -114,6 +114,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const notebooksRes = useSWR<NotebooksResponse>(api.notebooksKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
   });
   const notebooks = notebooksRes.data?.notebooks;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
@@ -122,6 +123,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
     onSuccess: (data) => {
       if (!selected || data.notebook_id !== selected.id) return;
       prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
@@ -149,6 +151,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: viewerTarget !== null ? 0 : REFRESH_MS,
     keepPreviousData: true,
+    errorRetryCount: 1,
   });
 
   const viewerIndex = useMemo(() => {
@@ -224,6 +227,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <NotebookNav
         notebooks={notebooks}
+        loadFailed={Boolean(notebooksRes.error && !notebooks)}
         selectedId={selected?.id}
         onSelect={select}
         onSignOut={canSignOut ? signOut : undefined}
@@ -324,7 +328,7 @@ function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) 
   return (
     <Alert variant="destructive" className="mx-auto max-w-lg bg-background">
       <AlertCircle />
-      <AlertTitle>Couldn&apos;t load pages</AlertTitle>
+      <AlertTitle>Couldn&apos;t load the library</AlertTitle>
       <AlertDescription>
         <p>{error instanceof ApiError ? error.message : "Something went wrong."}</p>
         <Button variant="outline" size="sm" className="mt-2" onClick={onRetry}>
