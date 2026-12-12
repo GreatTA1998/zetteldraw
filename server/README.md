@@ -23,6 +23,18 @@ To point the Boox at your Mac, build the app with `-Pzetteldraw.syncUrl=http://<
 
 Without Docker: `npm ci && DATABASE_URL=... S3_ENDPOINT=... S3_BUCKET=... S3_ACCESS_KEY=... S3_SECRET_KEY=... DEVICE_TOKENS=... npm run dev`. Migrations run on startup, and the bucket is created if it is missing.
 
+## Production database sessions
+
+Production Postgres is Supabase session-mode pooler `aws-0-ap-northeast-1.pooler.supabase.com:5432`. The pooler allows **15** client sessions. Two hosts share that limit, and a full pool returns `EMAXCONNSESSION` as a web 500.
+
+| Host | Cap | Notes |
+| --- | --- | --- |
+| Render sync (`zetteldraw-sync`) | **8** | Live branch pool max. `main` still opens **10** in `server/src/db.ts`; do not deploy that pool onto the shared pooler. |
+| Worker sync host | **5** (`N`) | `postgres.js` `max: 5` in the Worker. One outage sample held **6** `postgres.js` sessions. |
+| Spare | **2** | `15 - 8 - 5`. A Render redeploy can leave extra idle sessions and use the spare. |
+
+Steady state after the live cap was 8 Supavisor sessions plus 5 `postgres.js` sessions. Worker `max` should also be capped, at **4**, so the steady budget is Render 8 + Worker 4 and the spare is 3. That cap is not applied here: current sync is serving, and a lower Worker cap needs its own deploy and a pull check. Do not raise either pool to use the spare.
+
 ## Tests
 
 ```bash
