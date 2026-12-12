@@ -353,8 +353,17 @@ async function pushEntityGroup<TExisting extends { id: string; rev: number }, TI
     }
     const owner = await rowOwner(tx, table, incoming.id);
     if (owner !== null && owner !== userId) {
-      results.push({ entity, id: incoming.id, status: "forbidden", rev: 0 });
-      continue;
+      const notebookId = table === "notebook_logs" ? (incoming as { notebook_id?: string | null }).notebook_id : null;
+      const notebookOwner = notebookId ? await rowOwner(tx, "notebooks", notebookId) : null;
+      if (notebookOwner !== userId) {
+        results.push({ entity, id: incoming.id, status: "forbidden", rev: 0 });
+        continue;
+      }
+      // The notebook owner is the log owner. A mismatched stamp would otherwise
+      // reject every push and leave Prepare queued on a rev-0 local row.
+      await tx`
+        UPDATE row_owners SET user_id = ${userId}
+        WHERE table_name = ${table} AND row_id = ${incoming.id} AND user_id = ${owner}`;
     }
     const locked = await tx.unsafe<TExisting[]>(`SELECT * FROM ${table} WHERE id = $1 FOR UPDATE`, [incoming.id]);
     const existing = locked[0] ?? null;

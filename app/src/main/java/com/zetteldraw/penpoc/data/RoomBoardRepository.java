@@ -1023,8 +1023,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                             setRevLocked(result.entity(), result.id(), result.rev());
                             // fall through — drop outbox when unchanged (won or lost)
                         case PushResult.CONFLICT_LOST:
-                            // CONFLICT_LOST: server kept its row and shelved ours;
-                            // next pull brings both down.
+                            // Server kept its row and shelved ours. Record the
+                            // restamped rev so a rev-0 log is not queued forever
+                            // when Prepare does not pull.
+                            setRevLocked(result.entity(), result.id(), result.rev());
                             dao.deleteOutboxIfUnchanged(result.entity(), result.id(), queuedAt);
                             break;
                         default:

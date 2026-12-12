@@ -400,6 +400,13 @@ public final class SyncEngine {
                 return;
             }
             store.applyPushResults(batch, results);
+            for (SyncStore.PushResult pushed : results) {
+                if ("forbidden".equals(pushed.status())) {
+                    String named = store.unfinishedPrepareChange();
+                    if (named == null || named.isEmpty()) named = pushed.entity() + " " + pushed.id();
+                    throw new IOException(named + " was rejected: this account does not own the cloud log");
+                }
+            }
             result.pushed += batch.notebooks.size() + batch.logs.size() + batch.links.size();
             if (progress != null && startOutbox > 0) emit(null, "Syncing changes — " + Math.min(startOutbox, Math.max(0, startOutbox - store.outboxSize())) + " of " + startOutbox);
             if (store.outboxSize() >= before) break;

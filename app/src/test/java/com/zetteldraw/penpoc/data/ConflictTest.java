@@ -195,7 +195,7 @@ public class ConflictTest {
         repo.applyPushResults(batch, Collections.singletonList(
                 new SyncStore.PushResult(OutboxEntry.LOG, sheetId, SyncStore.PushResult.CONFLICT_LOST, 12)));
         assertNull(device.db.dao().outbox(OutboxEntry.LOG, sheetId));
-        assertEquals(0, device.db.dao().notebookLog(sheetId).rev);
+        assertEquals(12, device.db.dao().notebookLog(sheetId).rev);
     }
 
     @Test
