@@ -149,10 +149,12 @@ function readStroke(view: DataView, offset: number): { stroke: PaperStroke; next
     widths[i] = view.getFloat32(o + 24);
     o += STROKE_POINT_BYTES;
   }
+  let color = 0xff000000;
   if (o + 4 <= view.byteLength) {
+    color = view.getInt32(o);
     o += 4; // legacy ARGB trailer
   }
-  return { stroke: makeStroke(id.id, points, widths), next: o };
+  return { stroke: makeStroke(id.id, points, widths, color), next: o };
 }
 
 interface Piece {
@@ -573,101 +575,6 @@ export function encodeCompact(paper: ZdlPaper): Uint8Array {
   return out;
 }
 
-function cutBoundaries(strokes: PaperStroke[], heights: number[]): PaperStroke[] {
-  let next = strokes;
-  let y = 0;
-  for (let i = 0; i < heights.length - 1; i++) {
-    y += heights[i];
-    const edge = y;
-    const cut: PaperStroke[] = [];
-    for (const stroke of next) {
-      if (stroke.bounds.bottom < edge || stroke.bounds.top >= edge) {
-        cut.push(stroke);
-        continue;
-      }
-      const pieces = split(stroke, edge, edge + 0.001);
-      for (const piece of pieces) {
-        if (piece.points.length >= 2) {
-          cut.push(makeStroke(`${stroke.id}:${edge}:${cut.length}`, piece.points, piece.widths, stroke.color));
-        }
-      }
-    }
-    next = cut;
-  }
-  return next;
-}
-
-/**
- * Rebuild a Ready paper so live page ids appear in `liveIds` order.
- * Dropped ids are tombstones. Refuses if `liveIds` is not a subset of current ids
- * or if a live id is missing from the paper.
- */
-export function materializePages(paper: ZdlPaper, liveIds: string[]): ZdlPaper {
-  const have = new Set(paper.slices.map((s) => s.id));
-  if (liveIds.length === 0) throw new ZdlFormatError("materialize refused empty page list");
-  const seen = new Set<string>();
-  for (const id of liveIds) {
-    if (!have.has(id) || seen.has(id)) throw new ZdlFormatError(`materialize page ${id} is not a unique live page`);
-    seen.add(id);
-  }
-  const heights = paper.slices.map((s) => s.height);
-  const pieces = cutBoundaries(paper.strokes, heights);
-  const bySlice = new Map<string, PaperStroke[]>();
-  for (const slice of paper.slices) bySlice.set(slice.id, []);
-  for (const stroke of pieces) {
-    const y = stroke.points[0]?.y ?? stroke.bounds.top;
-    let origin = 0;
-    let owner = paper.slices[paper.slices.length - 1]?.id;
-    let ownerOrigin = originOf(heights, paper.slices.length - 1);
-    for (let i = 0; i < paper.slices.length; i++) {
-      const bottom = origin + paper.slices[i].height;
-      if (y < bottom || i === paper.slices.length - 1) {
-        owner = paper.slices[i].id;
-        ownerOrigin = origin;
-        break;
-      }
-      origin = bottom;
-    }
-    if (owner) bySlice.get(owner)!.push(translateStroke(stroke, 0, -ownerOrigin));
-  }
-  const slices = liveIds.map((id) => paper.slices.find((s) => s.id === id)!);
-  const strokes: PaperStroke[] = [];
-  let origin = 0;
-  for (const slice of slices) {
-    for (const stroke of bySlice.get(slice.id) ?? []) {
-      strokes.push(translateStroke(stroke, 0, origin));
-    }
-    origin += slice.height;
-  }
-  return { pageWidth: paper.pageWidth, sliceHeight: paper.sliceHeight, slices, strokes };
-}
-
-/** One page and the strokes that belong to it, in that page's own coordinates. */
-export function paperSlice(paper: ZdlPaper, id: string): ZdlPaper {
-  return materializePages(paper, [id]);
-}
-
-/** Insert one foreign page into dest, before `beforeId` or at the end. */
-export function insertSlice(dest: ZdlPaper, piece: ZdlPaper, beforeId: string | null): ZdlPaper {
-  if (piece.slices.length !== 1) throw new ZdlFormatError("insert refused: expected one page");
-  const slice = piece.slices[0];
-  if (dest.slices.some((s) => s.id === slice.id)) throw new ZdlFormatError(`insert refused: page ${slice.id} already present`);
-  const at = beforeId == null ? dest.slices.length : dest.slices.findIndex((s) => s.id === beforeId);
-  if (beforeId != null && at < 0) throw new ZdlFormatError("insert refused: target page missing");
-  const base = dest.slices.length === 0 ? dest : materializePages(dest, dest.slices.map((s) => s.id));
-  const origin = originOf(base.slices.map((s) => s.height), at);
-  const strokes = [
-    ...base.strokes.filter((s) => (s.points[0]?.y ?? s.bounds.top) < origin),
-    ...piece.strokes.map((s) => translateStroke(s, 0, origin)),
-    ...base.strokes
-      .filter((s) => (s.points[0]?.y ?? s.bounds.top) >= origin)
-      .map((s) => translateStroke(s, 0, slice.height)),
-  ];
-  const slices = base.slices.slice();
-  slices.splice(at, 0, slice);
-  return { pageWidth: dest.pageWidth || piece.pageWidth, sliceHeight: dest.sliceHeight || piece.sliceHeight, slices, strokes };
-}
-
 function writeIdBytes(id: string): Uint8Array {
   const body = new TextEncoder().encode(id);
   const out = new Uint8Array(2 + body.byteLength);
@@ -677,34 +584,325 @@ function writeIdBytes(id: string): Uint8Array {
 }
 
 /**
- * Delete one page by appending the same tear the app writes.
- * Does not replay-and-clone the whole paper, which does not fit in the free sync heap.
+ * Live strokes stay as views into the source log until a tear or a shift
+ * has to rewrite them. The app already holds the paper; the cloud does not,
+ * and a full point graph of a large Ready log does not fit the free instance.
  */
-export function appendPageDelete(bytes: ArrayBuffer | Uint8Array, pageId: string): Uint8Array {
-  const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const slices = readSliceIndex(src);
-  const slice = slices.findIndex((s) => s.id === pageId);
-  if (slice < 0) throw new ZdlFormatError("page not found");
-  const paper = replayZdl(src);
-  const top = originOf(
-    paper.slices.map((s) => s.height),
-    slice,
-  );
-  const bottom = top + paper.slices[slice].height;
-  const newIds: string[] = [];
-  for (const stroke of paper.strokes) {
-    if (stroke.bounds.bottom < top || stroke.bounds.top >= bottom) continue;
-    if (whollyInside(stroke, top, bottom)) continue;
-    const pieces = split(stroke, top, bottom);
-    let keptId = false;
-    for (const piece of pieces) {
-      if (!piece.inside && !keptId) {
-        keptId = true;
-        continue;
+interface LiveStroke {
+  id: string;
+  color: number;
+  dx: number;
+  dy: number;
+  view?: DataView;
+  pointAt?: number;
+  n: number;
+  t0: number;
+  points?: PaperPoint[];
+  widths?: number[];
+}
+
+interface LivePaper {
+  pageWidth: number;
+  sliceHeight: number;
+  heights: number[];
+  ids: string[];
+  strokes: LiveStroke[];
+}
+
+function asBytes(bytes: ArrayBuffer | Uint8Array): Uint8Array {
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+}
+
+function livePoint(stroke: LiveStroke, i: number): PaperPoint {
+  if (stroke.points) {
+    const p = stroke.points[i];
+    return { ...p, x: p.x + stroke.dx, y: p.y + stroke.dy };
+  }
+  const view = stroke.view!;
+  const o = stroke.pointAt! + i * STROKE_POINT_BYTES;
+  return {
+    x: view.getFloat32(o) + stroke.dx,
+    y: view.getFloat32(o + 4) + stroke.dy,
+    pressure: view.getFloat32(o + 8),
+    size: view.getFloat32(o + 12),
+    tiltX: view.getInt16(o + 16),
+    tiltY: view.getInt16(o + 18),
+    t: stroke.t0 + view.getInt32(o + 20),
+  };
+}
+
+function liveWidth(stroke: LiveStroke, i: number): number {
+  if (stroke.widths) return stroke.widths[i] ?? BASE_WIDTH_PX;
+  return stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 24);
+}
+
+function liveBounds(stroke: LiveStroke): { top: number; bottom: number } {
+  let top = Infinity;
+  let bottom = -Infinity;
+  let max = BASE_WIDTH_PX;
+  for (let i = 0; i < stroke.n; i++) {
+    const y = stroke.points ? stroke.points[i].y + stroke.dy : stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 4) + stroke.dy;
+    const w = liveWidth(stroke, i);
+    if (w > max) max = w;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  }
+  if (stroke.n === 0) return { top: 0, bottom: 0 };
+  const pad = max * 0.5 + 2;
+  return { top: top - pad, bottom: bottom + pad };
+}
+
+function decodeLive(stroke: LiveStroke): PaperStroke {
+  const points: PaperPoint[] = new Array(stroke.n);
+  const widths: number[] = new Array(stroke.n);
+  for (let i = 0; i < stroke.n; i++) {
+    points[i] = livePoint(stroke, i);
+    widths[i] = liveWidth(stroke, i);
+  }
+  return makeStroke(stroke.id, points, widths, stroke.color);
+}
+
+function ownedStroke(id: string, points: PaperPoint[], widths: number[], color: number): LiveStroke {
+  return { id, color, dx: 0, dy: 0, n: points.length, t0: points[0]?.t ?? 0, points, widths };
+}
+
+function readLiveStroke(view: DataView, offset: number): { stroke: LiveStroke; next: number } {
+  const id = readId(view, offset);
+  let o = id.next;
+  if (o + 12 > view.byteLength) throw new ZdlFormatError("truncated stroke");
+  const n = view.getInt32(o);
+  o += 4;
+  if (n < 0 || n > (view.byteLength - (o + 8)) / STROKE_POINT_BYTES) {
+    throw new ZdlFormatError(`bad stroke point count ${n}`);
+  }
+  const t0 = Number(view.getBigInt64(o));
+  o += 8;
+  const pointAt = o;
+  o += n * STROKE_POINT_BYTES;
+  let color = 0xff000000;
+  if (o + 4 <= view.byteLength) {
+    color = view.getInt32(o);
+    o += 4;
+  }
+  return { stroke: { id: id.id, color, dx: 0, dy: 0, view, pointAt, n, t0 }, next: o };
+}
+
+function livePaper(bytes: ArrayBuffer | Uint8Array): LivePaper {
+  const src = asBytes(bytes);
+  const view = new DataView(src.buffer, src.byteOffset, src.byteLength);
+  if (view.byteLength < 12 || view.getUint8(0) !== MAGIC0 || view.getUint8(1) !== MAGIC1 || view.getUint8(2) !== MAGIC2) {
+    throw new ZdlFormatError("not a notebook ink log");
+  }
+  const version = view.getUint8(3);
+  assertSupportedVersion(version);
+  let o = 4;
+  let pageWidth = PAGE_WIDTH_PX;
+  if (version === WRITER_VERSION) {
+    pageWidth = view.getInt32(o);
+    o += 4;
+    if (pageWidth <= 0) throw new ZdlFormatError(`bad page width ${pageWidth}`);
+  }
+  const sliceHeight = view.getInt32(o);
+  o += 4;
+  const sliceCount = view.getInt32(o);
+  o += 4;
+  if (sliceCount < 0 || sliceCount > 100_000) throw new ZdlFormatError(`bad slice count ${sliceCount}`);
+  const heights: number[] = [];
+  const ids: string[] = [];
+  for (let i = 0; i < sliceCount; i++) {
+    if (o + 4 > view.byteLength) throw new ZdlFormatError("truncated slice height");
+    const height = view.getInt32(o);
+    o += 4;
+    if (height <= 0) throw new ZdlFormatError("bad slice height");
+    const id = readId(view, o);
+    o = id.next;
+    heights.push(height);
+    ids.push(id.id);
+  }
+  let strokes: LiveStroke[] = [];
+  const shiftFrom = (y: number, dy: number) => {
+    for (const stroke of strokes) {
+      for (let i = 0; i < stroke.n; i++) {
+        const py = stroke.points ? stroke.points[i].y + stroke.dy : viewY(stroke, i);
+        if (py >= y) {
+          stroke.dy += dy;
+          break;
+        }
       }
-      newIds.push(crypto.randomUUID());
+    }
+  };
+  const closeGap = (slice: number) => {
+    const height = heights[slice];
+    shiftFrom(originOf(heights, slice) + height - 0.01, -height);
+    heights.splice(slice, 1);
+    ids.splice(slice, 1);
+  };
+  const applyTear = (slice: number, kind: number, recorded: string[]) => {
+    const cut = cutLive(strokes, heights, slice, recorded);
+    strokes = cut.stayed;
+    if (kind !== TEAR_WIPE) closeGap(slice);
+  };
+  while (o + 5 <= view.byteLength) {
+    const op = view.getUint8(o);
+    o += 1;
+    const len = view.getInt32(o);
+    o += 4;
+    if (len < 0 || o + len > view.byteLength) break;
+    const start = o;
+    o += len;
+    try {
+      const payload = new DataView(view.buffer, view.byteOffset + start, len);
+      if (op === OP_APPEND) {
+        strokes.push(readLiveStroke(payload, 0).stroke);
+      } else if (op === OP_DELETE) {
+        const gone = new Set(readIds(payload, 0).ids);
+        strokes = strokes.filter((s) => !gone.has(s.id));
+      } else if (op === OP_TRANSLATE) {
+        const list = readIds(payload, 0);
+        const dx = payload.getFloat32(list.next);
+        const dy = payload.getFloat32(list.next + 4);
+        const want = new Set(list.ids);
+        for (const stroke of strokes) {
+          if (!want.has(stroke.id)) continue;
+          stroke.dx += dx;
+          stroke.dy += dy;
+        }
+      } else if (op === OP_TEAR) {
+        if (len < 5) throw new ZdlFormatError("truncated tear");
+        const kind = payload.getUint8(0);
+        const slice = payload.getInt32(1);
+        const newIds = readIds(payload, 5).ids;
+        if (slice >= 0 && slice < heights.length) applyTear(slice, kind, newIds);
+      } else if (op === OP_EXTEND) {
+        const id = readId(payload, 0);
+        if (id.next + 4 > len) throw new ZdlFormatError("truncated extend");
+        const height = payload.getInt32(id.next);
+        if (height <= 0) throw new ZdlFormatError("bad extend height");
+        heights.push(height);
+        ids.push(id.id);
+      } else {
+        throw new ZdlFormatError(`bad log op ${op}`);
+      }
+    } catch {
+      break;
     }
   }
+  return { pageWidth, sliceHeight, heights, ids, strokes };
+}
+
+function viewY(stroke: LiveStroke, i: number): number {
+  return stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 4) + stroke.dy;
+}
+
+function cutLive(
+  strokes: LiveStroke[],
+  heights: number[],
+  slice: number,
+  recorded: string[] | null,
+): { stayed: LiveStroke[]; taken: LiveStroke[]; newIds: string[] } {
+  const top = originOf(heights, slice);
+  const bottom = top + heights[slice];
+  const stayed: LiveStroke[] = [];
+  const taken: LiveStroke[] = [];
+  const newIds: string[] = [];
+  let cursor = 0;
+  for (const stroke of strokes) {
+    const box = liveBounds(stroke);
+    if (box.bottom < top || box.top >= bottom) {
+      stayed.push(stroke);
+      continue;
+    }
+    const decoded = decodeLive(stroke);
+    if (whollyInside(decoded, top, bottom)) {
+      taken.push(ownedStroke(stroke.id, decoded.points, decoded.widths, stroke.color));
+      continue;
+    }
+    const pieces = split(decoded, top, bottom);
+    let keptId = false;
+    for (const piece of pieces) {
+      let id: string;
+      if (!piece.inside && !keptId) {
+        id = stroke.id;
+        keptId = true;
+      } else if (recorded) {
+        id = cursor < recorded.length ? recorded[cursor++] : stroke.id;
+      } else {
+        id = crypto.randomUUID();
+        newIds.push(id);
+      }
+      const born = ownedStroke(id, piece.points, piece.widths, stroke.color);
+      if (piece.inside) taken.push(born);
+      else stayed.push(born);
+    }
+  }
+  return { stayed, taken, newIds };
+}
+
+function shiftLiveFrom(strokes: LiveStroke[], y: number, dy: number) {
+  for (const stroke of strokes) {
+    for (let i = 0; i < stroke.n; i++) {
+      const py = stroke.points ? stroke.points[i].y + stroke.dy : viewY(stroke, i);
+      if (py >= y) {
+        stroke.dy += dy;
+        break;
+      }
+    }
+  }
+}
+
+function encodeLive(paper: LivePaper): Uint8Array {
+  const head: number[] = [MAGIC0, MAGIC1, MAGIC2, WRITER_VERSION];
+  putI32(head, paper.pageWidth);
+  putI32(head, paper.sliceHeight);
+  putI32(head, paper.ids.length);
+  for (let i = 0; i < paper.ids.length; i++) {
+    putI32(head, paper.heights[i]);
+    putId(head, paper.ids[i]);
+  }
+  const chunks: Uint8Array[] = [Uint8Array.from(head)];
+  for (const stroke of paper.strokes) {
+    if (stroke.n === 0) continue;
+    const idBytes = utf8(stroke.id);
+    const payloadLen = 2 + idBytes.length + 4 + 8 + stroke.n * STROKE_POINT_BYTES + 4;
+    const rec = new Uint8Array(5 + payloadLen);
+    const view = new DataView(rec.buffer);
+    rec[0] = OP_APPEND;
+    view.setInt32(1, payloadLen);
+    let o = 5;
+    view.setUint16(o, idBytes.length);
+    rec.set(idBytes, o + 2);
+    o += 2 + idBytes.length;
+    view.setInt32(o, stroke.n);
+    o += 4;
+    const first = livePoint(stroke, 0);
+    view.setBigInt64(o, BigInt(Math.trunc(first.t)));
+    o += 8;
+    for (let i = 0; i < stroke.n; i++) {
+      const p = livePoint(stroke, i);
+      putF32(view, o, p.x);
+      putF32(view, o + 4, p.y);
+      putF32(view, o + 8, p.pressure);
+      putF32(view, o + 12, p.size);
+      view.setInt16(o + 16, p.tiltX);
+      view.setInt16(o + 18, p.tiltY);
+      view.setInt32(o + 20, Math.trunc(p.t - first.t));
+      putF32(view, o + 24, liveWidth(stroke, i));
+      o += STROKE_POINT_BYTES;
+    }
+    view.setInt32(o, stroke.color | 0);
+    chunks.push(rec);
+  }
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+function appendTear(src: Uint8Array, slice: number, newIds: string[]): Uint8Array {
   const idParts = newIds.map(writeIdBytes);
   const idBytes = idParts.reduce((n, part) => n + part.byteLength, 0);
   const payload = new Uint8Array(5 + 4 + idBytes);
@@ -723,4 +921,88 @@ export function appendPageDelete(bytes: ArrayBuffer | Uint8Array, pageId: string
   new DataView(out.buffer).setInt32(src.byteLength + 1, payload.byteLength);
   out.set(payload, src.byteLength + 5);
   return out;
+}
+
+/**
+ * Delete one page by appending the same tear the app writes.
+ * Stroke points stay in the source log; only strokes that meet the page are split.
+ */
+export function appendPageDelete(bytes: ArrayBuffer | Uint8Array, pageId: string): Uint8Array {
+  const src = asBytes(bytes);
+  const paper = livePaper(src);
+  const slice = paper.ids.indexOf(pageId);
+  if (slice < 0) throw new ZdlFormatError("page not found");
+  const cut = cutLive(paper.strokes, paper.heights, slice, null);
+  return appendTear(src, slice, cut.newIds);
+}
+
+/**
+ * Same-notebook reorder: tear the page, close the gap, insert it at `finalIndex`,
+ * then compact — the app's tearMoveInsert on one paper, then writeCompacted.
+ * `finalIndex` is the page's index after the move.
+ */
+export function reorderPageLog(bytes: ArrayBuffer | Uint8Array, pageId: string, finalIndex: number): Uint8Array {
+  const paper = livePaper(bytes);
+  const slice = paper.ids.indexOf(pageId);
+  if (slice < 0) throw new ZdlFormatError("page not found");
+  if (finalIndex < 0 || finalIndex >= paper.ids.length) throw new ZdlFormatError("reorder index out of range");
+  if (finalIndex === slice) return asBytes(bytes);
+  let insertAt = slice < finalIndex ? finalIndex + 1 : finalIndex;
+  if (insertAt === slice || insertAt === slice + 1) return asBytes(bytes);
+  if (slice < insertAt) insertAt--;
+  const id = paper.ids[slice];
+  const height = paper.heights[slice];
+  const oldOrigin = originOf(paper.heights, slice);
+  const cut = cutLive(paper.strokes, paper.heights, slice, null);
+  paper.strokes = cut.stayed;
+  const gap = paper.heights[slice];
+  shiftLiveFrom(paper.strokes, originOf(paper.heights, slice) + gap - 0.01, -gap);
+  paper.heights.splice(slice, 1);
+  paper.ids.splice(slice, 1);
+  insertAt = Math.max(0, Math.min(insertAt, paper.heights.length));
+  shiftLiveFrom(paper.strokes, originOf(paper.heights, insertAt) - 0.01, height);
+  paper.heights.splice(insertAt, 0, height);
+  paper.ids.splice(insertAt, 0, id);
+  const shift = originOf(paper.heights, insertAt) - oldOrigin;
+  for (const piece of cut.taken) {
+    piece.dy += shift;
+    paper.strokes.push(piece);
+  }
+  if (paper.ids.indexOf(id) < 0 || paper.heights.length !== paper.ids.length) {
+    throw new ZdlFormatError("reorder dropped moved page");
+  }
+  return encodeLive(paper);
+}
+
+/**
+ * Cross-notebook move. Destination is compacted after the page is installed.
+ * Source keeps its history and appends the same delete tear the app writes.
+ * `beforeId` null appends.
+ */
+export function movePageLogs(
+  sourceBytes: ArrayBuffer | Uint8Array,
+  destBytes: ArrayBuffer | Uint8Array,
+  pageId: string,
+  beforeId: string | null,
+): { source: Uint8Array; dest: Uint8Array } {
+  const source = livePaper(sourceBytes);
+  const dest = livePaper(destBytes);
+  const slice = source.ids.indexOf(pageId);
+  if (slice < 0) throw new ZdlFormatError("page not found");
+  if (dest.ids.includes(pageId)) throw new ZdlFormatError(`move refused: page ${pageId} already present`);
+  const insertAt = beforeId == null ? dest.ids.length : dest.ids.indexOf(beforeId);
+  if (beforeId != null && insertAt < 0) throw new ZdlFormatError("move refused: target page missing");
+  const height = source.heights[slice];
+  const oldOrigin = originOf(source.heights, slice);
+  const cut = cutLive(source.strokes, source.heights, slice, null);
+  shiftLiveFrom(dest.strokes, originOf(dest.heights, insertAt) - 0.01, height);
+  dest.heights.splice(insertAt, 0, height);
+  dest.ids.splice(insertAt, 0, pageId);
+  const shift = originOf(dest.heights, insertAt) - oldOrigin;
+  for (const piece of cut.taken) {
+    piece.dy += shift;
+    dest.strokes.push(piece);
+  }
+  if (dest.ids.indexOf(pageId) < 0) throw new ZdlFormatError("dest rewrite dropped moved page");
+  return { source: appendTear(asBytes(sourceBytes), slice, cut.newIds), dest: encodeLive(dest) };
 }

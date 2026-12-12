@@ -66,7 +66,7 @@ describe("delete budget", () => {
     const del = await deletePage(db, r2, USER, PAGE_2, 200, NB_A);
     expect(del.deleted).toBe(true);
     expect(seen).not.toContain(otherHash);
-    expect(seen.length).toBe(2);
+    expect(seen.length).toBe(1);
   });
 
   it("refuses a second write while the first still holds the lock", async () => {

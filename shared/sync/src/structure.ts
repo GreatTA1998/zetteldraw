@@ -5,16 +5,7 @@
  * to avoid buffering large blobs in Worker isolate RAM.
  */
 
-import {
-  appendPageDelete,
-  encodeCompact,
-  insertSlice,
-  materializePages,
-  paperSlice,
-  readSliceIndex,
-  replayZdl,
-  type ZdlPaper,
-} from "../../zdl/dist/zdl.js";
+import { appendPageDelete, movePageLogs, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
 import { positionBetween } from "./order.js";
 import { isAbove, shownParent } from "./tree.js";
@@ -42,6 +33,7 @@ interface ReadyLog {
   rev: number;
   ids: string[];
   notebookId: string | null;
+  log: Uint8Array;
 }
 
 const CLEAR_UNDO_SQL = `cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL,
@@ -91,7 +83,8 @@ async function findLog(
   );
   for (const log of logs.rows) {
     assertLogBudget(Number(log.ink_bytes ?? 0));
-    const ids = readSliceIndex(await storage.get(log.ink_hash)).map((s) => s.id);
+    const bytes = await storage.get(log.ink_hash);
+    const ids = readSliceIndex(bytes).map((s) => s.id);
     if (ids.includes(pageId)) {
       return {
         logId: log.id,
@@ -100,6 +93,7 @@ async function findLog(
         rev: Number(log.rev),
         ids,
         notebookId: log.notebook_id,
+        log: bytes,
       };
     }
   }
@@ -132,7 +126,8 @@ async function logForNotebook(
   const log = logs.rows[0];
   if (!log) throw new NotFound("notebook log not found");
   assertLogBudget(Number(log.ink_bytes ?? 0));
-  const ids = readSliceIndex(await storage.get(log.ink_hash)).map((s) => s.id);
+  const logBytes = await storage.get(log.ink_hash);
+  const ids = readSliceIndex(logBytes).map((s) => s.id);
   return {
     logId: log.id,
     hash: log.ink_hash,
@@ -140,19 +135,19 @@ async function logForNotebook(
     rev: Number(log.rev),
     ids,
     notebookId: log.notebook_id,
+    log: logBytes,
   };
 }
 
-async function putPaper(
+async function putLog(
   tx: SqlClient,
   storage: BlobStore,
   userId: string,
   ready: ReadyLog,
-  paper: ZdlPaper,
+  out: Uint8Array,
   source: "cloud_move_dest" | "cloud_move_src" | "cloud_structure",
   now: number,
 ): Promise<{ hash: string; out: Uint8Array }> {
-  const out = encodeCompact(paper);
   const hash = await sha256Hex(out);
   await storage.put(hash, out);
   await recordLogVersionTx(tx, {
@@ -170,47 +165,6 @@ async function putPaper(
     [ready.logId, hash, out.byteLength, now],
   );
   return { hash, out };
-}
-
-async function rewriteLog(
-  tx: SqlClient,
-  storage: BlobStore,
-  userId: string,
-  ready: ReadyLog,
-  live: string[],
-  now: number,
-): Promise<string> {
-  if (live.length !== new Set(live).size || live.some((id) => !ready.ids.includes(id))) {
-    throw new BadRequest("structure write refused: page set would change");
-  }
-  if (live.length === ready.ids.length && live.every((id, i) => id === ready.ids[i])) return ready.hash;
-  const paper = replayZdl(await storage.get(ready.hash));
-  const nextPaper =
-    live.length === 0
-      ? { pageWidth: paper.pageWidth, sliceHeight: paper.sliceHeight, slices: [], strokes: [] }
-      : materializePages(paper, live);
-  const out = encodeCompact(nextPaper);
-  const ids = readSliceIndex(out).map((s) => s.id);
-  if (ids.length !== live.length || ids.some((id, i) => id !== live[i])) {
-    throw new BadRequest("structure write refused: compacted log page set mismatch");
-  }
-  const hash = await sha256Hex(out);
-  await storage.put(hash, out);
-  await recordLogVersionTx(tx, {
-    logId: ready.logId,
-    userId,
-    inkHash: ready.hash,
-    inkBytes: ready.bytes,
-    replacedByHash: hash,
-    source: "cloud_structure",
-    rev: ready.rev,
-    now,
-  });
-  await tx.query(
-    `UPDATE notebook_logs SET ink_hash = $2, ink_bytes = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
-    [ready.logId, hash, out.byteLength, now],
-  );
-  return hash;
 }
 
 async function restoreLogTx(
@@ -275,7 +229,7 @@ export async function deletePage(
     try {
       const ready = await findLog(tx, storage, scope.userId, id, notebook);
       const live = ready.ids.filter((x) => x !== id);
-      const out = appendPageDelete(await storage.get(ready.hash), id);
+      const out = appendPageDelete(ready.log, id);
       const ids = readSliceIndex(out).map((s) => s.id);
       if (ids.length !== live.length || ids.some((page, i) => page !== live[i])) {
         throw new BadRequest("structure write refused: torn log page set mismatch");
@@ -392,7 +346,12 @@ export async function reorderPage(
       await tx.query(`UPDATE live_writers SET ${CLEAR_UNDO_SQL} WHERE user_id = $1`, [scope.userId]);
       return { ok: true, page_id: id, after_id: after, order: ready.ids };
     }
-    await rewriteLog(tx, storage, scope.userId, ready, next, now);
+    const out = reorderPageLog(ready.log, id, next.indexOf(id));
+    const ids = readSliceIndex(out).map((s) => s.id);
+    if (ids.length !== next.length || ids.some((page, i) => page !== next[i])) {
+      throw new BadRequest("structure write refused: torn log page set mismatch");
+    }
+    await putLog(tx, storage, scope.userId, ready, out, "cloud_structure", now);
     await tx.query(
       `UPDATE live_writers
        SET ${CLEAR_UNDO_SQL},
@@ -430,16 +389,9 @@ export async function movePage(
     const dest = await logForNotebook(tx, storage, scope.userId, destId);
     if (before && !dest.ids.includes(before)) throw new NotFound("before page not found");
 
-    const sourcePaper = replayZdl(await storage.get(source.hash));
-    const destPaper = replayZdl(await storage.get(dest.hash));
-    const piece = paperSlice(sourcePaper, id);
-    const nextDest = insertSlice(destPaper, piece, before);
-    const left = source.ids.filter((x) => x !== id);
-    const nextSource: ZdlPaper =
-      left.length === 0 ? { ...sourcePaper, slices: [], strokes: [] } : materializePages(sourcePaper, left);
-
-    const destPut = await putPaper(tx, storage, scope.userId, dest, nextDest, "cloud_move_dest", now);
-    const sourcePut = await putPaper(tx, storage, scope.userId, source, nextSource, "cloud_move_src", now);
+    const moved = movePageLogs(source.log, dest.log, id, before);
+    const destPut = await putLog(tx, storage, scope.userId, dest, moved.dest, "cloud_move_dest", now);
+    const sourcePut = await putLog(tx, storage, scope.userId, source, moved.source, "cloud_move_src", now);
     const destIds = readSliceIndex(destPut.out).map((s) => s.id);
     const sourceIds = readSliceIndex(sourcePut.out).map((s) => s.id);
     if (!destIds.includes(id) || sourceIds.includes(id)) {

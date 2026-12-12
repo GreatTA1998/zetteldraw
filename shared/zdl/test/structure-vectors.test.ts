@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  appendPageDelete,
   encodeCompact,
-  insertSlice,
-  materializePages,
-  paperSlice,
+  movePageLogs,
   readSliceIndex,
+  reorderPageLog,
   replayZdl,
   strokesForSlice,
   type PaperStroke,
@@ -29,13 +29,16 @@ const vectors = JSON.parse(readFileSync(new URL("../testdata/structure-vectors.j
   pages: PageVector[];
 };
 
-function stroke(id: string, y: number): PaperStroke {
+function stroke(id: string, y: number, y2 = y): PaperStroke {
   return {
     id,
-    points: [{ x: 10, y, pressure: 0.5, size: 2, tiltX: 0, tiltY: 0, t: 1 }],
-    widths: [2],
+    points: [
+      { x: 10, y, pressure: 0.5, size: 2, tiltX: 0, tiltY: 0, t: 1 },
+      { x: 12, y: y2, pressure: 0.5, size: 2, tiltX: 0, tiltY: 0, t: 2 },
+    ],
+    widths: [2, 2],
     color: 0xff000000,
-    bounds: { left: 10, top: y, right: 10, bottom: y },
+    bounds: { left: 10, top: Math.min(y, y2), right: 12, bottom: Math.max(y, y2) },
     maxWidth: 2,
   };
 }
@@ -61,43 +64,43 @@ function owners(paper: ZdlPaper): Record<string, string> {
 describe("structure golden pages", () => {
   for (const vector of vectors.pages) {
     it(vector.name, () => {
-      const source = paperOf(vector.source, vector.strokes);
+      const sourceBytes = encodeCompact(paperOf(vector.source, vector.strokes));
       if (vector.op === "reorder") {
         const without = vector.source.filter((id) => id !== vector.page);
         const at = vector.before == null ? 0 : without.indexOf(vector.before);
         const next = without.slice();
-        next.splice(at, 0, vector.page);
+        next.splice(at < 0 ? next.length : at, 0, vector.page);
         const order = vector.before === vector.page ? vector.source : next;
-        const paper = order.join() === vector.source.join() ? source : materializePages(source, order);
-        const ids = readSliceIndex(encodeCompact(paper)).map((s) => s.id);
-        expect(ids).toEqual(vector.expect);
-        expect(owners(replayZdl(encodeCompact(paper)))).toEqual(
+        const out = reorderPageLog(sourceBytes, vector.page, order.indexOf(vector.page));
+        expect(readSliceIndex(out).map((s) => s.id)).toEqual(vector.expect);
+        expect(owners(replayZdl(out))).toEqual(
           Object.fromEntries(vector.expect!.map((id) => [vector.strokes[id], id])),
         );
       } else if (vector.op === "delete") {
-        const live = vector.source.filter((id) => id !== vector.page);
-        const paper =
-          live.length === 0
-            ? { pageWidth: source.pageWidth, sliceHeight: source.sliceHeight, slices: [], strokes: [] }
-            : materializePages(source, live);
-        const again = replayZdl(encodeCompact(paper));
+        const out = appendPageDelete(sourceBytes, vector.page);
+        const again = replayZdl(out);
         expect(again.slices.map((s) => s.id)).toEqual(vector.expect);
         expect(owners(again)).toEqual(
           Object.fromEntries((vector.expect ?? []).map((id) => [vector.strokes[id], id])),
         );
       } else {
-        const dest = paperOf(vector.dest ?? [], vector.strokes);
-        const piece = paperSlice(source, vector.page);
-        const nextDest = insertSlice(dest, piece, vector.before ?? null);
-        const leftIds = vector.source.filter((id) => id !== vector.page);
-        const nextSource =
-          leftIds.length === 0
-            ? { pageWidth: source.pageWidth, sliceHeight: source.sliceHeight, slices: [], strokes: [] }
-            : materializePages(source, leftIds);
-        expect(readSliceIndex(encodeCompact(nextSource)).map((s) => s.id)).toEqual(vector.expectSource);
-        expect(readSliceIndex(encodeCompact(nextDest)).map((s) => s.id)).toEqual(vector.expectDest);
-        expect(owners(replayZdl(encodeCompact(nextDest)))[vector.strokes[vector.page]]).toBe(vector.page);
+        const destBytes = encodeCompact(paperOf(vector.dest ?? [], vector.strokes));
+        const moved = movePageLogs(sourceBytes, destBytes, vector.page, vector.before ?? null);
+        expect(readSliceIndex(moved.source).map((s) => s.id)).toEqual(vector.expectSource);
+        expect(readSliceIndex(moved.dest).map((s) => s.id)).toEqual(vector.expectDest);
+        expect(owners(replayZdl(moved.dest))[vector.strokes[vector.page]]).toBe(vector.page);
+        expect(replayZdl(moved.source).slices.map((s) => s.id)).toEqual(vector.expectSource);
       }
     });
   }
+
+  it("delete tear keeps a stroke that crosses the removed page", () => {
+    const paper = paperOf(["p1", "p2"], { p1: "a", p2: "b" });
+    paper.strokes.push(stroke("cross", 790, 820));
+    const out = appendPageDelete(encodeCompact(paper), "p2");
+    const again = replayZdl(out);
+    expect(again.slices.map((s) => s.id)).toEqual(["p1"]);
+    expect(again.strokes.some((s) => s.points.some((p) => p.y < 800))).toBe(true);
+    expect(again.strokes.every((s) => s.points.every((p) => p.y <= 800))).toBe(true);
+  });
 });

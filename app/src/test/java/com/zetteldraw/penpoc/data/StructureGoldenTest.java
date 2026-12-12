@@ -87,6 +87,53 @@ public class StructureGoldenTest {
     }
 
     @Test
+    public void logMutationsMatchTheSharedVectors() throws Exception {
+        JSONArray pages = vectors.getJSONArray("pages");
+        for (int i = 0; i < pages.length(); i++) {
+            JSONObject vector = pages.getJSONObject(i);
+            NotebookPaper source = paper(vector.getJSONArray("source"), vector.getJSONObject("strokes"));
+            String op = vector.getString("op");
+            if ("delete".equals(op)) {
+                source.tearDelete(source.indexOfSliceId(vector.getString("page")));
+                assertEquals(vector.getString("name"), sliceIds(source), namesOf(vector.getJSONArray("expect")));
+            } else if ("reorder".equals(op)) {
+                String before = vector.isNull("before") ? null : vector.getString("before");
+                String page = vector.getString("page");
+                if (!page.equals(before)) {
+                    int slice = source.indexOfSliceId(page);
+                    if (before == null) source.tearMoveAfter(slice, source, source.sliceCount() - 1);
+                    else source.tearMoveBefore(slice, source, source.indexOfSliceId(before));
+                }
+                assertEquals(vector.getString("name"), sliceIds(source), namesOf(vector.getJSONArray("expect")));
+            } else {
+                NotebookPaper dest = paper(vector.getJSONArray("dest"), vector.getJSONObject("strokes"));
+                String before = vector.isNull("before") ? null : vector.getString("before");
+                int slice = source.indexOfSliceId(vector.getString("page"));
+                if (before == null) source.tearMoveAfter(slice, dest, dest.sliceCount() - 1);
+                else source.tearMoveBefore(slice, dest, dest.indexOfSliceId(before));
+                assertEquals(sliceIds(source), namesOf(vector.getJSONArray("expectSource")));
+                assertEquals(sliceIds(dest), namesOf(vector.getJSONArray("expectDest")));
+            }
+        }
+    }
+
+    private static NotebookPaper paper(JSONArray names, JSONObject strokes) throws Exception {
+        NotebookPaper paper = NotebookPaper.empty(PAGE, PAGE);
+        for (int i = 0; i < names.length(); i++) {
+            String name = names.getString(i);
+            paper.appendBlankPage(name);
+            paper.appendStroke(TestStrokes.stroke(20f, 40f + i * PAGE));
+        }
+        return paper;
+    }
+
+    private static List<String> sliceIds(NotebookPaper paper) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < paper.sliceCount(); i++) out.add(paper.sliceId(i));
+        return out;
+    }
+
+    @Test
     public void treeVectorsMatchTheApp() throws Exception {
         for (BoardRepository.NotebookInfo seed : new ArrayList<>(repo.notebooks())) {
             repo.deleteNotebook(seed.id());
