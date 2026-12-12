@@ -640,3 +640,29 @@ export function materializePages(paper: ZdlPaper, liveIds: string[]): ZdlPaper {
   }
   return { pageWidth: paper.pageWidth, sliceHeight: paper.sliceHeight, slices, strokes };
 }
+
+/** One page and the strokes that belong to it, in that page's own coordinates. */
+export function paperSlice(paper: ZdlPaper, id: string): ZdlPaper {
+  return materializePages(paper, [id]);
+}
+
+/** Insert one foreign page into dest, before `beforeId` or at the end. */
+export function insertSlice(dest: ZdlPaper, piece: ZdlPaper, beforeId: string | null): ZdlPaper {
+  if (piece.slices.length !== 1) throw new ZdlFormatError("insert refused: expected one page");
+  const slice = piece.slices[0];
+  if (dest.slices.some((s) => s.id === slice.id)) throw new ZdlFormatError(`insert refused: page ${slice.id} already present`);
+  const at = beforeId == null ? dest.slices.length : dest.slices.findIndex((s) => s.id === beforeId);
+  if (beforeId != null && at < 0) throw new ZdlFormatError("insert refused: target page missing");
+  const base = dest.slices.length === 0 ? dest : materializePages(dest, dest.slices.map((s) => s.id));
+  const origin = originOf(base.slices.map((s) => s.height), at);
+  const strokes = [
+    ...base.strokes.filter((s) => (s.points[0]?.y ?? s.bounds.top) < origin),
+    ...piece.strokes.map((s) => translateStroke(s, 0, origin)),
+    ...base.strokes
+      .filter((s) => (s.points[0]?.y ?? s.bounds.top) >= origin)
+      .map((s) => translateStroke(s, 0, slice.height)),
+  ];
+  const slices = base.slices.slice();
+  slices.splice(at, 0, slice);
+  return { pageWidth: dest.pageWidth || piece.pageWidth, sliceHeight: dest.sliceHeight || piece.sliceHeight, slices, strokes };
+}
