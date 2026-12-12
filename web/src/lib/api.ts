@@ -5,6 +5,7 @@ export interface Notebook {
   position: string | null;
   /** Null for Scratchpad and top-level notebooks. Absent on older servers. */
   parent_id?: string | null;
+  /** -1 when the notebook has a Ready log whose page count is not cached yet. */
   page_count: number;
   last_edited_at: number | null;
   updated_at: number | null;

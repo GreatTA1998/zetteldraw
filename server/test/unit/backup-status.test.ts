@@ -23,6 +23,10 @@ function fakeStorage(present: Set<string>): InkStorage {
       }
       return Buffer.from(hash);
     },
+    size: async (hash) => {
+      if (!present.has(hash)) throw new Error("missing");
+      return hash.length;
+    },
   };
 }
 

@@ -14,22 +14,55 @@ import { PAGE_ASPECT } from "@/components/page-grid";
 
 const paperCache = new Map<string, Promise<ZdlPaper>>();
 
+function replayOffThread(bytes: ArrayBuffer): Promise<ZdlPaper> {
+  if (typeof Worker === "undefined") {
+    return Promise.resolve(replayZdl(bytes));
+  }
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("../lib/zdl-replay.worker.ts", import.meta.url));
+    worker.onmessage = (event: MessageEvent<{ ok: boolean; paper?: ZdlPaper; message?: string }>) => {
+      worker.terminate();
+      if (event.data.ok && event.data.paper) resolve(event.data.paper);
+      else reject(new ZdlFormatError(event.data.message ?? "Unreadable ink log"));
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      try {
+        resolve(replayZdl(bytes));
+      } catch (err) {
+        reject(err);
+      }
+    };
+    worker.postMessage(bytes);
+  });
+}
+
+async function fetchInk(inkUrl: string): Promise<ArrayBuffer> {
+  // no-cache stores the body and revalidates with the ETag, so an unchanged log is a 304.
+  const res = await fetch(inkUrl, { cache: "no-cache" });
+  if (!res.ok) {
+    throw new Error(res.status === 404 ? "Ink log missing" : `Ink fetch failed (${res.status})`);
+  }
+  return res.arrayBuffer();
+}
+
 async function loadPaper(inkUrl: string): Promise<ZdlPaper> {
   let job = paperCache.get(inkUrl);
   if (!job) {
-    job = (async () => {
-      const res = await fetch(inkUrl, { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(res.status === 404 ? "Ink log missing" : `Ink fetch failed (${res.status})`);
-      }
-      return replayZdl(await res.arrayBuffer());
-    })().catch((err) => {
-      paperCache.delete(inkUrl);
-      throw err;
-    });
+    job = fetchInk(inkUrl)
+      .then((bytes) => replayOffThread(bytes))
+      .catch((err) => {
+        paperCache.delete(inkUrl);
+        throw err;
+      });
     paperCache.set(inkUrl, job);
   }
   return job;
+}
+
+/** Start the Ready log fetch/decode before cards ask to draw. */
+export function prefetchPaper(inkUrl: string): void {
+  void loadPaper(inkUrl).catch(() => {});
 }
 
 function drawStrokes(ctx: CanvasRenderingContext2D, strokes: PaperStroke[], scale: number) {

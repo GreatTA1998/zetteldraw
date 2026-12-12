@@ -14,6 +14,8 @@ export interface InkStorage {
   has(hash: string): Promise<boolean>;
   put(hash: string, bytes: Buffer): Promise<void>;
   get(hash: string): Promise<Buffer>;
+  /** Byte length without downloading the object. */
+  size(hash: string): Promise<number>;
 }
 
 /** Arbitrary objects by key (derived images such as thumb/<ink_hash>.png). */
@@ -136,6 +138,14 @@ export class S3InkStorage implements InkStorage, ObjectStore {
         ContentType: "application/octet-stream",
       }),
     );
+  }
+
+  async size(hash: string): Promise<number> {
+    const res = await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: inkKey(hash) }));
+    if (res.ContentLength == null) {
+      throw new Error(`missing length ${inkKey(hash)}`);
+    }
+    return res.ContentLength;
   }
 
   async get(hash: string): Promise<Buffer> {

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageInkCanvas } from "@/components/page-ink-canvas";
 import { pageLinkLabel, type Page } from "@/lib/api";
@@ -49,8 +49,23 @@ export const PageCard = memo(function PageCard({
   onOpen,
 }: CardProps) {
   const links = page.links ?? [];
+  const ref = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || compact) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setVisible(true);
+      },
+      { rootMargin: "240px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [compact]);
   return (
     <button
+      ref={ref}
       type="button"
       onClick={() => onOpen(index)}
       className={cn(
@@ -60,7 +75,7 @@ export const PageCard = memo(function PageCard({
       style={compact ? undefined : { aspectRatio: PAGE_ASPECT }}
       aria-label={`Open page ${index + 1} of ${total}`}
     >
-      {!compact && inkUrl ? (
+      {!compact && inkUrl && visible ? (
         <PageInkCanvas
           inkUrl={inkUrl}
           pageId={page.id}

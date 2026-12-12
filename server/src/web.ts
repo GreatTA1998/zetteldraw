@@ -370,12 +370,10 @@ export async function listNotebooks(
     if (!log?.ink_hash) {
       return { page_count: 0, last_edited_at: null };
     }
-    const pages = await pagesFromReadyLog(storage, log, notebookId);
-    if (!pages) {
-      return { page_count: 0, last_edited_at: null };
-    }
+    // Do not download the Ready log just to count pages. -1 means "has ink, count not cached yet".
+    const cached = sliceIndexByHash.get(log.ink_hash);
     return {
-      page_count: pages.length,
+      page_count: cached ? cached.length : -1,
       last_edited_at: log.updated_at,
     };
   };
@@ -449,12 +447,16 @@ export async function listPages(
   rawNotebookId: string,
   scope: SyncScope,
   storage?: InkStorage,
+  includeLinks = true,
 ): Promise<WebPage[]> {
   const notebookId = notebookParam(rawNotebookId);
   if (notebookId !== null) {
     await liveNotebook(pool, notebookId, scope);
   }
   const rows = await pagesIn(pool, notebookId, scope, storage);
+  if (!includeLinks) {
+    return rows.map((row) => toPage(row));
+  }
   const links = await linksForPages(
     pool,
     rows.map((r) => r.id),
@@ -580,13 +582,12 @@ export async function backupStatus(
   };
 }
 
-/** Serve Ready {@code .zdl} bytes for client canvas replay. */
-async function notebookInkBytes(
+/** Ready log hash for a notebook. Bytes are fetched only for GET. */
+async function notebookInkHash(
   pool: pg.Pool,
   rawNotebookId: string,
   scope: SyncScope,
-  storage: InkStorage,
-): Promise<Buffer> {
+): Promise<string> {
   const notebookId = rawNotebookId === SCRATCHPAD ? null : rawNotebookId;
   if (notebookId !== null) {
     if (!UUID.test(notebookId)) {
@@ -598,11 +599,7 @@ async function notebookInkBytes(
   if (!log?.ink_hash) {
     throw new NotFound("ink log not found");
   }
-  try {
-    return await storage.get(log.ink_hash);
-  } catch {
-    throw new NotFound("ink log blob missing");
-  }
+  return log.ink_hash;
 }
 
 export function registerWebRoutes(
@@ -615,9 +612,9 @@ export function registerWebRoutes(
     notebooks: await listNotebooks(pool, scopeOf(req), storage),
   }));
 
-  app.get<{ Params: { id: string } }>("/web/notebooks/:id/pages", async (req) => ({
+  app.get<{ Params: { id: string }; Querystring: { links?: string } }>("/web/notebooks/:id/pages", async (req) => ({
     notebook_id: req.params.id,
-    pages: await listPages(pool, req.params.id, scopeOf(req), storage),
+    pages: await listPages(pool, req.params.id, scopeOf(req), storage, req.query.links !== "0"),
     ink_url: `/web/notebooks/${req.params.id}/ink`,
   }));
 
@@ -626,13 +623,29 @@ export function registerWebRoutes(
   );
 
   if (storage) {
-    app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", async (req, reply) => {
-      const bytes = await notebookInkBytes(pool, req.params.id, scopeOf(req), storage);
-      return reply
-        .header("content-type", "application/octet-stream")
-        .header("cache-control", "private, max-age=60")
-        .send(bytes);
-    });
+    const sendInk = async (
+      req: { params: { id: string }; method: string; headers: { "if-none-match"?: string } },
+      reply: { header: (k: string, v: string) => unknown; code: (n: number) => { send: (b?: unknown) => unknown }; send: (b?: unknown) => unknown },
+    ) => {
+      const hash = await notebookInkHash(pool, req.params.id, scopeOf(req as never));
+      const etag = `"${hash}"`;
+      reply.header("content-type", "application/octet-stream");
+      reply.header("cache-control", "private, max-age=60");
+      reply.header("etag", etag);
+      if (req.headers["if-none-match"] === etag) {
+        return reply.code(304).send();
+      }
+      try {
+        if (req.method === "HEAD") {
+          reply.header("content-length", String(await storage.size(hash)));
+          return reply.send();
+        }
+        return reply.send(await storage.get(hash));
+      } catch {
+        throw new NotFound("ink log blob missing");
+      }
+    };
+    app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", sendInk as never);
 
     app.get("/web/backup-status", async (req) => backupStatus(pool, storage, scopeOf(req)));
 

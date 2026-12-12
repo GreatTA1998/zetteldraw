@@ -18,6 +18,9 @@ class MemoryStorage implements InkStorage {
     if (!b) throw new Error("missing " + hash);
     return b;
   }
+  async size(hash: string) {
+    return (await this.get(hash)).length;
+  }
 }
 
 function poolStub() {

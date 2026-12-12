@@ -84,6 +84,7 @@ describe("web Ready page list", () => {
         expect(h).toBe(hash);
         return bytes;
       },
+      size: async () => bytes.length,
     };
 
     const pages = await listPages(pool, notebookId, { kind: "user", userId: "u1" }, storage);
@@ -107,6 +108,22 @@ describe("web Ready page list", () => {
         if (sql.includes("FROM boards")) {
           boardQueries++;
           return { rows: [] };
+        }
+        if (sql.includes("FROM notebooks n WHERE n.id")) {
+          return {
+            rows: [
+              {
+                id: notebookId,
+                title: "art themes",
+                position: "a0",
+                parent_id: null,
+                created_at: 1,
+                updated_at: 2,
+                deleted_at: null,
+                rev: 1,
+              },
+            ],
+          };
         }
         if (sql.includes("FROM notebooks n") && sql.includes("ORDER BY n.position")) {
           return {
@@ -150,15 +167,24 @@ describe("web Ready page list", () => {
       },
     } as unknown as pg.Pool;
 
+    let gets = 0;
     const storage: InkStorage = {
       has: async () => true,
       put: async () => {},
-      get: async () => bytes,
+      get: async () => {
+        gets++;
+        return bytes;
+      },
+      size: async () => bytes.length,
     };
 
     const notebooks = await listNotebooks(pool, { kind: "user", userId: "u1" }, storage);
     const art = notebooks.find((n) => n.id === notebookId);
-    expect(art?.page_count).toBe(1);
+    expect(gets).toBe(0);
+    expect(art?.page_count).toBe(-1);
+    await listPages(pool, notebookId, { kind: "user", userId: "u1" }, storage, false);
+    const again = await listNotebooks(pool, { kind: "user", userId: "u1" }, storage);
+    expect(again.find((n) => n.id === notebookId)?.page_count).toBe(1);
     expect(art?.last_edited_at).toBe(9);
     expect(logQueries).toBeGreaterThan(0);
     expect(boardQueries).toBe(0);
@@ -204,6 +230,7 @@ describe("web Ready page list", () => {
       has: async () => true,
       put: async () => {},
       get: async () => bytes,
+      size: async () => bytes.length,
     };
 
     const places = await placesOf(pool, [pageId], { kind: "user", userId: "u1" }, storage);
