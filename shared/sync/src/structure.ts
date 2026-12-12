@@ -5,7 +5,7 @@
  * to avoid buffering large blobs in Worker isolate RAM.
  */
 
-import { appendPageDelete, movePageLogs, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
+import { movePageLogs, pageDeleteTear, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
 import { positionBetween } from "./order.js";
 import { isAbove, shownParent } from "./tree.js";
@@ -206,6 +206,25 @@ async function restoreLogTx(
   );
 }
 
+async function sha256Joined(head: Uint8Array, tail: Uint8Array): Promise<string> {
+  const Digest = (globalThis as { DigestStream?: new (algorithm: string) => {
+    digest: Promise<ArrayBuffer>;
+    getWriter(): { write(chunk: Uint8Array): Promise<void>; close(): Promise<void> };
+  } }).DigestStream;
+  if (!Digest) {
+    const out = new Uint8Array(head.byteLength + tail.byteLength);
+    out.set(head, 0);
+    out.set(tail, head.byteLength);
+    return sha256Hex(out);
+  }
+  const digest = new Digest("SHA-256");
+  const writer = digest.getWriter();
+  await writer.write(head);
+  await writer.write(tail);
+  await writer.close();
+  return [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function audit(tx: SqlClient, userId: string, kind: string, pageId: string, payload: unknown, now: number) {
   await tx.query(
     `INSERT INTO structure_ops (id, user_id, kind, page_id, payload, created_at)
@@ -229,14 +248,20 @@ export async function deletePage(
     try {
       const ready = await findLog(tx, storage, scope.userId, id, notebook);
       const live = ready.ids.filter((x) => x !== id);
-      const out = appendPageDelete(ready.log, id);
-      ready.log = out.subarray(0, 0);
-      const ids = readSliceIndex(out).map((s) => s.id);
-      if (ids.length !== live.length || ids.some((page, i) => page !== live[i])) {
+      const tear = pageDeleteTear(ready.log, id);
+      if (live.length !== ready.ids.length - 1) {
         throw new BadRequest("structure write refused: torn log page set mismatch");
       }
-      const after = await sha256Hex(out);
-      await storage.put(after, out);
+      const after = await sha256Joined(ready.log, tear);
+      if (storage.putJoined) await storage.putJoined(after, ready.log, tear);
+      else {
+        const out = new Uint8Array(ready.log.byteLength + tear.byteLength);
+        out.set(ready.log, 0);
+        out.set(tear, ready.log.byteLength);
+        await storage.put(after, out);
+      }
+      const outBytes = ready.log.byteLength + tear.byteLength;
+      ready.log = tear.subarray(0, 0);
       await recordLogVersionTx(tx, {
         logId: ready.logId,
         userId: scope.userId,
@@ -249,7 +274,7 @@ export async function deletePage(
       });
       await tx.query(
         `UPDATE notebook_logs SET ink_hash = $2, ink_bytes = $3, updated_at = $4, rev = nextval('sync_rev') WHERE id = $1`,
-        [ready.logId, after, out.byteLength, now],
+        [ready.logId, after, outBytes, now],
       );
       await tx.query(
         `UPDATE live_writers

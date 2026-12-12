@@ -90,6 +90,13 @@ export class MemoryR2Store implements BlobStore {
     return b.slice();
   }
 
+  async putJoined(hash: string, head: Uint8Array, tail: Uint8Array): Promise<"created" | "exists"> {
+    const bytes = new Uint8Array(head.byteLength + tail.byteLength);
+    bytes.set(head, 0);
+    bytes.set(tail, head.byteLength);
+    return this.put(hash, bytes);
+  }
+
   async put(hash: string, bytes: Uint8Array): Promise<"created" | "exists"> {
     this.counts.put++;
     if (this.blobs.has(hash)) return "exists";

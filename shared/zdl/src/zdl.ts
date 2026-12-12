@@ -902,7 +902,7 @@ function encodeLive(paper: LivePaper): Uint8Array {
   return out;
 }
 
-function appendTear(src: Uint8Array, slice: number, newIds: string[]): Uint8Array {
+function tearRecord(slice: number, newIds: string[]): Uint8Array {
   const idParts = newIds.map(writeIdBytes);
   const idBytes = idParts.reduce((n, part) => n + part.byteLength, 0);
   const payload = new Uint8Array(5 + 4 + idBytes);
@@ -915,11 +915,18 @@ function appendTear(src: Uint8Array, slice: number, newIds: string[]): Uint8Arra
     payload.set(part, o);
     o += part.byteLength;
   }
-  const out = new Uint8Array(src.byteLength + 5 + payload.byteLength);
+  const tear = new Uint8Array(5 + payload.byteLength);
+  tear[0] = OP_TEAR;
+  new DataView(tear.buffer).setInt32(1, payload.byteLength);
+  tear.set(payload, 5);
+  return tear;
+}
+
+function appendTear(src: Uint8Array, slice: number, newIds: string[]): Uint8Array {
+  const tear = tearRecord(slice, newIds);
+  const out = new Uint8Array(src.byteLength + tear.byteLength);
   out.set(src, 0);
-  out[src.byteLength] = OP_TEAR;
-  new DataView(out.buffer).setInt32(src.byteLength + 1, payload.byteLength);
-  out.set(payload, src.byteLength + 5);
+  out.set(tear, src.byteLength);
   return out;
 }
 
@@ -934,6 +941,16 @@ export function appendPageDelete(bytes: ArrayBuffer | Uint8Array, pageId: string
   if (slice < 0) throw new ZdlFormatError("page not found");
   const cut = cutLive(paper.strokes, paper.heights, slice, null);
   return appendTear(src, slice, cut.newIds);
+}
+
+/** Tear record only. The caller can store source bytes plus this suffix without a second full copy. */
+export function pageDeleteTear(bytes: ArrayBuffer | Uint8Array, pageId: string): Uint8Array {
+  const src = asBytes(bytes);
+  const paper = livePaper(src);
+  const slice = paper.ids.indexOf(pageId);
+  if (slice < 0) throw new ZdlFormatError("page not found");
+  const cut = cutLive(paper.strokes, paper.heights, slice, null);
+  return tearRecord(slice, cut.newIds);
 }
 
 /**
