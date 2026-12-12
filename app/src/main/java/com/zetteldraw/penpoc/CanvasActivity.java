@@ -209,6 +209,13 @@ public final class CanvasActivity extends Activity {
     private static final long LOAD_RETRY_MS = 1_000;
     private static final String TAG = "zd-canvas";
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable leasePoll = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed()) return;
+            refreshWriterLease();
+            main.postDelayed(this, 4000L);
+        }
+    };
     private final Runnable remoteChanged = this::onRemoteChange;
     /** The page list on screen, for re-laying it out when the page height changes. */
     private List<Board> currentPages;
@@ -495,6 +502,7 @@ public final class CanvasActivity extends Activity {
         inkView.resumeLive();
         refreshWriterLease();
         applySotChrome();
+        scheduleLeasePoll();
     }
 
     @Override
@@ -502,6 +510,7 @@ public final class CanvasActivity extends Activity {
         rememberOpenScroll();
         commitDeleteUndo();
         inkView.pauseLive();
+        main.removeCallbacks(leasePoll);
         super.onPause();
     }
 
@@ -3181,6 +3190,7 @@ public final class CanvasActivity extends Activity {
     private void noteSyncLease(SyncEngine.Result r) {
         SyncConfig.noteLease(this, !r.blockedAsNonWriter,
                 r.blockedAsNonWriter ? r.writerBlockMessage : "", r.sotLabel, r.sotSince);
+        refreshWriterLease();
     }
 
     /** Signed-in copy that lost the writer lease. Local library stays viewable. */
@@ -3203,14 +3213,25 @@ public final class CanvasActivity extends Activity {
             }
             return;
         }
-        String name = SyncConfig.sotLabel(this);
-        if (name.isEmpty()) {
-            name = getString(R.string.sot_unknown_device);
+        String block = SyncConfig.writerBlockMessage(this);
+        if (SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
+            sotBanner.setText(block);
+        } else {
+            String name = SyncConfig.sotLabel(this);
+            if (name.isEmpty()) {
+                name = getString(R.string.sot_unknown_device);
+            }
+            sotBanner.setText(getString(R.string.sot_read_only, name));
         }
-        sotBanner.setText(getString(R.string.sot_read_only, name));
         sotBanner.setVisibility(View.VISIBLE);
         inkView.hold(PageInkView.Hold.RESTORING);
         createPageButton.setVisibility(View.GONE);
+    }
+
+    private void scheduleLeasePoll() {
+        main.removeCallbacks(leasePoll);
+        if (!SyncConfig.load(this).enabled()) return;
+        main.postDelayed(leasePoll, 4000L);
     }
 
     private void refreshWriterLease() {
@@ -3226,7 +3247,10 @@ public final class CanvasActivity extends Activity {
                 // Freeze only when the server names a different device.
                 if (!SyncConfig.noteWriterAnswer(CanvasActivity.this, cfg.deviceId(),
                         w.optString("device_id", ""),
-                        w.optString("device_label", ""), w.optLong("claimed_at", 0L))) {
+                        w.optString("device_label", ""), w.optLong("claimed_at", 0L),
+                        w.optBoolean("handoff_open", false),
+                        w.optBoolean("transfer_prepared", false),
+                        w.optString("state", ""))) {
                     return;
                 }
                 runOnUiThread(() -> {
@@ -3457,6 +3481,9 @@ public final class CanvasActivity extends Activity {
                 long now = System.currentTimeMillis();
                 if (message == null) {
                     PrepareOutcome.markSuccess(this, now, ZettelData.repository(this).maxOutboxQueuedAt());
+                    SyncConfig.sealForHandoff(this);
+                    applySotChrome();
+                    scheduleLeasePoll();
                     finishPrepareDialog(getString(R.string.settings_prepare_transfer_done));
                 } else {
                     PrepareOutcome.markFailure(this, now, message);

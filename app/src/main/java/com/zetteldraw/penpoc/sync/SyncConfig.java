@@ -159,22 +159,41 @@ public record SyncConfig(
         return writerBlockMessage(context).isEmpty();
     }
 
+    public static final String HANDOFF_READ_ONLY = "Hand-off in progress, read-only";
+
     /**
-     * Apply a {@code GET /web/writer} answer. Freeze only when the server names
-     * a different device. An empty device id, or a failed request handled by
-     * the caller, leaves the last known lease state alone.
+     * Apply a {@code GET /web/writer} answer. Freeze when the server names a
+     * different device, when hand-off is open, when the cloud is the writer,
+     * or when this device is sealed after Prepare. An empty device id leaves
+     * the last known lease state alone.
      *
      * @return false when the answer was not explicit
      */
     public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
                                            String label, long since) {
+        return noteWriterAnswer(context, thisDeviceId, liveDeviceId, label, since, false, false, "");
+    }
+
+    public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
+                                           String label, long since, boolean handoffOpen,
+                                           boolean prepared, String state) {
         if (thisDeviceId == null || thisDeviceId.isEmpty()
                 || liveDeviceId == null || liveDeviceId.isEmpty()) {
             return false;
         }
-        boolean live = thisDeviceId.equals(liveDeviceId);
-        noteLease(context, live, live ? "" : "This device is not the live writer.", label, since);
+        boolean sealed = handoffOpen || prepared
+                || "cloud".equals(liveDeviceId)
+                || "handoff_open".equals(state)
+                || "cloud_live".equals(state);
+        boolean live = thisDeviceId.equals(liveDeviceId) && !sealed;
+        String block = live ? "" : (sealed ? HANDOFF_READ_ONLY : "This device is not the live writer.");
+        noteLease(context, live, block, label, since);
         return true;
+    }
+
+    /** Local seal immediately after Prepare succeeds, before the next lease poll. */
+    public static void sealForHandoff(Context context) {
+        noteLease(context, false, HANDOFF_READ_ONLY, sotLabel(context), sotSince(context));
     }
 
     public static String sotLabel(Context context) {

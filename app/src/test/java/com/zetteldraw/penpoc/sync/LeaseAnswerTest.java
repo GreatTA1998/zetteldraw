@@ -54,4 +54,27 @@ public class LeaseAnswerTest {
         assertTrue(SyncConfig.liveWriter(ctx));
         assertTrue(SyncConfig.writerBlockMessage(ctx).isEmpty());
     }
+
+    @Test
+    public void handoffOpenFreezesEvenWhenDeviceIdStillMatches() {
+        var ctx = ApplicationProvider.getApplicationContext();
+        SyncConfig.noteLease(ctx, true, "", "GoColor7_2", 1L);
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 2L,
+                true, true, "handoff_open"));
+        assertFalse(SyncConfig.liveWriter(ctx));
+        assertTrue(SyncConfig.HANDOFF_READ_ONLY.equals(SyncConfig.writerBlockMessage(ctx)));
+    }
+
+    @Test
+    public void preparedSealBlocksDrawingUntilTheServerClearsIt() {
+        var ctx = ApplicationProvider.getApplicationContext();
+        SyncConfig.sealForHandoff(ctx);
+        assertFalse(SyncConfig.liveWriter(ctx));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 3L,
+                false, true, "live"));
+        assertFalse(SyncConfig.liveWriter(ctx));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 4L,
+                false, false, "live"));
+        assertTrue(SyncConfig.liveWriter(ctx));
+    }
 }

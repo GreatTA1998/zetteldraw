@@ -181,8 +181,10 @@ export async function getWriterStatus(
       "Cloud is the live writer. Devices are read-only until Hand back.", true);
   }
   if (open) {
+    // Older APKs freeze only when device_id differs from this device. Keep the
+    // cloud id here so a hand-off that left writer_kind=device still read-only.
     return statusOf("handoff_open", row, backupReady, true, false,
-      "Hand off is open. Install the app on the new device, sign in with the same Google account, and wait for sync.", false);
+      "Hand off is open. Install the app on the new device, sign in with the same Google account, and wait for sync.", true);
   }
   const prepared = row.transfer_prepared_at != null;
   const lostAck = row.lost_device_ack_at != null;
@@ -366,6 +368,16 @@ export async function assertCanPush(
     throw new NotLiveWriter("This device is not the live writer. Prepare transfer, then Hand off on the web.");
   }
   await sql`UPDATE live_writers SET last_seen_at = ${now} WHERE user_id = ${userId}`;
+}
+
+/** A mutating device push drops the Prepare seal so Hand off cannot freeze a stale snapshot. */
+export async function dropPreparedOnEdit(sql: Sql, userId: string, deviceId: string): Promise<void> {
+  await sql`
+    UPDATE live_writers
+    SET transfer_prepared_at = NULL, lost_device_ack_at = NULL
+    WHERE user_id = ${userId} AND device_id = ${deviceId}
+      AND COALESCE(writer_kind, 'device') <> 'cloud'
+      AND transfer_prepared_at IS NOT NULL`;
 }
 
 export async function assertCloudLive(sql: Sql, userId: string, now = Date.now()): Promise<void> {

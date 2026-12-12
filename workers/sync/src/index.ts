@@ -24,6 +24,7 @@ import {
   NotLiveWriter,
   ackLostDevice,
   assertCanPush,
+  dropPreparedOnEdit,
   cancelHandOff,
   claimWriter,
   ensureCloudWriter,
@@ -305,8 +306,9 @@ export default {
           return finish(json({ error: "bad_request", message: "schema_version mismatch" }, 400));
         }
         await assertCanPush(sql, uid, body.device_id || "");
-        const results = await pushMeta(sql, ink, body, { kind: "user", userId: uid }, true);
-        return finish(json({ schema_version: SCHEMA_VERSION, results }));
+        const pushed = await pushMeta(sql, ink, body, { kind: "user", userId: uid }, true);
+        if (pushed.mutated) await dropPreparedOnEdit(sql, uid, body.device_id || "");
+        return finish(json({ schema_version: SCHEMA_VERSION, results: pushed.results }));
       }
 
       if (request.method === "GET" && path === "/sync/pull") {

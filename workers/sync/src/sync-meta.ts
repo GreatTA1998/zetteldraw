@@ -344,7 +344,8 @@ async function pushEntityGroup<TExisting extends { id: string; rev: number }, TI
   cols: readonly string[],
   rows: TIncoming[],
   resolve: (existing: TExisting | null, incoming: TIncoming) => Decision<TExisting>,
-  blobMissing?: (row: TIncoming) => boolean,
+  blobMissing: ((row: TIncoming) => boolean) | undefined,
+  touch: { mutated: boolean },
 ): Promise<void> {
   for (const incoming of rows) {
     if (blobMissing?.(incoming)) {
@@ -370,6 +371,7 @@ async function pushEntityGroup<TExisting extends { id: string; rev: number }, TI
     const decision = resolve(existing, incoming);
     const rev = await applyDecision(tx, table, cols, existing, decision, userId);
     if (decision.write || !existing) await stampOwnership(tx, table, incoming.id, userId);
+    if (decision.write || decision.restamp || decision.copy) touch.mutated = true;
     results.push({ entity, id: incoming.id, status: decision.status, rev });
   }
 }
@@ -387,7 +389,7 @@ async function loadPullRows<T>(
   );
 }
 
-export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope: SyncScope, liveDevice = false): Promise<PushResult[]> {
+export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope: SyncScope, liveDevice = false): Promise<{ results: PushResult[]; mutated: boolean }> {
   for (const [hash, b64] of Object.entries(body.blobs)) {
     const bytes = b64ToBytes(b64);
     if ((await sha256Hex(bytes)) !== hash) throw new BadRequest(`blob ${hash} does not match its sha256`);
@@ -403,6 +405,7 @@ export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope:
   }
 
   const results: PushResult[] = [];
+  const touch = { mutated: false };
   const userId = scope.userId;
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${PUSH_LOCK})`;
@@ -417,6 +420,8 @@ export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope:
       NOTEBOOK_COLS,
       body.notebooks,
       (e, i) => resolveNotebook(e, i),
+      undefined,
+      touch,
     );
     await pushEntityGroup<LogRow, (typeof body.logs)[number]>(
       tx,
@@ -428,6 +433,7 @@ export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope:
       body.logs,
       (e, i) => resolveLog(e, i, () => crypto.randomUUID(), liveDevice),
       inkBlobMissing,
+      touch,
     );
     await pushEntityGroup<LinkRow, (typeof body.links)[number]>(
       tx,
@@ -438,9 +444,11 @@ export async function pushMeta(sql: Sql, store: InkStore, body: PushBody, scope:
       LINK_COLS,
       body.links,
       (e, i) => resolveLink(e, i),
+      undefined,
+      touch,
     );
   });
-  return results;
+  return { results, mutated: touch.mutated };
 }
 
 export async function logHeads(sql: Sql, scope: SyncScope): Promise<LogHead[]> {

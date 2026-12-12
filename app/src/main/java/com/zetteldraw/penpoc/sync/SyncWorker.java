@@ -55,7 +55,17 @@ public final class SyncWorker extends Worker {
                 LaunchLog.mark("sync frozen: not live writer — " + r.writerBlockMessage);
                 return Result.success();
             }
-            SyncConfig.noteLease(getApplicationContext(), true, "", r.sotLabel, r.sotSince);
+            try {
+                org.json.JSONObject w = client.writerStatus();
+                SyncConfig.noteWriterAnswer(getApplicationContext(), config.deviceId(),
+                        w.optString("device_id", ""),
+                        w.optString("device_label", ""), w.optLong("claimed_at", 0L),
+                        w.optBoolean("handoff_open", false),
+                        w.optBoolean("transfer_prepared", false),
+                        w.optString("state", ""));
+            } catch (Exception ignored) {
+                // Keep the last lease if the status read fails after a finished sync.
+            }
             SyncConfig.clearSessionExpired(getApplicationContext());
             String detail = "pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
                     + (r.restoredFromCloud ? " (cloud seed)" : "");
