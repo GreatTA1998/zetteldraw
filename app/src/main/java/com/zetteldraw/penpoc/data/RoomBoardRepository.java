@@ -1055,32 +1055,27 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return sheetStore.localInkLogHash(sheetId);
     }
 
-    public boolean openSheetForConverge(String notebookId) {
-        if (isSheetReady(notebookId)) return true;
-        return ensureSheet(notebookId, knownPageWidth, knownPageHeight > 0 ? knownPageHeight : 800);
+    public InkFileStore inkFiles() { return ink; }
+    public byte[] localLogBytes(String sheetId) {
+        try { return ink.readLog(sheetId); } catch (IOException e) { return null; }
     }
-
-    public java.util.List<String> diskPageIds(String sheetId) {
-        try {
-            byte[] bytes = ink.readLog(sheetId);
-            if (bytes == null || bytes.length == 0) return null;
-            NotebookPaper paper = NotebookPaper.replay(bytes);
-            ArrayList<String> ids = new ArrayList<>(paper.sliceCount());
-            for (int i = 0; i < paper.sliceCount(); i++) ids.add(paper.sliceId(i));
-            return ids;
-        } catch (IOException | RuntimeException e) {
-            return null;
+    public NotebookPaper snapshotOpenBase(String sheetId, int length, String hash) {
+        synchronized (lock) {
+            InkSheetStore.OpenSheet sheet = sheetStore.get(sheetId);
+            if (sheet == null || !sheet.ready || sheet.paper == null || !sheet.paper.logIs(length, hash)) return null;
+            return sheet.paper.snapshotForCompact();
         }
     }
-
-    public void awaitInkWrites() throws IOException {
-        if (writer instanceof java.util.concurrent.ExecutorService service) {
-            try {
-                service.submit(() -> { }).get(2, java.util.concurrent.TimeUnit.MINUTES);
-            } catch (Exception e) {
-                throw new IOException("ink writer did not finish", e);
-            }
+    public void installConverged(NotebookLogEntity head, String baseHash, File sidecar, String hash, long bytes) throws IOException {
+        synchronized (lock) {
+            sheetStore.adoptConvergedLocked(head.id, baseHash, sidecar, hash);
+            head.inkHash = hash;
+            head.inkBytes = bytes;
+            db.runInTransaction(() -> { dao.upsertNotebookLog(head); queueLocked(OutboxEntry.LOG, head.id, OutboxEntry.UPSERT); });
         }
+    }
+    public void tombstoneDeletedLinks(List<String> pageIds) {
+        synchronized (lock) { for (String id : pageIds) tombstoneLinksTouchingLocked(id); }
     }
 
     private record LogSnap(String id, String inkHash, long inkBytes, long rev, File file, String label) {}

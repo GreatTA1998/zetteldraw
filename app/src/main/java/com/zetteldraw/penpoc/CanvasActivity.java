@@ -3229,7 +3229,8 @@ public final class CanvasActivity extends Activity {
             return;
         }
         String block = SyncConfig.writerBlockMessage(this);
-        if (SyncConfig.HANDOFF_READ_ONLY.equals(block) || SyncConfig.HANDOFF_FINISHING.equals(block)) {
+        if (SyncConfig.HANDOFF_READ_ONLY.equals(block) || SyncConfig.HANDOFF_FINISHING.equals(block)
+                || (block != null && block.startsWith("Can't apply the web page edits:"))) {
             sotBanner.setText(block);
         } else {
             String name = SyncConfig.sotLabel(this);

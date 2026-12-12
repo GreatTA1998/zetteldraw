@@ -585,12 +585,12 @@ public final class NotebookPaper {
     }
 
     /** Drop fat history so it can GC before a compacted rewrite. */
-    void releaseHistory() {
+    public void releaseHistory() {
         log = headerBytes();
     }
 
     /** Structural Compact snapshot: shared strokes, header-only log (no fat copy). */
-    NotebookPaper snapshotForCompact() {
+    public NotebookPaper snapshotForCompact() {
         NotebookPaper copy = new NotebookPaper(pageWidth, sliceHeight, headerBytes());
         copy.heights.addAll(heights);
         copy.sliceIds.addAll(sliceIds);
@@ -621,11 +621,11 @@ public final class NotebookPaper {
     }
 
     /** True when the log is exactly {@code length} bytes hashing to {@code sha256} — without copying it. */
-    boolean logIs(int length, String sha256) {
+    public boolean logIs(int length, String sha256) {
         return log.length == length && InkFileStore.sha256(log).equals(sha256);
     }
 
-    int logLength() {
+    public int logLength() {
         return log.length;
     }
 

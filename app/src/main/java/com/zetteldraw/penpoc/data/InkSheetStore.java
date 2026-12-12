@@ -842,6 +842,26 @@ public final class InkSheetStore {
         deps.queueLogUpsert(copy.id);
     }
 
+    void adoptConvergedLocked(String sheetId, String baseHash, File sidecar, String sidecarHash) throws IOException {
+        File live = deps.ink().logFile(sheetId);
+        String now = live.isFile() ? InkFileStore.sha256File(live) : null;
+        ArrayList<Runnable> mirrors = new ArrayList<>();
+        if (!sidecarHash.equals(now)) {
+            if (now != null && !now.equals(baseHash)) shelfLosingLocalLogLocked(sheetId, deps.dao().notebookLog(sheetId), sheets.get(sheetId), mirrors);
+            deps.ink().commitTo(sidecar, live);
+        }
+        byte[] bytes = deps.ink().readLog(sheetId);
+        OpenSheet open = sheets.get(sheetId);
+        if (open != null && open.ready) {
+            open.paper = NotebookPaper.replay(bytes);
+            open.flushed = bytes == null ? 0 : bytes.length;
+            open.generation++;
+            deps.bindPaperToBoards(sheetId, open.paper);
+        }
+        mirrors.add(() -> deps.mirrorLog(sheetId, bytes));
+        for (Runnable op : mirrors) op.run();
+    }
+
     /**
      * Exception shelf for Ready: keep the losing local primary {@code .zdl} as a
      * hidden {@code conflict_of} copy before remote replaces the primary. Mirrors

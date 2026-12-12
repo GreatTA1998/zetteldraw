@@ -297,7 +297,7 @@ public final class SyncClient {
                     .put("device_id", deviceId)
                     .put("device_label", deviceLabel == null ? "" : deviceLabel)
                     .put("synced_rev", Math.max(0L, syncedRev))
-                    .put("page_order", 1);
+                    .put("page_order", 2);
             if (pageOrderRev != null) {
                 body.put("page_order_rev", pageOrderRev.longValue());
             }

@@ -31,6 +31,14 @@ public class InkFileStore {
         return new File(dir, sheetId + ".zdl");
     }
 
+    public File sidecar(String sheetId) { return new File(dir, sheetId + ".converge.tmp"); }
+    public File manifestFile() { return new File(dir, "converge.json"); }
+    public void dropConvergeTemps() {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File file : files) if (file.getName().endsWith(".converge.tmp")) file.delete();
+    }
+
     /** Writes and fsyncs {@code <id>.<tag>.tmp}; nothing is visible until {@link #commitTo}. */
     public File stage(String id, String tag, byte[] bytes) throws IOException {
         File tmp = new File(dir, id + "." + tag + ".tmp");
