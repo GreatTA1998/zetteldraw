@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Page } from "./api";
 import {
@@ -87,15 +88,19 @@ describe("write queue", () => {
     expect(notebookOf(next, "a")).toBe("other");
   });
 
-  it("does not invent a destination list that was never loaded", () => {
+  it("puts the moved page on a destination that was not open yet", () => {
     const base: View = { pages: { scratchpad: [a, b] }, undo: null };
     const next = applyOp(base, { kind: "move", pageId: "b", to: "other" });
     expect(next.pages.scratchpad.map((item) => item.id)).toEqual(["a"]);
-    expect(next.pages.other).toBeUndefined();
+    expect(next.pages.other.map((item) => item.id)).toEqual(["b"]);
   });
 
   it("names the destination in the move confirmation", () => {
     expect(movedPagesToast(1, "Dest journal")).toBe("Moved 1 page to Dest journal");
     expect(movedPagesToast(2, "Dest journal")).toBe("Moved 2 pages to Dest journal");
+    const overview = readFileSync(new URL("../components/overview.tsx", import.meta.url), "utf8");
+    expect(overview).toContain("Deleted. Sync to apply.");
+    expect(overview).toContain("Sync to apply.");
+    expect(overview).toContain("Not synced");
   });
 });

@@ -31,13 +31,13 @@ function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): Page
 }
 
 /** Page order is the engine slice order. The server returns the log, not the pages. */
-export async function loadPages(notebookId: string, withLinks: boolean): Promise<LogPages> {
+export async function loadPages(notebookId: string, withLinks: boolean, view = true): Promise<LogPages> {
   const gen = paperGeneration();
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
   const inkUrl = notebookInkUrl(notebookId, log.rev);
   expectInk(inkUrl, log.ink_bytes, log.ink_hash);
-  const ink = await loadPaper(inkUrl, gen);
-  if (typeof document !== "undefined") {
+  const ink = await loadPaper(inkUrl, gen, view);
+  if (view && typeof document !== "undefined") {
     document.documentElement.dataset.paperDigest = ink.digest;
     document.documentElement.dataset.paperPages = String(ink.pageIds.length);
   }

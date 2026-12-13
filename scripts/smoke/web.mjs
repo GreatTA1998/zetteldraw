@@ -337,6 +337,14 @@ async function main() {
     if (!pageIds(await inkBytes(dest.id)).includes(page.id)) throw new Error("move did not land");
     await movePage(dest.id, host.id, page.id);
   });
+  await step("move across notebooks", async () => {
+    execFileSync("node", [join(dirname(fileURLToPath(import.meta.url)), "move.mjs")], {
+      stdio: "inherit",
+      env: { ...process.env, ZD_SMOKE_ORIGIN: origin, ZD_SMOKE_COOKIE: `zd_token=${token}`, ZD_SMOKE_NOTEBOOK: host.id, ZD_SMOKE_OTHER: dest.id },
+    });
+    await movePage(dest.id, host.id, page.id);
+    if (!pageIds(await inkBytes(host.id)).includes(page.id)) throw new Error("moved page was not restored");
+  });
   await step("reorder", async () => {
     const order = pageIds(await inkBytes(host.id));
     if (order.length > 1) await rewrite(host.id, ["reorder", order[0], ""]);

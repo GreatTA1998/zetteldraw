@@ -33,16 +33,16 @@ export function forgetPaper(inkUrl: string): void {
 }
 
 /** One engine replay per notebook ink URL. A stale URL does not cancel the current open. */
-export function loadPaper(inkUrl: string, gen = paperGen): Promise<PageInk> {
-  if (gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
-  if (paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
-  paperUrl = inkUrl;
+export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<PageInk> {
+  if (hold && gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
+  if (hold && paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
+  if (hold) paperUrl = inkUrl;
   let job = paperCache.get(inkUrl);
   if (!job) {
     const expect = inkExpect.get(inkUrl);
     job = (expect ? readInk(inkUrl, expect.bytes, expect.hash) : Promise.reject(new Error("Ink log incomplete")))
       .then(async (bytes) => {
-        if (gen !== paperGen || paperUrl !== inkUrl) throw new Error("Notebook open cancelled");
+        if (hold && (gen !== paperGen || paperUrl !== inkUrl)) throw new Error("Notebook open cancelled");
         const engine = openEngine("teavm");
         try {
           return await engine.open(bytes);

@@ -34,12 +34,12 @@ export function applyOp(view: View, op: WriteOp): View {
     const from = notebookOf(view, op.pageId);
     if (!from || from === op.to) return view;
     const page = view.pages[from].find((item) => item.id === op.pageId)!;
-    const dest = view.pages[op.to];
+    const dest = view.pages[op.to] ?? [];
     return {
       pages: {
         ...view.pages,
         [from]: view.pages[from].filter((item) => item.id !== op.pageId),
-        ...(dest ? { [op.to]: [...dest, page] } : {}),
+        [op.to]: [...dest, page],
       },
       undo: null,
     };
