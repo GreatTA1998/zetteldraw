@@ -3148,9 +3148,7 @@ public final class CanvasActivity extends Activity {
         UiExecutors.loader.execute(() -> {
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                SyncEngine.Result r = new SyncEngine(
-                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis)
+                SyncEngine.Result r = syncEngine(cfg, store)
                         .run(line -> runOnUiThread(() -> {
                             if (!isDestroyed()) {
                                 showRestoreProgress(prefix + line);
@@ -3207,6 +3205,11 @@ public final class CanvasActivity extends Activity {
     /** One DB flag: signed-in restore until first full seed. */
     private boolean restoreFrozen() {
         return repository.isRestoring();
+    }
+
+    private SyncEngine syncEngine(SyncConfig cfg, SyncStore store) {
+        return new SyncEngine(store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                cfg, System::currentTimeMillis);
     }
 
     private void noteSyncLease(SyncEngine.Result r) {
@@ -3267,9 +3270,7 @@ public final class CanvasActivity extends Activity {
         UiExecutors.loader.execute(() -> {
             try {
                 SyncConfig cfg = SyncConfig.load(this);
-                SyncEngine.Result r = new SyncEngine(
-                        ZettelData.repository(this), new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis).claimFromUser();
+                SyncEngine.Result r = syncEngine(cfg, ZettelData.repository(this)).claimFromUser();
                 noteSyncLease(r);
                 runOnUiThread(() -> {
                     if (!isDestroyed()) {
@@ -3503,9 +3504,7 @@ public final class CanvasActivity extends Activity {
                 SyncStore store = ZettelData.repository(this);
                 PrepareGate.heal(store, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
                 store.ensureUnsyncedQueued();
-                SyncEngine.Result r = new SyncEngine(store,
-                        new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION), cfg,
-                        System::currentTimeMillis).prepareTransfer(line -> runOnUiThread(() -> {
+                SyncEngine.Result r = syncEngine(cfg, store).prepareTransfer(line -> runOnUiThread(() -> {
                             if (!isDestroyed() && prepareDialogLine != null && line != null) {
                                 prepareDialogLine.setText(line);
                             }
@@ -3534,6 +3533,7 @@ public final class CanvasActivity extends Activity {
                     return;
                 }
                 if (needReauth) {
+                    refreshWriterLease();
                     finishPrepareDialog(message);
                     beginGoogleSignIn(null, statusLine, null);
                     return;
@@ -3541,7 +3541,6 @@ public final class CanvasActivity extends Activity {
                 long now = System.currentTimeMillis();
                 if (message == null) {
                     PrepareOutcome.markSuccess(this, now, ZettelData.repository(this).maxOutboxQueuedAt());
-                    SyncConfig.sealForHandoff(this);
                     applySotChrome();
                     refreshWriterLease();
                     scheduleLeasePoll();

@@ -80,7 +80,7 @@ public final class SyncEngine {
     }
 
     public Result run() throws IOException {
-        return run(null);
+        return run(null, false);
     }
 
     /** {@code onProgress} may run off the main thread (restore / Settings chip). */
@@ -355,8 +355,6 @@ public final class SyncEngine {
                     if (w.optBoolean("handoff_open", false) || "handoff_open".equals(w.optString("state", ""))) {
                         result.blockedAsNonWriter = true;
                         result.writerBlockMessage = SyncConfig.CLAIM_READY;
-                        result.sotLabel = w.optString("device_label", "");
-                        result.sotSince = w.optLong("claimed_at", 0L);
                         return false;
                     }
                 } catch (IOException e) {

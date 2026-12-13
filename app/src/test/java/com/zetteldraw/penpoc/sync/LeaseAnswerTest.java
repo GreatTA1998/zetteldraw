@@ -20,7 +20,7 @@ public class LeaseAnswerTest {
     public void emptyWriterIdKeepsLastLiveState() {
         var ctx = ApplicationProvider.getApplicationContext();
         SyncConfig.noteLease(ctx, true, "", "GoColor7_2", 1_704_067_200_000L);
-        assertFalse(SyncConfig.noteWriterAnswer(ctx, "device-live", "", "GoColor7_2", 1L));
+        assertFalse(SyncConfig.noteWriterAnswer(ctx, "device-live", "", "GoColor7_2", 1L, false, false, ""));
         assertTrue(SyncConfig.liveWriter(ctx));
         assertTrue(SyncConfig.writerBlockMessage(ctx).isEmpty());
     }
@@ -29,9 +29,9 @@ public class LeaseAnswerTest {
     public void otherDeviceIdIsAnExplicitFreeze() {
         var ctx = ApplicationProvider.getApplicationContext();
         SyncConfig.noteLease(ctx, true, "", "GoColor7_2", 1_704_067_200_000L);
-        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-play", "device-live", "GoColor7_2", 9L));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-play", "device-live", "GoColor7_2", 9L, false, false, ""));
         assertFalse(SyncConfig.liveWriter(ctx));
-        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "cloud", "Cloud", 10L));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "cloud", "Cloud", 10L, false, false, ""));
         assertFalse(SyncConfig.liveWriter(ctx));
         assertFalse(SyncConfig.writerBlockMessage(ctx).isEmpty());
     }
@@ -50,7 +50,7 @@ public class LeaseAnswerTest {
     public void matchingDeviceIdClearsAStaleBlock() {
         var ctx = ApplicationProvider.getApplicationContext();
         SyncConfig.noteLease(ctx, false, "not live", "GoColor7_2", 1L);
-        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 2L));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 2L, false, false, ""));
         assertTrue(SyncConfig.liveWriter(ctx));
         assertTrue(SyncConfig.writerBlockMessage(ctx).isEmpty());
     }

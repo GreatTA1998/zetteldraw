@@ -22,16 +22,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -43,7 +34,7 @@ public class PrepareDrainTest {
     public TemporaryFolder tmp = new TemporaryFolder();
 
     private Device device;
-    private TinyServer server;
+    private TinyHttp server;
 
     @Before
     public void setUp() throws Exception {
@@ -68,7 +59,7 @@ public class PrepareDrainTest {
     public void onePrepareDrainsAPushThatAppliedNothingTheFirstTime() throws Exception {
         AtomicInteger pushes = new AtomicInteger();
         AtomicInteger seals = new AtomicInteger();
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/pull")) {
                 pulls.incrementAndGet();
             }
@@ -98,7 +89,7 @@ public class PrepareDrainTest {
         AtomicInteger blobs = new AtomicInteger();
         AtomicInteger seals = new AtomicInteger();
         java.util.Map<String, JSONObject> serverLogs = new java.util.concurrent.ConcurrentHashMap<>();
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/blob")) {
                 blobs.incrementAndGet();
             }
@@ -155,7 +146,7 @@ public class PrepareDrainTest {
         AtomicInteger blobPuts = new AtomicInteger();
         AtomicInteger seals = new AtomicInteger();
         java.util.Map<String, JSONObject> serverLogs = new java.util.concurrent.ConcurrentHashMap<>();
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/blob/")) {
                 blobPuts.incrementAndGet();
                 return "{\"ok\":true}";
@@ -179,7 +170,7 @@ public class PrepareDrainTest {
                 int n = seals.incrementAndGet();
                 if (n == 2) {
                     // Simulate dirty cloud: DB log-heads matched, R2 missing the blob on first seal.
-                    return new TinyServer.Response(400, new JSONObject()
+                    return new TinyHttp.Response(400, new JSONObject()
                             .put("error", "missing_blobs")
                             .put("message", "1 ink blob missing from storage")
                             .put("missing_hashes", new JSONArray().put(target.inkHash()))
@@ -202,7 +193,7 @@ public class PrepareDrainTest {
         AtomicInteger pullAttempts = new AtomicInteger();
         AtomicInteger commits = new AtomicInteger();
         java.util.List<Long> sentSyncedRevs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/claim-writer")) {
                 long syncedRev = new JSONObject(body).optLong("synced_rev", 0L);
                 sentSyncedRevs.add(syncedRev);
@@ -214,7 +205,7 @@ public class PrepareDrainTest {
             }
             if (path.startsWith("/sync/pull")) {
                 if (pullAttempts.incrementAndGet() == 1) {
-                    return new TinyServer.Response(503, "{\"error\":\"transient\"}");
+                    return new TinyHttp.Response(503, "{\"error\":\"transient\"}");
                 }
                 return "{\"cursor\":7,\"has_more\":false,\"notebooks\":[],\"boards\":[],"
                         + "\"logs\":[],\"links\":[],\"blobs\":{}}";
@@ -244,9 +235,9 @@ public class PrepareDrainTest {
         AtomicInteger blobs = new AtomicInteger();
         AtomicInteger pushes = new AtomicInteger();
         AtomicInteger seals = new AtomicInteger();
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/claim-writer")) {
-                return new TinyServer.Response(403,
+                return new TinyHttp.Response(403,
                         "{\"error\":\"not_live_writer\",\"message\":\"other device live\",\"sot_label\":\"BooxA\",\"sot_since\":42}");
             }
             if (path.startsWith("/sync/blob")) blobs.incrementAndGet();
@@ -266,7 +257,7 @@ public class PrepareDrainTest {
     @Test
     public void handoffTakeStillPullsBeforeItPushes() throws Exception {
         AtomicInteger seals = new AtomicInteger();
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/claim-writer")) {
                 return claims.incrementAndGet() == 1
                         ? "{\"ok\":true,\"status\":\"claimed\"}"
@@ -294,7 +285,7 @@ public class PrepareDrainTest {
     @Test
     public void stuckOutboxFailsWithTheRemainingCountAndDoesNotSeal() throws Exception {
         AtomicInteger seals = new AtomicInteger();
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/push")) {
                 return "{\"results\":[]}";
             }
@@ -321,7 +312,7 @@ public class PrepareDrainTest {
     public void cancelBeforeSealDoesNotCallPrepareTransfer() throws Exception {
         AtomicInteger seals = new AtomicInteger();
         AtomicBoolean cancel = new AtomicBoolean(false);
-        server = new TinyServer((path, body) -> {
+        server = new TinyHttp((path, body) -> {
             if (path.startsWith("/sync/push")) {
                 cancel.set(true);
                 return applied(body);
@@ -398,81 +389,6 @@ public class PrepareDrainTest {
                     .put("id", rows.getJSONObject(i).getString("id"))
                     .put("status", "applied")
                     .put("rev", 1));
-        }
-    }
-
-    private interface Handler {
-        Object respond(String path, String body) throws Exception;
-    }
-
-    private static final class TinyServer implements AutoCloseable {
-        record Response(int code, String body) {}
-
-        private final ServerSocket socket;
-        private final Thread thread;
-
-        TinyServer(Handler handler) throws IOException {
-            socket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
-            thread = new Thread(() -> {
-                while (!socket.isClosed()) {
-                    try (Socket client = socket.accept()) {
-                        BufferedInputStream in = new BufferedInputStream(client.getInputStream());
-                        String requestLine = readLine(in);
-                        int length = 0;
-                        String line;
-                        while (!(line = readLine(in)).isEmpty()) {
-                            if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) {
-                                length = Integer.parseInt(line.substring(15).trim());
-                            }
-                        }
-                        ByteArrayOutputStream raw = new ByteArrayOutputStream();
-                        for (int i = 0; i < length; i++) {
-                            raw.write(in.read());
-                        }
-                        String path = requestLine.split(" ")[1];
-                        Object res = handler.respond(path, raw.toString(StandardCharsets.UTF_8));
-                        Response r = res instanceof Response ? (Response) res : new Response(200, String.valueOf(res));
-                        byte[] bytes = r.body.getBytes(StandardCharsets.UTF_8);
-                        OutputStream out = client.getOutputStream();
-                        String status = r.code == 200 ? "200 OK" : r.code == 400 ? "400 Bad Request"
-                                : r.code == 403 ? "403 Forbidden" : r.code + " Error";
-                        out.write(("HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
-                                + bytes.length + "\r\nConnection: close\r\n\r\n")
-                                .getBytes(StandardCharsets.UTF_8));
-                        out.write(bytes);
-                        out.flush();
-                    } catch (Exception e) {
-                        if (!socket.isClosed()) {
-                            e.printStackTrace();
-                        }
-                    }
-                }
-            }, "prepare-drain-tiny");
-            thread.setDaemon(true);
-            thread.start();
-        }
-
-        int port() {
-            return socket.getLocalPort();
-        }
-
-        private static String readLine(InputStream in) throws IOException {
-            StringBuilder line = new StringBuilder();
-            int c;
-            while ((c = in.read()) != -1 && c != '\n') {
-                if (c != '\r') {
-                    line.append((char) c);
-                }
-            }
-            return line.toString();
-        }
-
-        @Override
-        public void close() {
-            try {
-                socket.close();
-            } catch (IOException ignored) {
-            }
         }
     }
 }

@@ -174,11 +174,6 @@ public record SyncConfig(
      * @return false when the answer was not explicit
      */
     public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
-                                           String label, long since) {
-        return noteWriterAnswer(context, thisDeviceId, liveDeviceId, label, since, false, false, "");
-    }
-
-    public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
                                            String label, long since, boolean handoffOpen,
                                            boolean prepared, String state) {
         if (thisDeviceId == null || thisDeviceId.isEmpty()
