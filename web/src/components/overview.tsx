@@ -141,7 +141,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
   const writing = useRef(false);
   const [writeBusy, setWriteBusy] = useState(false);
-  const [pending, setPending] = useState(0);
   const writeGen = useRef(0);
   const { mutate } = useSWRConfig();
   const queue = useRef<WriteOp[]>([]);
@@ -329,10 +328,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       currentRev: now.pages[0]?.rev ?? (baseRev < 0 ? baseRev : -2),
     });
     if (!decision.ok) throw new ApiError(409, decision.reason);
+    const destNow = op.kind === "move" ? await loadPages(op.to, false, false) : undefined;
     if (op.kind === "move") {
       const destBase = synced.current.pages[op.to]?.[0]?.rev;
-      const destNow = await loadPages(op.to, false, false);
-      const destRev = destNow.pages[0]?.rev;
+      const destRev = destNow?.pages[0]?.rev;
       if (destBase != null && destRev != null && destBase !== destRev) {
         throw new ApiError(409, "Stale base_rev. Reload before pushing.");
       }
@@ -345,13 +344,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       const next = await rewriteLog(source, "delete", op.page.id, null);
       await api.commitLog(op.notebookId, next.bytes, now.ink_hash, now.rev, op.page.id);
     } else if (op.kind === "move") {
-      const from = notebookOf(synced.current, op.pageId);
-      if (!from) throw new ApiError(404, "That page was moved.");
-      if (from !== op.to) {
-        const destNow = await loadPages(op.to, false, false);
-        const moved = await rewriteLog(await ink(from, now), "move", op.pageId, null, await ink(op.to, destNow));
+      if (destNow && notebookId !== op.to) {
+        const moved = await rewriteLog(await ink(notebookId, now), "move", op.pageId, null, await ink(op.to, destNow));
         if (!moved.dest) throw new ApiError(500, "Move did not rewrite the destination.");
-        await api.commitMove(from, op.to, moved.bytes, moved.dest, now.ink_hash, now.rev, destNow.ink_hash, destNow.rev);
+        await api.commitMove(notebookId, op.to, moved.bytes, moved.dest, now.ink_hash, now.rev, destNow.ink_hash, destNow.rev);
       }
     } else {
       const i = op.pages.findIndex((page) => page.id === op.pageId);
@@ -407,8 +403,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       writeGen.current += 1;
       draining.current = false;
       writing.current = false;
-      setWriteBusy(false);
-      setPending(queue.current.length);
+      setWriteBusy(queue.current.length > 0);
     }
   }
 
@@ -417,7 +412,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       synced.current = { ...synced.current, pages: { ...synced.current.pages, [selected.id]: pages } };
     }
     queue.current = [...queue.current, op];
-    setPending(queue.current.length);
+    setWriteBusy(true);
     paint();
     void drain();
   }
@@ -486,11 +481,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       <div className="flex min-h-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center justify-end gap-2 border-b px-3 sm:gap-3 sm:px-4">
           <p className="mr-auto truncate text-xs text-muted-foreground">
-            {pending ? "Not synced" : writeBusy ? "Saving" : "Saved"}
+            {writeBusy ? "Not synced" : "Saved"}
             {" · "}
             {libraryStatus(writerRes.data, backupRes.data)}
           </p>
-          {pending ? <Button variant="outline" size="sm" onClick={() => void drain()}>Sync</Button> : null}
+          {writeBusy ? <Button variant="outline" size="sm" onClick={() => void drain()}>Sync</Button> : null}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -610,14 +605,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           setMenu(null);
           setCreatedId(null);
           if (notebookId === createdId) select(notebookId);
-          void (async () => {
-            if (!synced.current.pages[notebookId]) {
-              const dest = await loadPages(notebookId, false, false);
-              synced.current = { ...synced.current, pages: { ...synced.current.pages, [notebookId]: dest.pages } };
-            }
+          void loadPages(notebookId, false, false).then((dest) => {
+            synced.current = { ...synced.current, pages: { ...synced.current.pages, [notebookId]: dest.pages } };
             enqueue({ kind: "move", pageId: _pageId, to: notebookId });
             toast(`${movedPagesToast(1, notebooks?.find((n) => n.id === notebookId)?.title ?? "notebook")}. Sync to apply.`);
-          })().catch((err) => toast.error(err instanceof Error ? err.message : "Move failed"));
+          }).catch((err) => toast.error(err instanceof Error ? err.message : "Move failed"));
         }}
         onPlace={(notebookId, parentId, beforeId) =>
           notebookWrite(async () => {
