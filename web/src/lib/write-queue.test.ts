@@ -19,7 +19,7 @@ function page(id: string): Page {
 const a = page("a");
 const b = page("b");
 const c = page("c");
-const start = (): View => ({ pages: { scratchpad: [a, b, c], other: [] }, undo: null });
+const start = (): View => ({ pages: { scratchpad: [a, b, c], other: [] } });
 
 describe("write queue", () => {
   it("applies deletes in order", () => {
@@ -30,12 +30,12 @@ describe("write queue", () => {
     expect(replay(start(), ops).pages.scratchpad.map((item) => item.id)).toEqual(["c"]);
   });
 
-  it("undoes a delete that is still pending", () => {
+  it("leaves the pending pages alone when undo is not a paper op", () => {
     const ops: WriteOp[] = [
       { kind: "delete", page: b, notebookId: "scratchpad" },
       { kind: "undo", pageId: "b" },
     ];
-    expect(replay(start(), ops).pages.scratchpad.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    expect(replay(start(), ops).pages.scratchpad.map((item) => item.id)).toEqual(["a", "c"]);
   });
 
   it("moves the same page from the notebook the previous move chose", () => {
@@ -54,11 +54,11 @@ describe("write queue", () => {
       { kind: "undo", pageId: "a" },
       { kind: "delete", page: c, notebookId: "scratchpad" },
     ];
-    expect(rollback(ops, 0, start())).toEqual([]);
+    expect(rollback(ops, 0, start())).toEqual([ops[1]]);
   });
 
   it("keeps a later op on a different notebook", () => {
-    const base: View = { pages: { scratchpad: [a], other: [b] }, undo: null };
+    const base: View = { pages: { scratchpad: [a], other: [b] } };
     const ops: WriteOp[] = [
       { kind: "delete", page: a, notebookId: "scratchpad" },
       { kind: "delete", page: b, notebookId: "other" },
@@ -81,7 +81,7 @@ describe("write queue", () => {
   });
 
   it("moves the last Scratchpad page onto an empty destination", () => {
-    const base: View = { pages: { scratchpad: [a], other: [] }, undo: null };
+    const base: View = { pages: { scratchpad: [a], other: [] } };
     const next = applyOp(base, { kind: "move", pageId: "a", to: "other" });
     expect(next.pages.scratchpad).toEqual([]);
     expect(next.pages.other.map((item) => item.id)).toEqual(["a"]);
@@ -89,7 +89,7 @@ describe("write queue", () => {
   });
 
   it("puts the moved page on a destination that was not open yet", () => {
-    const base: View = { pages: { scratchpad: [a, b] }, undo: null };
+    const base: View = { pages: { scratchpad: [a, b] } };
     const next = applyOp(base, { kind: "move", pageId: "b", to: "other" });
     expect(next.pages.scratchpad.map((item) => item.id)).toEqual(["a"]);
     expect(next.pages.other.map((item) => item.id)).toEqual(["b"]);

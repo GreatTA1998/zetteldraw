@@ -8,7 +8,6 @@ export type WriteOp =
 
 export interface View {
   pages: Record<string, Page[]>;
-  undo: { notebookId: string; pages: Page[] } | null;
 }
 
 export function notebookOf(view: View, pageId: string): string | null {
@@ -19,16 +18,10 @@ export function notebookOf(view: View, pageId: string): string | null {
 }
 
 export function applyOp(view: View, op: WriteOp): View {
+  if (op.kind === "undo") return view;
   if (op.kind === "delete") {
     const pages = view.pages[op.notebookId] ?? [];
-    return {
-      pages: { ...view.pages, [op.notebookId]: pages.filter((page) => page.id !== op.page.id) },
-      undo: { notebookId: op.notebookId, pages },
-    };
-  }
-  if (op.kind === "undo") {
-    if (!view.undo) return view;
-    return { pages: { ...view.pages, [view.undo.notebookId]: view.undo.pages }, undo: null };
+    return { pages: { ...view.pages, [op.notebookId]: pages.filter((page) => page.id !== op.page.id) } };
   }
   if (op.kind === "move") {
     const from = notebookOf(view, op.pageId);
@@ -41,10 +34,9 @@ export function applyOp(view: View, op: WriteOp): View {
         [from]: view.pages[from].filter((item) => item.id !== op.pageId),
         [op.to]: [...dest, page],
       },
-      undo: null,
     };
   }
-  return { pages: { ...view.pages, [op.notebookId]: op.pages }, undo: null };
+  return { pages: { ...view.pages, [op.notebookId]: op.pages } };
 }
 
 export function replay(base: View, ops: WriteOp[]): View {
@@ -53,10 +45,7 @@ export function replay(base: View, ops: WriteOp[]): View {
 
 function notebooks(op: WriteOp, view: View): string[] {
   if (op.kind === "delete" || op.kind === "reorder") return [op.notebookId];
-  if (op.kind === "undo") {
-    const id = view.undo?.notebookId ?? notebookOf(view, op.pageId);
-    return id ? [id] : [];
-  }
+  if (op.kind === "undo") return [];
   const from = notebookOf(view, op.pageId);
   return from ? [from, op.to] : [op.to];
 }

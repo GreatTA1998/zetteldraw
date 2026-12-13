@@ -144,7 +144,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const writeGen = useRef(0);
   const { mutate } = useSWRConfig();
   const queue = useRef<WriteOp[]>([]);
-  const synced = useRef<View>({ pages: {}, undo: null });
+  const synced = useRef<View>({ pages: {} });
   const draining = useRef(false);
   const holdDelete = useRef(0);
   const refreshMs = viewerTarget !== null || writeBusy ? 0 : REFRESH_MS;
@@ -186,7 +186,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         paint();
         return;
       }
-      synced.current = { pages: { ...synced.current.pages, [data.notebook_id]: data.pages }, undo: synced.current.undo };
+      synced.current = { pages: { ...synced.current.pages, [data.notebook_id]: data.pages } };
       if (enrichingLinks.current) {
         enrichingLinks.current = false;
         return;
@@ -309,12 +309,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
   async function send(op: WriteOp) {
     const writer = await fetcher<WriterStatus>(api.writerKey);
-    const notebookId =
-      op.kind === "move"
-        ? notebookOf(synced.current, op.pageId)
-        : op.kind === "undo"
-          ? synced.current.undo?.notebookId
-          : op.notebookId;
+    const notebookId = op.kind === "move" ? notebookOf(synced.current, op.pageId) : op.kind === "undo" ? null : op.notebookId;
     if (!notebookId) throw new ApiError(404, "That page was moved.");
     const baseRev =
       op.kind === "delete"
@@ -339,8 +334,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     }
     const ink = (id: string, log: { rev: number; ink_bytes: number; ink_hash: string }) =>
       readInk(notebookInkUrl(id, log.rev), log.ink_bytes, log.ink_hash);
-    if (op.kind === "undo") throw new ApiError(409, "Undo is only available before the delete is saved.");
-    else if (op.kind === "delete") {
+    if (op.kind === "delete") {
       const source = await ink(op.notebookId, now);
       const next = await rewriteLog(source, "delete", op.page.id, null);
       await api.commitLog(op.notebookId, next.bytes, now.ink_hash, now.rev, op.page.id);
@@ -350,7 +344,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         if (!moved.dest) throw new ApiError(500, "Move did not rewrite the destination.");
         await api.commitMove(notebookId, op.to, moved.bytes, moved.dest, now.ink_hash, now.rev, destNow.ink_hash, destNow.rev);
       }
-    } else {
+    } else if (op.kind === "reorder") {
       const i = op.pages.findIndex((page) => page.id === op.pageId);
       const before = i < 0 || i === op.pages.length - 1 ? null : op.pages[i + 1]?.id ?? null;
       const next = await rewriteLog(await ink(op.notebookId, now), "reorder", op.pageId, before);
@@ -410,21 +404,21 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }
 
   function enqueue(op: WriteOp) {
-    const held = queue.current.length === 1 && queue.current[0]?.kind === "delete" && !draining.current;
-    if (op.kind === "undo") {
-      if (!held || queue.current[0]?.kind !== "delete" || queue.current[0].page.id !== op.pageId) return;
-      window.clearTimeout(holdDelete.current);
-      queue.current = [];
-      synced.current = { ...synced.current, undo: null };
-      paint();
-      setWriteBusy(false);
-      return;
-    }
-    if (held) {
+    const held = queue.current[0];
+    if (held?.kind === "delete" && queue.current.length === 1 && !draining.current) {
+      if (op.kind === "undo") {
+        if (held.page.id !== op.pageId) return;
+        window.clearTimeout(holdDelete.current);
+        queue.current = [];
+        paint();
+        setWriteBusy(false);
+        return;
+      }
       window.clearTimeout(holdDelete.current);
       void drain().then(() => enqueue(op));
       return;
     }
+    if (op.kind === "undo") return;
     if (selected && pages && !synced.current.pages[selected.id] && queue.current.length === 0) {
       synced.current = { ...synced.current, pages: { ...synced.current.pages, [selected.id]: pages } };
     }

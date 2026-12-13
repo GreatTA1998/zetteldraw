@@ -184,11 +184,6 @@ export const api = {
       },
     });
   },
-  undoDeletePage: (pageId: string) =>
-    request<{ ok: true; restored: boolean; page_id: string }>(`/api/zd/pages/${pageId}/undo`, {
-      method: "POST",
-      body: "{}",
-    }),
   placeNotebook: (notebookId: string, parentId: string | null, beforeId: string | null) =>
     request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {
       method: "POST",
