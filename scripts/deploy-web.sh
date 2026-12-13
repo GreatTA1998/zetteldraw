@@ -21,7 +21,10 @@ npx wrangler dev --local --ip 127.0.0.1 --port "$preview_port" > /tmp/zd-matrix-
 preview_pid=$!
 ZD_PREVIEW_PORT="$origin_port" ZD_PREVIEW_UI="http://127.0.0.1:${preview_port}" node "$root/scripts/smoke/preview-origin.mjs" > /tmp/zd-matrix-origin.log 2>&1 &
 origin_pid=$!
-cleanup() { kill "$preview_pid" "$origin_pid" 2>/dev/null || true; }
+cleanup() {
+  kill "$preview_pid" "$origin_pid" 2>/dev/null || true
+  pkill -f "wrangler dev --local --ip 127.0.0.1 --port ${preview_port}" 2>/dev/null || true
+}
 trap cleanup EXIT
 ready=""
 for _ in $(seq 1 60); do

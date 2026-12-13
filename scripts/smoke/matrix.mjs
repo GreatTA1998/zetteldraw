@@ -81,6 +81,34 @@ function same(label, left, right) {
 function idsOf(digest) {
   return digest ? digest.split("\n").map((line) => line.split(" ")[0]) : [];
 }
+async function movePage(fromId, toId, pageId) {
+  const from = await ink(fromId);
+  const to = await ink(toId);
+  if (!idsOf(from.digest).includes(pageId) || idsOf(to.digest).includes(pageId)) {
+    throw new Error(`cannot move ${pageId} from ${fromId} to ${toId}`);
+  }
+  const fromOut = join(cache, "move-from.zdl");
+  const toOut = join(cache, "move-to.zdl");
+  paper(["move", from.file, to.file, pageId, fromOut, toOut]);
+  const fromBytes = readFileSync(fromOut);
+  const toBytes = readFileSync(toOut);
+  const res = await fetch(`${origin}/api/zd/notebooks/${fromId}/move`, {
+    method: "POST",
+    headers: {
+      cookie,
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/octet-stream",
+      "x-base-hash": from.meta.ink_hash,
+      "x-base-rev": String(from.meta.rev),
+      "x-dest-notebook": toId,
+      "x-dest-hash": to.meta.ink_hash,
+      "x-dest-rev": String(to.meta.rev),
+      "x-dest-bytes": String(toBytes.byteLength),
+    },
+    body: Buffer.concat([toBytes, fromBytes]),
+  });
+  if (!res.ok) throw new Error(`move ${pageId} ${res.status}`);
+}
 
 const port = String(9490 + Math.floor(Math.random() * 20));
 const chrome = spawn("google-chrome", [
@@ -97,6 +125,11 @@ try {
   const source = books.find((row) => row.title === "smoke-00");
   const dest = books.find((row) => row.title === "smoke-01");
   if (!source || !dest) throw new Error("seed smoke-00 and smoke-01 first");
+  const held = new Set(idsOf((await ink(dest.id)).digest));
+  for (const pageId of idsOf((await ink("scratchpad")).digest)) {
+    if (idsOf((await ink(source.id)).digest).length >= 2) break;
+    if (!held.has(pageId)) await movePage("scratchpad", source.id, pageId);
+  }
   const start = { source: await ink(source.id), dest: await ink(dest.id) };
   writeFileSync(join(cache, "source-start.zdl"), readFileSync(start.source.file));
   writeFileSync(join(cache, "dest-start.zdl"), readFileSync(start.dest.file));
@@ -361,6 +394,7 @@ try {
   if ((await call("notebooks")).notebooks.some((row) => row.id === doomed)) throw new Error("notebook delete did not finish");
   same("notebook delete scratch digest", paper(["digest", scratchOracle]), (await ink("scratchpad")).digest);
   console.log("notebook delete returns the page with the same paper move");
+  if (idsOf((await ink("scratchpad")).digest).includes(pageOnDoomed)) await movePage("scratchpad", source.id, pageOnDoomed);
 
   await call(`notebooks/${dest.id}/archive`, { archived: false }).catch(() => {});
   const sourceNow = await ink(source.id);
