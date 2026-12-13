@@ -48,6 +48,24 @@ public final class PaperCli {
             System.out.println(slice < 0 ? 0 : paper.touching(slice).size());
             return;
         }
+        if ("digest".equals(op)) {
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            for (int i = 0; i < paper.sliceCount(); i++) {
+                sha.update(paper.sliceId(i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                for (com.zetteldraw.penpoc.InkRenderer.InkStroke stroke : paper.touching(i)) {
+                    sha.update(stroke.id.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    for (var point : stroke.points) {
+                        sha.update(java.nio.ByteBuffer.allocate(12).putFloat(point.x).putFloat(point.y).putFloat(point.pressure).array());
+                    }
+                }
+                byte[] hash = sha.digest();
+                StringBuilder hex = new StringBuilder();
+                for (byte b : hash) hex.append(String.format("%02x", b));
+                System.out.println(paper.sliceId(i) + " " + paper.touching(i).size() + " " + hex);
+                sha.reset();
+            }
+            return;
+        }
         if ("delete".equals(op)) {
             paper.tearDelete(index(paper, args[2]));
             Files.write(Path.of(args[3]), paper.bytes());

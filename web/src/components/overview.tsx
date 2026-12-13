@@ -191,9 +191,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         return;
       }
       enrichingLinks.current = true;
+      const started = writeGen.current;
       void loadPages(selected.id, true)
         .then((full) => {
-          if (writing.current) {
+          if (started !== writeGen.current || writing.current || queue.current.length) {
             enrichingLinks.current = false;
             return;
           }
@@ -205,7 +206,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         });
     },
   });
-  const pages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
+  const pendingPages = writeBusy && selected ? replay(synced.current, queue.current).pages[selected.id] : undefined;
+  const pages = pendingPages ?? (pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined);
   const paperUrl = selected ? notebookInkUrl(selected.id, pages?.[0]?.rev ?? selected.rev) : null;
   const [backupReady, setBackupReady] = useState(false);
   useEffect(() => {
@@ -319,12 +321,12 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         : op.kind === "reorder"
           ? (op.pages[0]?.rev ?? -1)
           : op.kind === "undo"
-            ? (synced.current.undo?.pages[0]?.rev ?? -1)
+            ? -1
             : (synced.current.pages[notebookId]?.find((page) => page.id === op.pageId)?.rev ?? -1);
     const now = await loadPages(notebookId, false, false);
     const decision = acceptPush({
       lease: writer.state === "cloud_live" ? "cloud" : "device",
-      baseRev,
+      baseRev: op.kind === "undo" ? (now.pages[0]?.rev ?? -1) : baseRev,
       currentRev: now.pages[0]?.rev ?? (baseRev < 0 ? baseRev : -2),
     });
     if (!decision.ok) throw new ApiError(409, decision.reason);
@@ -624,10 +626,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           }
           void (async () => {
             try {
-              const scratchMeta = await loadPages(SCRATCHPAD, false, false);
-              const scratchUrl = notebookInkUrl(SCRATCHPAD, scratchMeta.rev);
-              expectInk(scratchUrl, scratchMeta.ink_bytes, scratchMeta.ink_hash);
-              const scratch = await loadPaper(scratchUrl, paperGeneration(), false).catch(() => null);
+              const scratchMeta = await loadPages(SCRATCHPAD, false, false).catch(() => null);
+              const scratchUrl = scratchMeta ? notebookInkUrl(SCRATCHPAD, scratchMeta.rev) : "";
+              if (scratchMeta) expectInk(scratchUrl, scratchMeta.ink_bytes, scratchMeta.ink_hash);
+              const scratch = scratchMeta ? await loadPaper(scratchUrl, paperGeneration(), false).catch(() => null) : null;
               const height = scratch?.sliceHeight ?? 1420;
               const log = await emptyLog(scratch?.pageWidth ?? 1264, height);
               const created = await api.createNotebook(title, parentId, log, height);

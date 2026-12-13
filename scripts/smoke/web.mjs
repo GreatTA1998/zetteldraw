@@ -305,6 +305,11 @@ async function checkLive() {
 async function main() {
   const session = await fetch(`${origin.replace(/\/$/, "")}/api/session`, { headers: { cookie: `zd_token=${token}` } });
   if (!session.ok) throw new Error(`session ${session.status}`);
+  if (process.env.ZD_SMOKE_SEED_ONLY) {
+    await seed();
+    console.log("seed ok");
+    return;
+  }
   const otherBefore = sql(`select count(*) from notebooks n join row_owners o on o.table_name='notebooks' and o.row_id=n.id where o.user_id='${OTHER}' and n.deleted_at is null`);
   await seed();
   let rows = await list();

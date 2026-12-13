@@ -80,18 +80,29 @@ try {
   if (!/Cloud is the source of truth/.test(ready)) throw new Error("move smoke needs a cloud lease");
 
   async function openNotebook(id) {
-    await evalJs(`[...document.querySelectorAll("button")].find((el) => el.className.includes("truncate"))?.click()`);
-    await sleep(150);
-    const how = await evalJs(`(() => {
-      const row = document.getElementById(${JSON.stringify("notebook-row-")} + ${JSON.stringify(id)});
-      if (!row) return "missing";
-      row.click();
-      return "row";
-    })()`);
-    if (how !== "row") throw new Error("notebook row missing " + id);
+    for (let i = 0; i < 20; i++) {
+      await evalJs(`[...document.querySelectorAll("button")].find((el) => el.className.includes("truncate"))?.click()`);
+      await sleep(200);
+      const how = await evalJs(`(() => {
+        const row = document.getElementById(${JSON.stringify("notebook-row-")} + ${JSON.stringify(id)});
+        if (!row) return "missing";
+        row.click();
+        return "row";
+      })()`);
+      if (how === "row") return;
+    }
+    throw new Error("notebook row missing " + id);
   }
   async function cards() {
     return evalJs(`document.querySelectorAll('button[aria-label^="Open page"]').length`);
+  }
+  async function cardsBecome(want, label) {
+    for (let i = 0; i < 80; i++) {
+      if ((await cards()) === want) return;
+      await sleep(250);
+    }
+    const toast = await evalJs("document.body ? document.body.innerText.slice(0, 240) : ''");
+    throw new Error(label + ": " + (await cards()) + " pages, wanted " + want + ". " + toast);
   }
   async function saved() {
     for (let i = 0; i < 80; i++) {
@@ -122,16 +133,11 @@ try {
     if (picked !== "row") await sleep(250);
   }
   if (picked !== "row") throw new Error("destination row missing: " + (await evalJs(`document.body.innerText.slice(0, 240)`)));
-  await sleep(400);
-  const afterMove = await cards();
-  if (afterMove !== sourceCards - 1) throw new Error(`source still shows ${afterMove} pages`);
+  await cardsBecome(sourceCards - 1, "source still shows");
   await openNotebook(destId);
-  await sleep(800);
-  const destCards = await cards();
-  if (destCards !== before.dest.ids.length + 1) throw new Error(`destination shows ${destCards} pages`);
+  await cardsBecome(before.dest.ids.length + 1, "destination shows");
   await openNotebook(sourceId);
-  await sleep(800);
-  if ((await cards()) !== sourceCards - 1) throw new Error("source page returned after the switch");
+  await cardsBecome(sourceCards - 1, "source page returned after the switch");
   await saved();
   await send("Page.reload");
   await sleep(500);
@@ -141,11 +147,9 @@ try {
     await sleep(250);
   }
   await openNotebook(destId);
-  await sleep(1000);
-  if ((await cards()) !== before.dest.ids.length + 1) throw new Error("destination lost the page after reload");
+  await cardsBecome(before.dest.ids.length + 1, "destination lost the page after reload");
   await openNotebook(sourceId);
-  await sleep(1000);
-  if ((await cards()) !== sourceCards - 1) throw new Error("source regained the page after reload");
+  await cardsBecome(sourceCards - 1, "source regained the page after reload");
   const after = { source: await logIds(sourceId), dest: await logIds(destId) };
   if (after.source.ids.includes(pageId) || !after.dest.ids.includes(pageId)) throw new Error("moved page is not in exactly one log");
   if (Number(paper(["strokes", after.dest.file, pageId])) !== strokes) throw new Error("moved page strokes changed");
