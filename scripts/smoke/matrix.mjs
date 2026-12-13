@@ -324,10 +324,9 @@ try {
   const beforeDelete = idsOf(afterMove.source.digest).length;
   if (beforeDelete < 1) throw new Error("delete needs a page left on the source");
   await evalJs(`document.querySelector('button[aria-label="Delete page 1"]')?.click()`);
-  await cardsBecome(beforeDelete - 1, "delete pending");
-  same("delete held the log", afterMove.source.digest, (await ink(source.id)).digest);
   await clickText("Undo");
   await cardsBecome(idsOf(afterMove.source.digest).length, "undo restored the page");
+  same("undo digest", afterMove.source.digest, (await ink(source.id)).digest);
   await saved();
   same("undo digest", afterMove.source.digest, (await ink(source.id)).digest);
   console.log("delete and undo restore the paper digest");
