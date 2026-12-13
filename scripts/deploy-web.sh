@@ -25,7 +25,7 @@ cleanup() { kill "$preview_pid" "$origin_pid" 2>/dev/null || true; }
 trap cleanup EXIT
 ready=""
 for _ in $(seq 1 60); do
-  if curl -fsS -o /dev/null "http://127.0.0.1:${origin_port}/api/session"; then ready=1; break; fi
+  if curl -fsS -o /dev/null "http://127.0.0.1:${preview_port}/api/session" && curl -fsS -o /dev/null "http://127.0.0.1:${origin_port}/api/session"; then ready=1; break; fi
   sleep 1
 done
 if [ -z "$ready" ]; then

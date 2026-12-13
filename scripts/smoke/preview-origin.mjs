@@ -13,12 +13,19 @@ createServer(async (req, res) => {
   delete headers["accept-encoding"];
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  const upstream = await fetch(target + req.url, {
-    method: req.method,
-    headers,
-    body: req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks),
-    redirect: "manual",
-  });
+  let upstream;
+  try {
+    upstream = await fetch(target + req.url, {
+      method: req.method,
+      headers,
+      body: req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks),
+      redirect: "manual",
+    });
+  } catch {
+    res.writeHead(502);
+    res.end("preview upstream unavailable");
+    return;
+  }
   const headersOut = Object.fromEntries(upstream.headers);
   delete headersOut["content-encoding"];
   delete headersOut["content-length"];
