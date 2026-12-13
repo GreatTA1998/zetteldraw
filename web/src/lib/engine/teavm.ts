@@ -4,8 +4,8 @@ type WorkerReply = {
   ok: boolean;
   error?: string;
   digest?: string;
-  xy?: Float64Array;
-  counts?: Float64Array;
+  xy?: Float32Array;
+  counts?: Float32Array;
   pageIds?: string[];
   worker_ms?: number;
 };
@@ -21,7 +21,10 @@ export class TeaVmEngine implements PaperEngine {
     const reply = await new Promise<WorkerReply>((resolve, reject) => {
       worker.onmessage = (event) => resolve(event.data as WorkerReply);
       worker.onerror = (event) => reject(new Error(event.message));
-      worker.postMessage({ bytes });
+      const payload = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      worker.postMessage({ bytes: payload }, [payload]);
     });
     if (!reply.ok || !reply.digest || !reply.xy || !reply.counts) {
       throw new Error(reply.error || "engine replay failed");
@@ -29,8 +32,8 @@ export class TeaVmEngine implements PaperEngine {
     const line = reply.digest.split("\n").find((item) => item.startsWith("page1_sha256="));
     return {
       digest: line ? line.slice("page1_sha256=".length) : reply.digest,
-      xy: Float32Array.from(reply.xy),
-      counts: Int32Array.from(reply.counts),
+      xy: reply.xy,
+      counts: reply.counts,
       pageIds: reply.pageIds ?? [],
       replayMs: reply.worker_ms ?? -1,
     };

@@ -4,7 +4,7 @@ export type EngineRuntime = "teavm" | "cheerpj";
 export interface PageInk {
   digest: string;
   xy: Float32Array;
-  counts: Int32Array;
+  counts: Float32Array;
   pageIds: string[];
   replayMs: number;
 }

@@ -1,9 +1,33 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { api, notebookInkUrl, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
 import { acceptPush, movePage, openEngine, type PageInk } from "@/lib/engine";
 
 const EXPECTED = "9bf7914f591ee3306a2e5e194f0c6914f17d04ae536f12f74d29244fe491721a";
+
+async function loadScratchpad(): Promise<{ bytes: Uint8Array; source: string; rev: number | null }> {
+  try {
+    const cloud = await fetch(notebookInkUrl(SCRATCHPAD), { cache: "no-store" });
+    if (cloud.ok) {
+      const notebooks = await api.session().then((session) =>
+        session.authenticated ? fetch("/api/zd/notebooks", { cache: "no-store" }) : null,
+      );
+      let rev: number | null = null;
+      if (notebooks?.ok) {
+        const body = (await notebooks.json()) as { notebooks?: Notebook[] } | Notebook[];
+        const list = Array.isArray(body) ? body : body.notebooks ?? [];
+        rev = list.find((item) => item.id === SCRATCHPAD || item.kind === "scratchpad")?.rev ?? null;
+      }
+      return { bytes: new Uint8Array(await cloud.arrayBuffer()), source: "cloud", rev };
+    }
+  } catch {
+    // Cloud is first. The read-only copy is the fallback when the session or server is absent.
+  }
+  const local = await fetch("/engine/scratchpad.zdl", { cache: "no-store" });
+  if (!local.ok) throw new Error("Scratchpad copy is not available.");
+  return { bytes: new Uint8Array(await local.arrayBuffer()), source: "read-only copy", rev: null };
+}
 
 export default function EnginePage() {
   const [thumb, setThumb] = useState(96);
@@ -12,19 +36,32 @@ export default function EnginePage() {
   const [loading, setLoading] = useState(true);
   const [order, setOrder] = useState<string[]>([]);
   const [pushNote, setPushNote] = useState("Edits stay local until cloud is the live writer.");
+  const [source, setSource] = useState("");
+  const [loadedRev, setLoadedRev] = useState<number | null>(null);
+  const [notebooks, setNotebooks] = useState<Notebook[]>([]);
+  const [movedId, setMovedId] = useState<string | null>(null);
 
   useEffect(() => {
     const engine = openEngine("teavm");
     let cancel = false;
     (async () => {
       try {
-        const response = await fetch("/engine/scratchpad.zdl", { cache: "no-store" });
-        if (!response.ok) throw new Error("Scratchpad copy is not available.");
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        const opened = await engine.open(bytes);
+        const loaded = await loadScratchpad();
+        const opened = await engine.open(loaded.bytes);
         if (cancel) return;
         setInk(opened);
         setOrder(opened.pageIds);
+        setSource(loaded.source);
+        setLoadedRev(loaded.rev);
+        try {
+          const response = await fetch("/api/zd/notebooks", { cache: "no-store" });
+          if (response.ok) {
+            const body = (await response.json()) as { notebooks?: Notebook[] } | Notebook[];
+            setNotebooks(Array.isArray(body) ? body : body.notebooks ?? []);
+          }
+        } catch {
+          setNotebooks([]);
+        }
       } catch (err) {
         if (!cancel) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -62,20 +99,66 @@ export default function EnginePage() {
     }
   }, [paint]);
 
-  function tryPush() {
-    const decision = acceptPush({ lease: "device", baseRev: 1, currentRev: 1 });
-    setPushNote(decision.ok ? "Push accepted." : decision.reason);
+  async function tryPush() {
+    let writer: WriterStatus | null = null;
+    let currentRev = loadedRev;
+    try {
+      writer = await fetch("/api/zd/writer", { cache: "no-store" }).then((response) =>
+        response.ok ? response.json() : null,
+      );
+      const response = await fetch("/api/zd/notebooks", { cache: "no-store" });
+      if (response.ok) {
+        const body = (await response.json()) as { notebooks?: Notebook[] } | Notebook[];
+        const list = Array.isArray(body) ? body : body.notebooks ?? [];
+        currentRev = list.find((item) => item.kind === "scratchpad")?.rev ?? currentRev;
+      }
+    } catch {
+      writer = null;
+    }
+    const decision = acceptPush({
+      lease: writer?.state === "cloud_live" ? "cloud" : "device",
+      baseRev: loadedRev ?? -1,
+      currentRev: currentRev ?? -2,
+    });
+    if (!decision.ok) {
+      setPushNote(decision.reason);
+      return;
+    }
+    const pageId = movedId ?? order[0];
+    const index = order.indexOf(pageId);
+    if (index < 0) {
+      setPushNote("Nothing to push.");
+      return;
+    }
+    try {
+      await api.reorderPage(pageId, index === 0 ? null : order[index - 1], SCRATCHPAD);
+      setPushNote("Pushed the page order with the loaded rev.");
+    } catch (err) {
+      setPushNote(err instanceof Error ? err.message : "Push failed.");
+    }
   }
 
   function moveFirstDown() {
     if (order.length < 2) return;
+    setMovedId(order[0]);
     setOrder(movePage(order, order[0], 1));
   }
 
   return (
     <main style={{ padding: 16, fontFamily: "sans-serif", color: "#1b1b1b" }}>
       <h1 style={{ fontSize: 20 }}>Scratchpad engine</h1>
-      <p>Cloud copy loads first. The live library is not written from this page.</p>
+      <p>Cloud copy loads first. The live library is not written unless cloud holds the writer lease and the loaded rev still matches.</p>
+      {source && <p>Loaded from {source}{loadedRev != null ? ` · rev ${loadedRev}` : ""}.</p>}
+      {notebooks.length > 0 && (
+        <ul>
+          {notebooks.map((notebook) => (
+            <li key={notebook.id}>
+              {notebook.parent_id ? "↳ " : ""}
+              {notebook.title || notebook.id}
+            </li>
+          ))}
+        </ul>
+      )}
       {loading && <p>Loading the Scratchpad…</p>}
       {error && <p role="alert">{error}</p>}
       {ink && (

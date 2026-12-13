@@ -3,7 +3,7 @@ importScripts("/engine/boox.wasm-runtime.js");
 
 function copyNumbers(value) {
   if (!value) return null;
-  const out = new Float64Array(value.length);
+  const out = new Float32Array(value.length);
   for (let i = 0; i < value.length; i++) out[i] = value[i];
   return out;
 }
@@ -11,9 +11,12 @@ function copyNumbers(value) {
 onmessage = async (event) => {
   const t0 = performance.now();
   try {
-    const bytes = event.data.bytes instanceof Uint8Array
-      ? event.data.bytes
-      : new Uint8Array(await (await fetch("/engine/scratchpad.zdl")).arrayBuffer());
+    const incoming = event.data && event.data.bytes;
+    const bytes = incoming instanceof Uint8Array
+      ? incoming
+      : incoming instanceof ArrayBuffer
+        ? new Uint8Array(incoming)
+        : new Uint8Array(await (await fetch("/engine/scratchpad.zdl")).arrayBuffer());
     self.__zdl = bytes;
     const teavm = await TeaVM.wasmGC.load("/engine/boox.wasm");
     const entry = teavm.exports.main;
@@ -34,14 +37,17 @@ onmessage = async (event) => {
     const pageIds = [];
     const count = teavm.exports.pageCount ? teavm.exports.pageCount() : 0;
     for (let i = 0; i < count; i++) pageIds.push(String(teavm.exports.pageId(i)));
+    const xy = copyNumbers(self.__pageXY);
+    const counts = copyNumbers(self.__pageCounts);
+    self.__zdl = null;
     postMessage({
       ok: true,
       digest: String(self.__digest),
-      xy: copyNumbers(self.__pageXY),
-      counts: copyNumbers(self.__pageCounts),
+      xy,
+      counts,
       pageIds,
       worker_ms: performance.now() - t0,
-    });
+    }, xy && counts ? [xy.buffer, counts.buffer] : []);
   } catch (err) {
     postMessage({ ok: false, error: String(err && err.stack || err) });
   }
