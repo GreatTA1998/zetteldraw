@@ -85,12 +85,14 @@ export interface ClaimResult {
   sot_since: number | null;
 }
 
-/** Single per-user transaction lock serializing every lease & data mutation (I-1). */
-/** Bound a lock-holding transaction so a killed Worker cannot leave the lock forever. */
-async function boundLockTx(tx: SqlClient): Promise<void> {
-  await tx.query("SET LOCAL idle_in_transaction_session_timeout = '30s'");
-  await tx.query("SET LOCAL transaction_timeout = '45s'");
-}
+/**
+ * Single per-user transaction lock serializing every lease & data mutation (I-1), taken in one round
+ * trip with the timeouts that keep a killed client from holding it forever. transaction_timeout
+ * exists from Postgres 17; older servers keep only the idle bound.
+ */
+const LOCK_SQL = `SELECT set_config('idle_in_transaction_session_timeout', '30s', true),
+  CASE WHEN current_setting('transaction_timeout', true) IS NOT NULL THEN set_config('transaction_timeout', '45s', true) END,
+  pg_advisory_xact_lock(7144, COALESCE(hashtext($1), 0))`;
 
 export async function withUserLock<T>(
   db: SqlRunner,
@@ -98,12 +100,7 @@ export async function withUserLock<T>(
   fn: (tx: SqlClient) => Promise<T>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
-    await boundLockTx(tx);
-    if (scope.kind === "user") {
-      await tx.query("SELECT pg_advisory_xact_lock(7144, hashtext($1))", [scope.userId]);
-    } else {
-      await tx.query("SELECT pg_advisory_xact_lock(7144, 0)");
-    }
+    await tx.query(LOCK_SQL, [scope.kind === "user" ? scope.userId : null]);
     return fn(tx);
   });
 }

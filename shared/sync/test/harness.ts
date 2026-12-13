@@ -198,10 +198,8 @@ export class FakePostgres implements SqlRunner {
   ): Promise<{ rows: unknown[] }> | { rows: unknown[] } {
     const sql = rawSql.replace(/\s+/g, " ").trim();
 
-    if (sql.startsWith("SET LOCAL ")) return { rows: [] };
-
-    if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
-      const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
+    if (sql.includes("pg_advisory_xact_lock(")) {
+      const key = params[0] == null ? "unowned" : `user:${String(params[0])}`;
       return Promise.resolve(this.lock(key, heldLocks)).then(() => ({ rows: [] }));
     }
 
@@ -600,8 +598,7 @@ export class FakePostgres implements SqlRunner {
       query: async <R = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) => {
         this.roundTrips++;
         // Acquire advisory lock BEFORE cloning state so waiting transactions observe committed state!
-        if (sql.trim().startsWith("SET LOCAL ")) return { rows: [] as R[] };
-        if (sql.trim().startsWith("SELECT pg_advisory_xact_lock")) {
+        if (sql.includes("pg_advisory_xact_lock(")) {
           await this.exec(this.state, sql, params, heldLocks);
           return { rows: [] as R[] };
         }

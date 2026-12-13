@@ -15,8 +15,10 @@ import {
   reorderPage,
   SCHEMA_VERSION,
   undoDelete,
+  withUserLock,
   type SqlClient,
   type SqlRunner,
+  type SyncScope,
 } from "../src/index.js";
 import { makeZdlBlob, MemoryR2Store } from "./harness.js";
 
@@ -131,6 +133,26 @@ describe.skipIf(!url)("structure ops on Postgres", () => {
     };
     return { reading, release };
   }
+
+  it("takes the user lock and its timeouts in one round trip", async () => {
+    const version = Number((await pool.query("SHOW server_version_num")).rows[0].server_version_num);
+    const userId = crypto.randomUUID();
+    for (const [scope, key] of [
+      [{ kind: "user", userId }, "hashtext($1)"],
+      [{ kind: "unowned" }, "0"],
+    ] as Array<[SyncScope, string]>) {
+      const before = trips;
+      const seen = await withUserLock(db, scope, async (tx) => {
+        const free = await pool.query(`SELECT pg_try_advisory_xact_lock(7144, ${key}) AS free`, key === "0" ? [] : [userId]);
+        const settings = await tx.query(
+          "SELECT current_setting('idle_in_transaction_session_timeout') AS idle, current_setting('transaction_timeout', true) AS total",
+        );
+        return { free: free.rows[0].free, ...settings.rows[0] };
+      });
+      expect(seen).toEqual({ free: false, idle: "30s", total: version >= 170000 ? "45s" : null });
+      expect(trips - before).toBe(4);
+    }
+  });
 
   it("runs each op in two round trips and records versions and audit rows", async () => {
     const lib = await cloudLibrary();

@@ -91,7 +91,7 @@ export async function insertSyncDiag(db: SqlClient, row: SyncDiagRow): Promise<v
   await db.query(
     `INSERT INTO sync_diag
       (user_id, device_id, app_version, launch_id, phase, last_error, counts, bytes, elapsed_ms, door, body)
-     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11)`,
+     VALUES ($1,$2,$3,$4,$5,$6::text::jsonb,$7::text::jsonb,$8,$9,$10,$11)`,
     [
       row.userId,
       row.deviceId,
