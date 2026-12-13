@@ -23,5 +23,7 @@ describe("moved page ink cache", () => {
     expect(canvas).not.toContain("@zetteldraw/zdl");
     expect(overview).toContain('key.slice("/api/zd/notebooks/"');
     expect(overview).toContain("forgetPaper");
+    expect(overview).toContain("opened !== paperGeneration()");
+    expect(overview).toContain("!openCancelled");
   });
 });

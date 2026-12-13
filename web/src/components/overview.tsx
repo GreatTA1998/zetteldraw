@@ -19,7 +19,7 @@ import {
   type View,
   type WriteOp,
 } from "@/lib/write-queue";
-import { beginPaper, expectInk, forgetPaper, loadPaper, prefetchPaper } from "@/components/page-ink-canvas";
+import { beginPaper, expectInk, forgetPaper, loadPaper, paperGeneration, prefetchPaper } from "@/components/page-ink-canvas";
 import { cancelOpen, emptyLog, rewriteLog } from "@/lib/engine";
 import { loadPages } from "@/lib/pages";
 import { PageViewer } from "@/components/page-viewer";
@@ -161,11 +161,12 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     async (key: string) => {
       const id = key.slice("/api/zd/notebooks/".length, key.indexOf("/pages"));
       const started = writeGen.current;
+      const opened = paperGeneration();
       try {
         const data = await loadPages(id, false);
         return started === writeGen.current ? data : loadPages(id, false);
       } catch (err) {
-        if (!(err instanceof Error) || err.message !== "Notebook open cancelled") throw err;
+        if (!(err instanceof Error) || err.message !== "Notebook open cancelled" || opened !== paperGeneration()) throw err;
         beginPaper();
         return loadPages(id, false);
       }
@@ -238,9 +239,13 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const unauthorized = [notebooksRes.error, pagesRes.error, backupRes.error].some(
     (e) => e instanceof ApiError && e.status === 401,
   );
+  const openCancelled = pagesRes.error instanceof Error && pagesRes.error.message === "Notebook open cancelled";
   useEffect(() => {
     if (unauthorized) onSignedOut();
   }, [unauthorized, onSignedOut]);
+  useEffect(() => {
+    if (openCancelled && selected?.id && !pagesRes.isValidating) void pagesRes.mutate();
+  }, [openCancelled, selected?.id, pagesRes.isValidating, pagesRes.mutate]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -510,7 +515,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         <div className="flex-1 overflow-y-auto bg-muted/40 p-2 sm:p-3">
           {notebooksRes.error && !unauthorized ? (
             <LoadError error={notebooksRes.error} onRetry={() => refreshAll()} />
-          ) : pagesRes.error && !unauthorized ? (
+          ) : pagesRes.error && !unauthorized && !openCancelled ? (
             <LoadError
               error={pagesRes.error}
               onRetry={() => {
