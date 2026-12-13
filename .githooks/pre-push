@@ -11,7 +11,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   esac
   base=""
   case "$remote_sha" in
-    0000000000000000000000000000000000000000) ;;
+    0000000000000000000000000000000000000000)
+      up=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+      cur=$(git rev-parse --abbrev-ref HEAD)
+      if [ -n "$up" ] && [ "${up#origin/}" != "$cur" ]; then
+        base=$up
+      fi
+      ;;
     *) base=$remote_sha ;;
   esac
   "$root/scripts/pre-pr-loc.sh" "$base" "$local_sha" || status=1

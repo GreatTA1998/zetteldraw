@@ -7,7 +7,15 @@ CMD = re.compile(r"(^|[\s;&|])(git\s+push|gh\s+pr\s+create|origin\s+pr\s+create)
 
 
 def report():
-    proc = subprocess.run(["scripts/pre-pr-loc.sh"], text=True, capture_output=True)
+    base = ""
+    up = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+        text=True, capture_output=True,
+    )
+    cur = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip()
+    if up.returncode == 0 and up.stdout.strip().removeprefix("origin/") != cur:
+        base = up.stdout.strip()
+    proc = subprocess.run(["scripts/pre-pr-loc.sh", base], text=True, capture_output=True)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
