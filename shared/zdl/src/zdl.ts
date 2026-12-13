@@ -13,7 +13,6 @@ export const SUPPORTED_VERSIONS = Object.freeze([1, 2]);
 export const WRITER_VERSION = 2;
 /** Go 7 portrait width — default pageWidth for v1 logs. */
 export const PAGE_WIDTH_PX = 1264;
-export const LEGACY_PAGE_WIDTH = PAGE_WIDTH_PX;
 const OP_APPEND = 1;
 const OP_DELETE = 2;
 const OP_TRANSLATE = 3;
@@ -123,40 +122,6 @@ function readIds(view: DataView, offset: number): { ids: string[]; next: number 
   return { ids, next: o };
 }
 
-function readStroke(view: DataView, offset: number): { stroke: PaperStroke; next: number } {
-  const id = readId(view, offset);
-  let o = id.next;
-  if (o + 12 > view.byteLength) throw new ZdlFormatError("truncated stroke");
-  const n = view.getInt32(o);
-  o += 4;
-  if (n < 0 || n > (view.byteLength - (o + 8)) / STROKE_POINT_BYTES) {
-    throw new ZdlFormatError(`bad stroke point count ${n}`);
-  }
-  const t0 = Number(view.getBigInt64(o));
-  o += 8;
-  const points: PaperPoint[] = new Array(n);
-  const widths = new Array<number>(n);
-  for (let i = 0; i < n; i++) {
-    points[i] = {
-      x: view.getFloat32(o),
-      y: view.getFloat32(o + 4),
-      pressure: view.getFloat32(o + 8),
-      size: view.getFloat32(o + 12),
-      tiltX: view.getInt16(o + 16),
-      tiltY: view.getInt16(o + 18),
-      t: t0 + view.getInt32(o + 20),
-    };
-    widths[i] = view.getFloat32(o + 24);
-    o += STROKE_POINT_BYTES;
-  }
-  let color = 0xff000000;
-  if (o + 4 <= view.byteLength) {
-    color = view.getInt32(o);
-    o += 4; // legacy ARGB trailer
-  }
-  return { stroke: makeStroke(id.id, points, widths, color), next: o };
-}
-
 interface Piece {
   points: PaperPoint[];
   widths: number[];
@@ -254,164 +219,14 @@ function originOf(heights: number[], index: number): number {
   return y;
 }
 
-/** Full Ready replay — strokes + structure. */
+/** Full Ready replay — strokes + structure. Same replay the cloud ops run, decoded for drawing. */
 export function replayZdl(bytes: ArrayBuffer | Uint8Array): ZdlPaper {
-  const view =
-    bytes instanceof Uint8Array
-      ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      : new DataView(bytes);
-  if (
-    view.byteLength < 12 ||
-    view.getUint8(0) !== MAGIC0 ||
-    view.getUint8(1) !== MAGIC1 ||
-    view.getUint8(2) !== MAGIC2
-  ) {
-    throw new ZdlFormatError("not a notebook ink log");
-  }
-  const version = view.getUint8(3);
-  if (!(SUPPORTED_VERSIONS as readonly number[]).includes(version)) {
-    throw new ZdlFormatError(`unsupported notebook log ${version}`);
-  }
-  let o = 4;
-  let pageWidth = PAGE_WIDTH_PX;
-  if (version === WRITER_VERSION) {
-    pageWidth = view.getInt32(o);
-    o += 4;
-    if (pageWidth <= 0) throw new ZdlFormatError(`bad page width ${pageWidth}`);
-  }
-  const sliceHeight = view.getInt32(o);
-  o += 4;
-  const sliceCount = view.getInt32(o);
-  o += 4;
-  if (sliceCount < 0 || sliceCount > 100_000) {
-    throw new ZdlFormatError(`bad slice count ${sliceCount}`);
-  }
-  const heights: number[] = [];
-  const sliceIds: string[] = [];
-  for (let i = 0; i < sliceCount; i++) {
-    if (o + 4 > view.byteLength) throw new ZdlFormatError("truncated slice height");
-    const height = view.getInt32(o);
-    o += 4;
-    if (height <= 0) throw new ZdlFormatError("bad slice height");
-    const id = readId(view, o);
-    o = id.next;
-    heights.push(height);
-    sliceIds.push(id.id);
-  }
-
-  let strokes: PaperStroke[] = [];
-
-  const shiftStrokesFrom = (y: number, dy: number) => {
-    for (let i = 0; i < strokes.length; i++) {
-      const stroke = strokes[i];
-      for (const p of stroke.points) {
-        if (p.y >= y) {
-          strokes[i] = translateStroke(stroke, 0, dy);
-          break;
-        }
-      }
-    }
-  };
-
-  const closeGap = (slice: number) => {
-    const height = heights[slice];
-    shiftStrokesFrom(originOf(heights, slice) + height - 0.01, -height);
-    heights.splice(slice, 1);
-    sliceIds.splice(slice, 1);
-  };
-
-  const cut = (slice: number, recordedNewIds: string[]) => {
-    const top = originOf(heights, slice);
-    const bottom = top + heights[slice];
-    let cursor = 0;
-    const next: PaperStroke[] = [];
-    for (const stroke of strokes) {
-      if (stroke.bounds.bottom < top || stroke.bounds.top >= bottom) {
-        next.push(stroke);
-        continue;
-      }
-      if (whollyInside(stroke, top, bottom)) {
-        continue;
-      }
-      const pieces = split(stroke, top, bottom);
-      let keptId = false;
-      for (const piece of pieces) {
-        let id: string;
-        if (!piece.inside && !keptId) {
-          id = stroke.id;
-          keptId = true;
-        } else {
-          id = cursor < recordedNewIds.length ? recordedNewIds[cursor++] : stroke.id;
-        }
-        if (!piece.inside) {
-          next.push(makeStroke(id, piece.points, piece.widths, stroke.color));
-        }
-      }
-    }
-    strokes = next;
-  };
-
-  const applyTear = (slice: number, kind: number, newIds: string[]) => {
-    cut(slice, newIds);
-    if (kind !== TEAR_WIPE) closeGap(slice);
-  };
-
-  while (o + 5 <= view.byteLength) {
-    const op = view.getUint8(o);
-    o += 1;
-    const len = view.getInt32(o);
-    o += 4;
-    if (len < 0 || o + len > view.byteLength) break;
-    const start = o;
-    const end = o + len;
-    o = end;
-    try {
-      const payload = new DataView(view.buffer, view.byteOffset + start, len);
-      let p = 0;
-      if (op === OP_APPEND) {
-        const { stroke } = readStroke(payload, 0);
-        strokes.push(stroke);
-      } else if (op === OP_DELETE) {
-        const { ids } = readIds(payload, 0);
-        const gone = new Set(ids);
-        strokes = strokes.filter((s) => !gone.has(s.id));
-      } else if (op === OP_TRANSLATE) {
-        const ids = readIds(payload, 0);
-        p = ids.next;
-        const dx = payload.getFloat32(p);
-        const dy = payload.getFloat32(p + 4);
-        const want = new Set(ids.ids);
-        strokes = strokes.map((s) => (want.has(s.id) ? translateStroke(s, dx, dy) : s));
-      } else if (op === OP_TEAR) {
-        if (len < 5) throw new ZdlFormatError("truncated tear");
-        const kind = payload.getUint8(0);
-        const slice = payload.getInt32(1);
-        const newIds = readIds(payload, 5).ids;
-        if (slice >= 0 && slice < heights.length) {
-          applyTear(slice, kind, newIds);
-        }
-      } else if (op === OP_EXTEND) {
-        const id = readId(payload, 0);
-        p = id.next;
-        if (p + 4 > len) throw new ZdlFormatError("truncated extend");
-        const height = payload.getInt32(p);
-        if (height <= 0) throw new ZdlFormatError("bad extend height");
-        heights.push(height);
-        sliceIds.push(id.id);
-      } else {
-        throw new ZdlFormatError(`bad log op ${op}`);
-      }
-    } catch {
-      // Heal-in-place: keep good prefix (same as NotebookPaper.replay).
-      break;
-    }
-  }
-
+  const paper = livePaper(bytes);
   return {
-    pageWidth,
-    sliceHeight,
-    slices: sliceIds.map((id, i) => ({ id, height: heights[i] })),
-    strokes,
+    pageWidth: paper.pageWidth,
+    sliceHeight: paper.sliceHeight,
+    slices: paper.ids.map((id, i) => ({ id, height: paper.heights[i] })),
+    strokes: paper.strokes.map(decodeLive),
   };
 }
 
@@ -436,34 +251,38 @@ export function indexOfSliceId(paper: ZdlPaper, id: string): number {
   return paper.slices.findIndex((s) => s.id === id);
 }
 
-/**
- * Live page order: header slices + EXTEND − TEAR deletes (wipe keeps empty).
- * Stroke ops skipped by length.
- */
-export function readSliceIndex(bytes: ArrayBuffer | Uint8Array): ZdlSlice[] {
-  const view =
-    bytes instanceof Uint8Array
-      ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      : new DataView(bytes);
-  if (
-    view.byteLength < 12 ||
-    view.getUint8(0) !== MAGIC0 ||
-    view.getUint8(1) !== MAGIC1 ||
-    view.getUint8(2) !== MAGIC2
-  ) {
+interface LogHeader {
+  view: DataView;
+  pageWidth: number;
+  sliceHeight: number;
+  heights: number[];
+  ids: string[];
+  /** Offset of the first op record. */
+  ops: number;
+}
+
+function readHeader(bytes: ArrayBuffer | Uint8Array): LogHeader {
+  const src = asBytes(bytes);
+  const view = new DataView(src.buffer, src.byteOffset, src.byteLength);
+  if (view.byteLength < 12 || view.getUint8(0) !== MAGIC0 || view.getUint8(1) !== MAGIC1 || view.getUint8(2) !== MAGIC2) {
     throw new ZdlFormatError("not a notebook ink log");
   }
   const version = view.getUint8(3);
   assertSupportedVersion(version);
   let o = 4;
-  if (version === WRITER_VERSION) o += 4; // pageWidth
-  o += 4; // sliceHeight
+  let pageWidth = PAGE_WIDTH_PX;
+  if (version === WRITER_VERSION) {
+    pageWidth = view.getInt32(o);
+    o += 4;
+    if (pageWidth <= 0) throw new ZdlFormatError(`bad page width ${pageWidth}`);
+  }
+  const sliceHeight = view.getInt32(o);
+  o += 4;
   const sliceCount = view.getInt32(o);
   o += 4;
-  if (sliceCount < 0 || sliceCount > 100_000) {
-    throw new ZdlFormatError(`bad slice count ${sliceCount}`);
-  }
-  const slices: ZdlSlice[] = [];
+  if (sliceCount < 0 || sliceCount > 100_000) throw new ZdlFormatError(`bad slice count ${sliceCount}`);
+  const heights: number[] = [];
+  const ids: string[] = [];
   for (let i = 0; i < sliceCount; i++) {
     if (o + 4 > view.byteLength) throw new ZdlFormatError("truncated slice height");
     const height = view.getInt32(o);
@@ -471,8 +290,20 @@ export function readSliceIndex(bytes: ArrayBuffer | Uint8Array): ZdlSlice[] {
     if (height <= 0) throw new ZdlFormatError("bad slice height");
     const id = readId(view, o);
     o = id.next;
-    slices.push({ id: id.id, height });
+    heights.push(height);
+    ids.push(id.id);
   }
+  return { view, pageWidth, sliceHeight, heights, ids, ops: o };
+}
+
+/**
+ * Live page order: header slices + EXTEND − TEAR deletes (wipe keeps empty).
+ * Stroke ops skipped by length.
+ */
+export function readSliceIndex(bytes: ArrayBuffer | Uint8Array): ZdlSlice[] {
+  const { view, heights, ids, ops } = readHeader(bytes);
+  const slices: ZdlSlice[] = ids.map((id, i) => ({ id, height: heights[i] }));
+  let o = ops;
   while (o + 5 <= view.byteLength) {
     const op = view.getUint8(o);
     o += 1;
@@ -524,55 +355,13 @@ function putF32(view: DataView, offset: number, n: number) {
 
 /** Compact v2 Ready log: header slices + one APPEND per stroke. */
 export function encodeCompact(paper: ZdlPaper): Uint8Array {
-  const head: number[] = [MAGIC0, MAGIC1, MAGIC2, WRITER_VERSION];
-  putI32(head, paper.pageWidth);
-  putI32(head, paper.sliceHeight);
-  putI32(head, paper.slices.length);
-  for (const slice of paper.slices) {
-    putI32(head, slice.height);
-    putId(head, slice.id);
-  }
-  const chunks: Uint8Array[] = [Uint8Array.from(head)];
-  for (const stroke of paper.strokes) {
-    if (stroke.points.length === 0) continue;
-    const idBytes = utf8(stroke.id);
-    const payloadLen = 2 + idBytes.length + 4 + 8 + stroke.points.length * STROKE_POINT_BYTES + 4;
-    const rec = new Uint8Array(5 + payloadLen);
-    const view = new DataView(rec.buffer);
-    rec[0] = OP_APPEND;
-    view.setInt32(1, payloadLen);
-    let o = 5;
-    view.setUint16(o, idBytes.length);
-    rec.set(idBytes, o + 2);
-    o += 2 + idBytes.length;
-    view.setInt32(o, stroke.points.length);
-    o += 4;
-    const t0 = stroke.points[0].t;
-    view.setBigInt64(o, BigInt(Math.trunc(t0)));
-    o += 8;
-    for (let i = 0; i < stroke.points.length; i++) {
-      const p = stroke.points[i];
-      putF32(view, o, p.x);
-      putF32(view, o + 4, p.y);
-      putF32(view, o + 8, p.pressure);
-      putF32(view, o + 12, p.size);
-      view.setInt16(o + 16, p.tiltX);
-      view.setInt16(o + 18, p.tiltY);
-      view.setInt32(o + 20, Math.trunc(p.t - t0));
-      putF32(view, o + 24, stroke.widths[i] ?? BASE_WIDTH_PX);
-      o += STROKE_POINT_BYTES;
-    }
-    view.setInt32(o, 0xff000000);
-    chunks.push(rec);
-  }
-  const total = chunks.reduce((n, c) => n + c.length, 0);
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.length;
-  }
-  return out;
+  return encodeLive({
+    pageWidth: paper.pageWidth,
+    sliceHeight: paper.sliceHeight,
+    heights: paper.slices.map((s) => s.height),
+    ids: paper.slices.map((s) => s.id),
+    strokes: paper.strokes.map((s) => ownedStroke(s.id, s.points, s.widths, s.color)),
+  });
 }
 
 function writeIdBytes(id: string): Uint8Array {
@@ -599,6 +388,8 @@ interface LiveStroke {
   t0: number;
   points?: PaperPoint[];
   widths?: number[];
+  /** Raw y range and width pad, filled on first use. Points never change; only dx/dy do. */
+  range?: { minY: number; maxY: number; pad: number };
 }
 
 interface LivePaper {
@@ -636,20 +427,28 @@ function liveWidth(stroke: LiveStroke, i: number): number {
   return stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 24);
 }
 
-function liveBounds(stroke: LiveStroke): { top: number; bottom: number } {
-  let top = Infinity;
-  let bottom = -Infinity;
-  let max = BASE_WIDTH_PX;
-  for (let i = 0; i < stroke.n; i++) {
-    const y = stroke.points ? stroke.points[i].y + stroke.dy : stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 4) + stroke.dy;
-    const w = liveWidth(stroke, i);
-    if (w > max) max = w;
-    if (y < top) top = y;
-    if (y > bottom) bottom = y;
+function yRange(stroke: LiveStroke): { minY: number; maxY: number; pad: number } {
+  if (!stroke.range) {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let max = BASE_WIDTH_PX;
+    for (let i = 0; i < stroke.n; i++) {
+      const y = stroke.points ? stroke.points[i].y : stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 4);
+      const w = liveWidth(stroke, i);
+      if (w > max) max = w;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    stroke.range = { minY, maxY, pad: max * 0.5 + 2 };
   }
+  return stroke.range;
+}
+
+/** Float rounding is monotonic, so min/max of (y + dy) equals (min/max y) + dy exactly. */
+function liveBounds(stroke: LiveStroke): { top: number; bottom: number } {
   if (stroke.n === 0) return { top: 0, bottom: 0 };
-  const pad = max * 0.5 + 2;
-  return { top: top - pad, bottom: bottom + pad };
+  const r = yRange(stroke);
+  return { top: r.minY + stroke.dy - r.pad, bottom: r.maxY + stroke.dy + r.pad };
 }
 
 function decodeLive(stroke: LiveStroke): PaperStroke {
@@ -688,60 +487,9 @@ function readLiveStroke(view: DataView, offset: number): { stroke: LiveStroke; n
 }
 
 function livePaper(bytes: ArrayBuffer | Uint8Array): LivePaper {
-  const src = asBytes(bytes);
-  const view = new DataView(src.buffer, src.byteOffset, src.byteLength);
-  if (view.byteLength < 12 || view.getUint8(0) !== MAGIC0 || view.getUint8(1) !== MAGIC1 || view.getUint8(2) !== MAGIC2) {
-    throw new ZdlFormatError("not a notebook ink log");
-  }
-  const version = view.getUint8(3);
-  assertSupportedVersion(version);
-  let o = 4;
-  let pageWidth = PAGE_WIDTH_PX;
-  if (version === WRITER_VERSION) {
-    pageWidth = view.getInt32(o);
-    o += 4;
-    if (pageWidth <= 0) throw new ZdlFormatError(`bad page width ${pageWidth}`);
-  }
-  const sliceHeight = view.getInt32(o);
-  o += 4;
-  const sliceCount = view.getInt32(o);
-  o += 4;
-  if (sliceCount < 0 || sliceCount > 100_000) throw new ZdlFormatError(`bad slice count ${sliceCount}`);
-  const heights: number[] = [];
-  const ids: string[] = [];
-  for (let i = 0; i < sliceCount; i++) {
-    if (o + 4 > view.byteLength) throw new ZdlFormatError("truncated slice height");
-    const height = view.getInt32(o);
-    o += 4;
-    if (height <= 0) throw new ZdlFormatError("bad slice height");
-    const id = readId(view, o);
-    o = id.next;
-    heights.push(height);
-    ids.push(id.id);
-  }
-  let strokes: LiveStroke[] = [];
-  const shiftFrom = (y: number, dy: number) => {
-    for (const stroke of strokes) {
-      for (let i = 0; i < stroke.n; i++) {
-        const py = stroke.points ? stroke.points[i].y + stroke.dy : viewY(stroke, i);
-        if (py >= y) {
-          stroke.dy += dy;
-          break;
-        }
-      }
-    }
-  };
-  const closeGap = (slice: number) => {
-    const height = heights[slice];
-    shiftFrom(originOf(heights, slice) + height - 0.01, -height);
-    heights.splice(slice, 1);
-    ids.splice(slice, 1);
-  };
-  const applyTear = (slice: number, kind: number, recorded: string[]) => {
-    const cut = cutLive(strokes, heights, slice, recorded);
-    strokes = cut.stayed;
-    if (kind !== TEAR_WIPE) closeGap(slice);
-  };
+  const { view, ops, ...header } = readHeader(bytes);
+  const paper: LivePaper = { ...header, strokes: [] };
+  let o = ops;
   while (o + 5 <= view.byteLength) {
     const op = view.getUint8(o);
     o += 1;
@@ -753,16 +501,16 @@ function livePaper(bytes: ArrayBuffer | Uint8Array): LivePaper {
     try {
       const payload = new DataView(view.buffer, view.byteOffset + start, len);
       if (op === OP_APPEND) {
-        strokes.push(readLiveStroke(payload, 0).stroke);
+        paper.strokes.push(readLiveStroke(payload, 0).stroke);
       } else if (op === OP_DELETE) {
         const gone = new Set(readIds(payload, 0).ids);
-        strokes = strokes.filter((s) => !gone.has(s.id));
+        paper.strokes = paper.strokes.filter((s) => !gone.has(s.id));
       } else if (op === OP_TRANSLATE) {
         const list = readIds(payload, 0);
         const dx = payload.getFloat32(list.next);
         const dy = payload.getFloat32(list.next + 4);
         const want = new Set(list.ids);
-        for (const stroke of strokes) {
+        for (const stroke of paper.strokes) {
           if (!want.has(stroke.id)) continue;
           stroke.dx += dx;
           stroke.dy += dy;
@@ -772,14 +520,17 @@ function livePaper(bytes: ArrayBuffer | Uint8Array): LivePaper {
         const kind = payload.getUint8(0);
         const slice = payload.getInt32(1);
         const newIds = readIds(payload, 5).ids;
-        if (slice >= 0 && slice < heights.length) applyTear(slice, kind, newIds);
+        if (slice >= 0 && slice < paper.heights.length) {
+          paper.strokes = cutLive(paper.strokes, paper.heights, slice, newIds).stayed;
+          if (kind !== TEAR_WIPE) closeGap(paper, slice);
+        }
       } else if (op === OP_EXTEND) {
         const id = readId(payload, 0);
         if (id.next + 4 > len) throw new ZdlFormatError("truncated extend");
         const height = payload.getInt32(id.next);
         if (height <= 0) throw new ZdlFormatError("bad extend height");
-        heights.push(height);
-        ids.push(id.id);
+        paper.heights.push(height);
+        paper.ids.push(id.id);
       } else {
         throw new ZdlFormatError(`bad log op ${op}`);
       }
@@ -787,11 +538,7 @@ function livePaper(bytes: ArrayBuffer | Uint8Array): LivePaper {
       break;
     }
   }
-  return { pageWidth, sliceHeight, heights, ids, strokes };
-}
-
-function viewY(stroke: LiveStroke, i: number): number {
-  return stroke.view!.getFloat32(stroke.pointAt! + i * STROKE_POINT_BYTES + 4) + stroke.dy;
+  return paper;
 }
 
 function cutLive(
@@ -838,16 +585,18 @@ function cutLive(
   return { stayed, taken, newIds };
 }
 
+/** Shift every stroke with a point at or below y. */
 function shiftLiveFrom(strokes: LiveStroke[], y: number, dy: number) {
   for (const stroke of strokes) {
-    for (let i = 0; i < stroke.n; i++) {
-      const py = stroke.points ? stroke.points[i].y + stroke.dy : viewY(stroke, i);
-      if (py >= y) {
-        stroke.dy += dy;
-        break;
-      }
-    }
+    if (stroke.n > 0 && yRange(stroke).maxY + stroke.dy >= y) stroke.dy += dy;
   }
+}
+
+function closeGap(paper: LivePaper, slice: number) {
+  const height = paper.heights[slice];
+  shiftLiveFrom(paper.strokes, originOf(paper.heights, slice) + height - 0.01, -height);
+  paper.heights.splice(slice, 1);
+  paper.ids.splice(slice, 1);
 }
 
 function encodeLive(paper: LivePaper): Uint8Array {
@@ -972,10 +721,7 @@ export function reorderPageLog(bytes: ArrayBuffer | Uint8Array, pageId: string, 
   const oldOrigin = originOf(paper.heights, slice);
   const cut = cutLive(paper.strokes, paper.heights, slice, null);
   paper.strokes = cut.stayed;
-  const gap = paper.heights[slice];
-  shiftLiveFrom(paper.strokes, originOf(paper.heights, slice) + gap - 0.01, -gap);
-  paper.heights.splice(slice, 1);
-  paper.ids.splice(slice, 1);
+  closeGap(paper, slice);
   insertAt = Math.max(0, Math.min(insertAt, paper.heights.length));
   shiftLiveFrom(paper.strokes, originOf(paper.heights, insertAt) - 0.01, height);
   paper.heights.splice(insertAt, 0, height);
