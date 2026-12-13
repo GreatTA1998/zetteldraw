@@ -18,7 +18,7 @@ curl localhost:8787/healthz          # {"ok":true,"schema_version":4}
 
 To point the Boox at your Mac, build the app with `-Pzetteldraw.syncUrl=http://<mac-lan-ip>:8787 -Pzetteldraw.syncToken=dev-device-token`.
 
-Without Docker: `npm ci && DATABASE_URL=... DEVICE_TOKENS=... npm run dev`, plus either `R2_*` or `INK_WORKER_URL` + `INK_TOKEN` (or `BLOB_STORE=memory` locally). Migrations run on startup. `npx tsx scripts/ink-gate.ts ink-hashes.json` GETs every hash in that list and checks sha256. The list file is enough; the command does not open Postgres. `npx tsx src/scripts/ink-gate.ts` still reads the hash list from the database. `read-parity.ts` compares read-only responses from two bases.
+Without Docker: `npm ci && DATABASE_URL=... DEVICE_TOKENS=... npm run dev`, plus either `R2_*` or `INK_WORKER_URL` + `INK_TOKEN` (or `BLOB_STORE=memory` locally). Migrations run on startup. `npx tsx scripts/ink-gate.ts ink-hashes.json` GETs every hash in that list and checks sha256. The list file is enough; the command does not open Postgres. `npx tsx scripts/ink-restore.ts` is a dry run by default: it accepts a source only when sha256 matches, and it will not PUT unless `--execute` and `ELTON_APPROVED_INK_RESTORE=yes` are both set. It never overwrites or deletes. `npx tsx src/scripts/ink-gate.ts` still reads the hash list from the database. `read-parity.ts` compares read-only responses from two bases.
 
 ## Tests
 
