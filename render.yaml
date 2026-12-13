@@ -7,12 +7,13 @@ services:
     rootDir: server
     # Singapore is the closest Render region to the Supabase project (ap-northeast-1).
     region: singapore
-    # Free instances sleep after 15 idle minutes; the first request after that waits for a cold start.
-    plan: free
+    # standard stays up and has 2 GB. Free sleeps, and the live service is still free until Elton says go.
+    plan: standard
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /healthz
-    autoDeploy: true
+    # Stay off until the cutover go. A push must not resume or replace the suspended service.
+    autoDeploy: false
     envVars:
       - key: NODE_VERSION
         value: "22"
@@ -30,7 +31,16 @@ services:
         value: "false"
       - key: DATABASE_URL
         sync: false
-      # R2 ink via workers/ink (required). Live secrets stay in the dashboard until cutover.
+      # Direct R2 S3. Do not point these at the existing S3_* values: those are Supabase Storage.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        value: zetteldraw-ink
+      # Dual-run read fallback only. The cutover gate uses the R2 client above.
       - key: INK_WORKER_URL
         sync: false
       - key: INK_TOKEN
