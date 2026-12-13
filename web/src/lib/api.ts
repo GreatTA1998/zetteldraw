@@ -60,9 +60,10 @@ export function proxied(serverPath: string | null): string | null {
   return serverPath ? serverPath.replace(/^\/web\//, "/api/zd/") : null;
 }
 
-/** Ready .zdl bytes for a notebook (client canvas replay). */
-export function notebookInkUrl(notebookId: string): string {
-  return proxied(`/web/notebooks/${notebookId}/ink`)!;
+/** Ready .zdl bytes for a notebook (client canvas replay). `rev` busts the session paper cache after a move. */
+export function notebookInkUrl(notebookId: string, rev?: number | null): string {
+  const url = proxied(`/web/notebooks/${notebookId}/ink`)!;
+  return rev == null ? url : `${url}?v=${rev}`;
 }
 
 const REQUEST_TIMEOUT_MS = 90_000;

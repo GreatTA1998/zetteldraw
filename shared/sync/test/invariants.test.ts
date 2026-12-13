@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { readSliceIndex } from "@zetteldraw/zdl";
+import { indexOfSliceId, readSliceIndex, replayZdl, strokesForSlice } from "@zetteldraw/zdl";
 import {
   ackLostDevice,
   backupStatus,
@@ -16,6 +16,7 @@ import {
   getWriterStatus,
   listNotebooks,
   listPages,
+  notebookInkHash,
   renameNotebook,
   setNotebookArchived,
   HANDOFF_MS,
@@ -996,6 +997,62 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(moved).toEqual({ ok: true, page_id: PAGE_1, notebook_id: DEST });
     expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_S)!.ink_hash!)).map((s) => s.id)).toEqual([]);
     expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_D)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_1]);
+  });
+
+  it("create-then-move keeps dest strokes for the web ink path and the Boox pull", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const scratch = await makeZdlBlob([PAGE_1], 51, 3);
+    await r2.put(scratch.hash, scratch.bytes);
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [],
+        logs: [
+          { id: LOG_1, notebook_id: null, ink_hash: scratch.hash, ink_bytes: scratch.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: scratch.hash }], 1_100);
+    await handOff(db, USER.userId, true, { target: "cloud", now: 1_200 });
+
+    const before = replayZdl(scratch.bytes);
+    const beforeStrokes = strokesForSlice(before, indexOfSliceId(before, PAGE_1));
+    expect(beforeStrokes.length).toBe(3);
+
+    const created = await createNotebook(db, r2, USER, "Benjamin Franklin", null, 1_250);
+    const moved = await movePage(db, r2, USER, PAGE_1, created.notebook_id, null, 1_300, "scratchpad");
+    expect(moved).toEqual({ ok: true, page_id: PAGE_1, notebook_id: created.notebook_id });
+
+    const listed = await listPages(db, created.notebook_id, USER, r2, false);
+    expect(listed.map((p) => p.id)).toEqual([PAGE_1]);
+    expect(listed[0]?.ink_hash).toBeNull();
+    expect(listed[0]?.ink_bytes).toBe(0);
+
+    const destHash = await notebookInkHash(db, created.notebook_id, USER);
+    const destPaper = replayZdl(await r2.get(destHash));
+    const destIdx = indexOfSliceId(destPaper, PAGE_1);
+    expect(destIdx).toBeGreaterThanOrEqual(0);
+    expect(strokesForSlice(destPaper, destIdx).map((s) => s.id)).toEqual(beforeStrokes.map((s) => s.id));
+
+    const pulled = await pull(db, r2, SCHEMA_VERSION, 0, 200, USER);
+    const destLog = pulled.logs.find((row) => row.notebook_id === created.notebook_id);
+    expect(destLog?.ink_hash).toBe(destHash);
+    const pulledBytes = destLog?.ink_hash && pulled.blobs[destLog.ink_hash]
+      ? Uint8Array.from(Buffer.from(pulled.blobs[destLog.ink_hash], "base64"))
+      : await r2.get(destHash);
+    const pulledPaper = replayZdl(pulledBytes);
+    expect(strokesForSlice(pulledPaper, indexOfSliceId(pulledPaper, PAGE_1)).map((s) => s.id)).toEqual(
+      beforeStrokes.map((s) => s.id),
+    );
   });
 
   it("creates, renames, archives, and deletes a notebook without losing its pages", async () => {

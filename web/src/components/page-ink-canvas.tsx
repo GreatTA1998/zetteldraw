@@ -52,7 +52,7 @@ async function fetchInk(inkUrl: string): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 
-async function loadPaper(inkUrl: string): Promise<ZdlPaper> {
+export async function loadPaper(inkUrl: string): Promise<ZdlPaper> {
   let job = paperCache.get(inkUrl);
   if (!job) {
     job = fetchInk(inkUrl)

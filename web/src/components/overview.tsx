@@ -28,6 +28,7 @@ import {
   api,
   ApiError,
   fetcher,
+  notebookInkUrl,
   SCRATCHPAD,
   type BackupStatus,
   type Notebook,
@@ -164,7 +165,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     errorRetryCount: 0,
     onSuccess: (data) => {
       if (!selected || data.notebook_id !== selected.id) return;
-      prefetchPaper(`/api/zd/notebooks/${selected.id}/ink`);
+      prefetchPaper(notebookInkUrl(selected.id, data.pages[0]?.rev ?? selected.rev));
       if (writing.current) {
         synced.current = { ...synced.current, pages: { ...synced.current.pages, [data.notebook_id]: data.pages } };
         paint();
@@ -191,6 +192,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     },
   });
   const pages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
+  const paperUrl = selected ? notebookInkUrl(selected.id, pages?.[0]?.rev ?? selected.rev) : null;
   const [backupReady, setBackupReady] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setBackupReady(true), 0);
@@ -497,7 +499,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   index={i}
                   total={pages.length}
                   compact={shownColumns >= 10}
-                  inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
+                  inkUrl={paperUrl}
                   onOpen={openAt}
                   onMove={cloudWriter ? () => setMenu({ kind: "move", pageId: page.id }) : undefined}
                   onDelete={
@@ -619,7 +621,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         pages={pages ?? []}
         index={viewerIndex}
         notebookTitle={selected?.title ?? ""}
-        inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
+        inkUrl={paperUrl}
         onIndexChange={(i) => setViewerTarget(i === null ? null : { kind: "index", index: i })}
         onFollowLink={followLink}
       />
