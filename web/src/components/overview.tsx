@@ -12,7 +12,6 @@ import {
   busy,
   movedPagesToast,
   notebookOf,
-  pagesFetchIsCurrent,
   replay,
   rollback,
   type View,
@@ -146,11 +145,9 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const pagesRes = useSWR<PagesResponse>(
     pagesKey,
     async (key: string) => {
-      for (;;) {
-        const started = writeGen.current;
-        const data = await fetcher<PagesResponse>(key);
-        if (pagesFetchIsCurrent(started, writeGen.current)) return data;
-      }
+      const started = writeGen.current;
+      const data = await fetcher<PagesResponse>(key);
+      return started === writeGen.current ? data : fetcher<PagesResponse>(key);
     },
     {
     refreshInterval: refreshMs,
@@ -202,11 +199,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   });
   const dragId = useRef<string | null>(null);
   const cloudWriter = writerRes.data?.state === "cloud_live";
-  const [movePageId, setMovePageId] = useState<string | null>(null);
-  const [placeOpen, setPlaceOpen] = useState(false);
-  const dialogKind = useRef<"move" | "place">("move");
-  if (movePageId) dialogKind.current = "move";
-  if (placeOpen) dialogKind.current = "place";
+  const [dialog, setDialog] = useState<{ kind: "move"; pageId: string } | { kind: "place" } | null>(null);
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -331,16 +324,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         }
       }
       if (moved > 0 && movedTo) {
-        const title = notebooks?.find((n) => n.id === movedTo)?.title ?? "notebook";
-        toast(movedPagesToast(moved, title));
-        writeGen.current += 1;
-        void mutate(
-          (key) => typeof key === "string" && key.includes("/pages"),
-          undefined,
-          { revalidate: true },
-        );
+        toast(movedPagesToast(moved, notebooks?.find((n) => n.id === movedTo)?.title ?? "notebook"));
+        void mutate((key) => typeof key === "string" && key.includes("/pages"));
       }
     } finally {
+      writeGen.current += 1;
       draining.current = false;
       writing.current = false;
       setWriteBusy(false);
@@ -367,15 +355,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }, []);
 
   function moveSelected(notebookId: string) {
-    const pageId = movePageId;
-    if (!pageId || !selected) return;
-    setMovePageId(null);
+    if (dialog?.kind !== "move" || !selected) return;
+    const pageId = dialog.pageId;
+    setDialog(null);
     enqueue({ kind: "move", pageId, to: notebookId });
   }
 
   function placeSelected(parentId: string | null) {
     if (!selected || selected.kind !== "notebook" || !beginWrite()) return;
-    setPlaceOpen(false);
+    setDialog(null);
     void api
       .placeNotebook(selected.id, parentId, null)
       .then(() => {
@@ -459,7 +447,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   : "Source of truth: none"}
           </p>
           {cloudWriter && selected && selected.kind === "notebook" ? (
-            <Button variant="ghost" size="sm" onClick={() => setPlaceOpen(true)}>
+            <Button variant="ghost" size="sm" onClick={() => setDialog({ kind: "place" })}>
               Place under
             </Button>
           ) : null}
@@ -533,7 +521,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   compact={columns >= 10}
                   inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
-                  onMove={cloudWriter ? () => setMovePageId(page.id) : undefined}
+                  onMove={cloudWriter ? () => setDialog({ kind: "move", pageId: page.id }) : undefined}
                   onDelete={
                     cloudWriter
                       ? () => {
@@ -580,20 +568,17 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       </div>
 
       <Dialog
-        open={movePageId !== null || placeOpen}
+        open={dialog !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            setMovePageId(null);
-            setPlaceOpen(false);
-          }
+          if (!open) setDialog(null);
         }}
       >
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{dialogKind.current === "move" ? "Move page to notebook" : "Place notebook under"}</DialogTitle>
+            <DialogTitle>{dialog?.kind === "place" ? "Place notebook under" : "Move page to notebook"}</DialogTitle>
           </DialogHeader>
           <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
-            {placeOpen ? (
+            {dialog?.kind === "place" ? (
               <button
                 type="button"
                 className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
@@ -602,13 +587,13 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                 Top level
               </button>
             ) : null}
-            {pickerRows(notebooks ?? [], selected?.id, movePageId !== null).map((n) => (
+            {pickerRows(notebooks ?? [], selected?.id, dialog?.kind === "move").map((n) => (
               <button
                 key={n.id}
                 type="button"
                 className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
                 style={{ paddingLeft: 8 + n.depth * 16 }}
-                onClick={() => (movePageId ? moveSelected(n.id) : placeSelected(n.id))}
+                onClick={() => (dialog?.kind === "move" ? moveSelected(n.id) : placeSelected(n.id))}
               >
                 {n.title}
               </button>

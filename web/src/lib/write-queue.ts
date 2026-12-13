@@ -74,8 +74,3 @@ export function busy(status: number): boolean {
 export function movedPagesToast(count: number, title: string): string {
   return `Moved ${count} page${count === 1 ? "" : "s"} to ${title}`;
 }
-
-/** A page list fetched before the latest write must not replace the post-write view. */
-export function pagesFetchIsCurrent(startedAt: number, writeGen: number): boolean {
-  return startedAt === writeGen;
-}

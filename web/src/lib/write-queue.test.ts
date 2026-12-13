@@ -5,7 +5,6 @@ import {
   busy,
   movedPagesToast,
   notebookOf,
-  pagesFetchIsCurrent,
   replay,
   rollback,
   type View,
@@ -98,10 +97,5 @@ describe("write queue", () => {
   it("names the destination in the move confirmation", () => {
     expect(movedPagesToast(1, "Dest journal")).toBe("Moved 1 page to Dest journal");
     expect(movedPagesToast(2, "Dest journal")).toBe("Moved 2 pages to Dest journal");
-  });
-
-  it("rejects a page list that started before the latest write", () => {
-    expect(pagesFetchIsCurrent(3, 3)).toBe(true);
-    expect(pagesFetchIsCurrent(2, 3)).toBe(false);
   });
 });
