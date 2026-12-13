@@ -4,7 +4,6 @@ export class BadRequest extends Error {}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
-const POSITION = /^[0-9A-Za-z]+$/;
 
 export interface PushBody {
   schema_version: number;
@@ -68,7 +67,7 @@ export function parsePushBody(raw: unknown): PushBody {
     return {
       id: str(o, "id", w, UUID).toLowerCase(),
       title: str(o, "title", w),
-      position: str(o, "position", w, POSITION),
+      position: str(o, "position", w),
       parent_id: Object.prototype.hasOwnProperty.call(o, "parent_id")
         ? strOrNull(o, "parent_id", w, UUID)?.toLowerCase() ?? null
         : undefined,

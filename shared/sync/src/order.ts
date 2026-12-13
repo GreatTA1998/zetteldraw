@@ -88,6 +88,15 @@ function decrementInteger(x: string): string | null {
   return h + (h < "Z" ? rest + LAST : rest.slice(0, -1));
 }
 
+/**
+ * A write may store `position` only when it is an order key, or when it leaves
+ * an already stored invalid key unchanged. The live stress rows stay put.
+ */
+export function assertWritablePosition(position: string, stored?: string | null): void {
+  if (isOrderKey(position) || (stored != null && position === stored)) return;
+  throw new BadRequest(`invalid order key: ${position}`);
+}
+
 /** True when `key` is a base-62 fractional position. Stored junk such as `zzzz-stress-b` is false. */
 export function isOrderKey(key: string | null | undefined): key is string {
   if (key == null) return false;

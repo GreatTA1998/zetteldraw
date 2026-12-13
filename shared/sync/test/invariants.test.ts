@@ -555,6 +555,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
           {
             id: NB_1,
             title: "Work",
+            position: "a0",
             kind: "notebook",
             archived: 0,
             sort_order: 0,
@@ -1024,6 +1025,21 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     const scratch = await makeZdlBlob([], 41, 0);
     await r2.put(scratch.hash, scratch.bytes);
     await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    for (const row of [
+      { id: STRESS_A, title: "stress 32mb", position: "zzzz-stress-a" },
+      { id: STRESS_B, title: "stress dest", position: "zzzz-stress-b" },
+    ]) {
+      db.state.notebooks.set(row.id, {
+        ...row,
+        parent_id: null,
+        archived: false,
+        created_at: 1000,
+        updated_at: 1000,
+        deleted_at: null,
+        rev: 1,
+      });
+      db.state.row_owners.set(`notebooks:${row.id}`, USER.userId);
+    }
     await push(
       db,
       r2,
@@ -1032,8 +1048,8 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
         device_id: DEV_A,
         notebooks: [
           { id: NORMAL, title: "Normal", position: "a0", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
-          { id: STRESS_A, title: "stress 32mb", position: "zzzz-stress-a", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
-          { id: STRESS_B, title: "stress dest", position: "zzzz-stress-b", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: STRESS_A, title: "stress 32mb", position: "zzzz-stress-a", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 1 },
+          { id: STRESS_B, title: "stress dest", position: "zzzz-stress-b", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 1 },
         ],
         logs: [
           { id: LOG_1, notebook_id: null, ink_hash: scratch.hash, ink_bytes: scratch.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
@@ -1068,5 +1084,59 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(listed.find((n) => n.id === STRESS_A)?.position).toBe("zzzz-stress-a");
     expect(listed.find((n) => n.id === STRESS_B)?.position).toBe("zzzz-stress-b");
     expect(listed.find((n) => n.id === created.notebook_id)?.title).toBe("After junk");
+
+    const renamed = await renameNotebook(db, USER, STRESS_A, "stress renamed", 1_500);
+    expect(renamed.title).toBe("stress renamed");
+    expect(db.state.notebooks.get(STRESS_A)!.position).toBe("zzzz-stress-a");
+  });
+
+  it("rejects a new invalid position and keeps an unchanged stored key", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const STRESS_A = "a1111111-1111-4111-8111-111111111111";
+    const FRESH = "bbbb1111-1111-4111-8111-111111111111";
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    db.state.notebooks.set(STRESS_A, {
+      id: STRESS_A,
+      title: "stress 32mb",
+      position: "zzzz-stress-a",
+      parent_id: null,
+      archived: false,
+      created_at: 1000,
+      updated_at: 1000,
+      deleted_at: null,
+      rev: 1,
+    });
+    db.state.row_owners.set(`notebooks:${STRESS_A}`, USER.userId);
+
+    const pushNotebook = (id: string, title: string, position: string, updatedAt: number, baseRev: number) =>
+      push(
+        db,
+        r2,
+        {
+          schema_version: SCHEMA_VERSION,
+          device_id: DEV_A,
+          notebooks: [
+            { id, title, position, parent_id: null, archived: false, created_at: 1000, updated_at: updatedAt, deleted_at: null, base_rev: baseRev },
+          ],
+          logs: [],
+          links: [],
+          blobs: {},
+        },
+        USER,
+        updatedAt,
+      );
+
+    await expect(pushNotebook(FRESH, "fresh", "zzzz-stress-b", 1_100, 0)).rejects.toThrow(BadRequest);
+    await expect(pushNotebook(FRESH, "fresh", "zzzz-stress-b", 1_100, 0)).rejects.toThrow("invalid order key: zzzz-stress-b");
+    expect(db.state.notebooks.has(FRESH)).toBe(false);
+
+    await pushNotebook(STRESS_A, "stress kept", "zzzz-stress-a", 1_200, 1);
+    expect(db.state.notebooks.get(STRESS_A)).toMatchObject({ title: "stress kept", position: "zzzz-stress-a" });
+
+    await expect(pushNotebook(STRESS_A, "stress kept", "zzzz-stress-c", 1_300, db.state.notebooks.get(STRESS_A)!.rev)).rejects.toThrow(
+      "invalid order key: zzzz-stress-c",
+    );
+    expect(db.state.notebooks.get(STRESS_A)!.position).toBe("zzzz-stress-a");
   });
 });

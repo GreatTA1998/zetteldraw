@@ -73,7 +73,7 @@ function logRow(
 
 const now = Date.now() - 60_000;
 // Unique per run, so notebooks left by earlier runs against the same database never interleave.
-const notebookKey = `zz${Date.now().toString(36)}`;
+const notebookKey = `b0${Date.now().toString(36)}V`;
 const notebookA = randomUUID();
 const notebookB = randomUUID();
 const pages = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];

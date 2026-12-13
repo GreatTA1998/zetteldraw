@@ -7,7 +7,7 @@
 
 import { encodeCompact, movePageLogs, PAGE_WIDTH_PX, pageDeleteTear, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
-import { lastOrderKey, orderNeighbor, positionBetween } from "./order.js";
+import { assertWritablePosition, lastOrderKey, orderNeighbor, positionBetween } from "./order.js";
 import { cleanNotebookTitle, isAbove, shownParent } from "./tree.js";
 import { listPages } from "./web-reads.js";
 import { insertOwnedRow, recordLogVersionTx } from "./sync-core.js";
@@ -489,6 +489,7 @@ export async function placeNotebook(
       return { ok: true, notebook_id: id, parent_id: parent, position: row.position };
     }
     const position = positionBetween(left, right);
+    assertWritablePosition(position);
     if (parent && isAbove(rows, id, parent)) {
       let loop = rows.get(parent)!;
       while (shownParent(rows, loop.id)) loop = rows.get(loop.parent_id!)!;

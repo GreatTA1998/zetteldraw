@@ -507,7 +507,7 @@ export class FakePostgres implements SqlRunner {
       return { rows: row ? [{ ink_hash: row.ink_hash, ink_bytes: row.ink_bytes, rev: row.rev }] : [] };
     }
 
-    if (sql === "SELECT parent_id, position FROM notebooks WHERE id = $1") {
+    if (sql === "SELECT position FROM notebooks WHERE id = $1" || sql === "SELECT parent_id, position FROM notebooks WHERE id = $1") {
       const row = st.notebooks.get(String(params[0]));
       return { rows: row ? [{ parent_id: row.parent_id ?? null, position: row.position }] : [] };
     }

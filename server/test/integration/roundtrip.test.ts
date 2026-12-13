@@ -196,7 +196,7 @@ describe("sync round trip", () => {
     const notebook = (title: string, updated: number, baseRev: number, deletedAt: number | null = null) => ({
       id: nbId,
       title,
-      position: "b0",
+      position: "b00",
       created_at: 10,
       updated_at: updated,
       deleted_at: deletedAt,

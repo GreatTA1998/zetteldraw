@@ -52,23 +52,27 @@ describe("parsePushBody", () => {
     ).toThrow(BadRequest);
   });
 
-  it("rejects bad ids and positions", () => {
-    expect(() =>
-      parsePushBody({
-        schema_version: 1,
-        notebooks: [
-          {
-            id: "aaaaaaaa-1111-4111-8111-111111111111",
-            title: "x",
-            position: "a 0",
-            created_at: 1,
-            updated_at: 1,
-            deleted_at: null,
-            base_rev: 0,
-          },
-        ],
-      }),
-    ).toThrow(BadRequest);
+  it("rejects bad ids and accepts a position string for the write check", () => {
+    const notebook = (position: unknown) => ({
+      schema_version: 1,
+      notebooks: [
+        {
+          id: "aaaaaaaa-1111-4111-8111-111111111111",
+          title: "x",
+          position,
+          created_at: 1,
+          updated_at: 1,
+          deleted_at: null,
+          base_rev: 0,
+        },
+      ],
+    });
+    expect(() => parsePushBody({ schema_version: 1, notebooks: [{ ...notebook("a0").notebooks[0], id: "not-a-uuid" }] })).toThrow(
+      BadRequest,
+    );
+    // Order-key rejection is in push, which can leave an already stored key unchanged.
+    expect(parsePushBody(notebook("zzzz-stress-b")).notebooks[0].position).toBe("zzzz-stress-b");
+    expect(() => parsePushBody(notebook(1))).toThrow(BadRequest);
   });
 });
 

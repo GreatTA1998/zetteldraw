@@ -56,7 +56,7 @@ describe("Google auth + claim", () => {
           {
             id: notebookId,
             title: "Legacy shared note",
-            position: `claim${now.toString(36)}`,
+            position: `claim${now.toString(36)}V`,
             created_at: now,
             updated_at: now,
             deleted_at: null,
@@ -100,7 +100,7 @@ describe("Google auth + claim", () => {
           {
             id: bNote,
             title: "B only",
-            position: `b${now.toString(36)}`,
+            position: `b0${now.toString(36)}V`,
             created_at: now,
             updated_at: now,
             deleted_at: null,
