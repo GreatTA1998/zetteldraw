@@ -52,6 +52,11 @@ async function forward(request: NextRequest, ctx: Ctx, method: string, body?: st
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }
+  if (upstream.status >= 500) {
+    const text = await upstream.text();
+    console.error(JSON.stringify({ event: "zd_upstream", status: upstream.status, path: path.join("/"), body: text.slice(0, 300) }));
+    return new Response(text, { status: upstream.status, headers });
+  }
   return new Response(upstream.status === 304 || method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     headers,

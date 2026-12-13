@@ -67,6 +67,15 @@ export function notebookInkUrl(notebookId: string): string {
 
 const REQUEST_TIMEOUT_MS = 90_000;
 
+/** Toast text for a failed library call. A 500 keeps the server's error text. */
+export function libraryError(status: number, body: { error?: string; message?: string } | null): string {
+  const detail = body?.message || body?.error;
+  if (status === 401) return detail ? `401: ${detail}` : "Sign-in expired or was not accepted. Sign in again.";
+  if (status === 502 || status === 504) return detail ? `${status}: ${detail}` : "The zetteldraw server is not responding.";
+  if (status === 429) return detail ? `429: ${detail}` : "The library is busy. Wait a moment and try again.";
+  return detail ? `${status}: ${detail}` : `Request failed (${status}).`;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
@@ -95,17 +104,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (res.ok) throw new ApiError(res.status, "The library response was incomplete. Try again.");
     }
   }
-  if (!res.ok) {
-    const message =
-      res.status === 401
-        ? "Sign-in expired or was not accepted. Sign in again."
-        : res.status === 502 || res.status === 504
-          ? "The zetteldraw server is not responding."
-          : res.status === 429
-            ? "The library is busy. Wait a moment and try again."
-            : (body?.message ?? `Request failed (${res.status}).`);
-    throw new ApiError(res.status, message);
-  }
+  if (!res.ok) throw new ApiError(res.status, libraryError(res.status, body));
   if (body === null) throw new ApiError(res.status, "The library response was incomplete. Try again.");
   return body;
 }

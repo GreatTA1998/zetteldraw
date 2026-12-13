@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+// Authenticated write smoke against the throwaway library. Seeds the fixture,
+// then create, rename, place, archive, page move, reorder, delete, and undo.
+// Exits 1 on any failure. Reads SESSION_SECRET and DATABASE_URL from the
+// environment, or from ZD_SESSION_SECRET_FILE and ZD_DATABASE_URL_FILE.
+import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const OWNER = "staging-throwaway-gate0-20261213";
+const OTHER = "107887656487385459243";
+const shape = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "notebook-shape.json"), "utf8"));
+
+function envValue(name, fileName) {
+  if (process.env[name]) return process.env[name];
+  const file = process.env[fileName];
+  if (!file) throw new Error(`${name} or ${fileName} is required`);
+  const lines = readFileSync(file, "utf8").split("\n");
+  const line = (name === "DATABASE_URL" && lines.find((row) => row.startsWith("DATABASE_URL_POOLER=")))
+    || lines.find((row) => row.startsWith(`${name}=`));
+  if (!line) throw new Error(`${name} missing from ${fileName}`);
+  return line.slice(line.indexOf("=") + 1).trim();
+}
+
+const secret = envValue("SESSION_SECRET", "ZD_SESSION_SECRET_FILE").replace(/^SESSION_SECRET=/, "");
+const database = process.env.DATABASE_URL_POOLER || process.env.DATABASE_URL || envValue("DATABASE_URL", "ZD_DATABASE_URL_FILE");
+const origin = process.env.ZD_SMOKE_ORIGIN || "https://zetteldraw.com";
+const payload = Buffer.from(JSON.stringify({ sub: OWNER, email: null, exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+const token = `zd1.${payload}.${Buffer.from(createHmac("sha256", secret).update(payload).digest()).toString("base64url")}`;
+
+function sql(query) {
+  try {
+    return execFileSync("psql", [database, "-v", "ON_ERROR_STOP=1", "-At", "-c", query], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (err) {
+    throw new Error(`database query failed: ${String(err.stderr || err.message).replaceAll(database, "database").slice(0, 240)}`);
+  }
+}
+
+async function call(path, body) {
+  const res = await fetch(`${origin}/api/zd/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {
+      cookie: `zd_token=${token}`,
+      "sec-fetch-site": "same-origin",
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch { json = { error: text.slice(0, 180) }; }
+  if (!res.ok) {
+    const err = new Error(`${path} ${res.status}: ${json?.message || json?.error || text.slice(0, 180)}`);
+    err.status = res.status;
+    err.body = json;
+    throw err;
+  }
+  return json;
+}
+
+function books(list) {
+  return list.notebooks.filter((row) => row.kind === "notebook");
+}
+
+async function list() {
+  return books(await call("notebooks"));
+}
+
+function title(i) {
+  return `smoke-${String(i).padStart(2, "0")}`;
+}
+
+async function seed() {
+  let rows = await list();
+  const kept = rows.find((row) => row.title === "staging-throwaway") || rows.find((row) => row.title === title(0));
+  if (!kept) throw new Error("throwaway library has no page notebook");
+  if (kept.title !== title(0)) await call(`notebooks/${kept.id}/rename`, { title: title(0) });
+  rows = await list();
+  for (const row of rows) {
+    if (row.id === kept.id || /^smoke-\d\d$/.test(row.title)) continue;
+    await call(`notebooks/${row.id}/delete`, {});
+  }
+  rows = await list();
+  const have = new Set(rows.map((row) => row.title));
+  for (let i = 0; i < shape.rows.length; i++) {
+    if (!have.has(title(i))) await call("notebooks", { title: title(i), parent_id: null });
+  }
+  rows = await list();
+  const byTitle = new Map(rows.map((row) => [row.title, row]));
+  const ids = shape.rows.map((_, i) => byTitle.get(title(i))?.id);
+  if (ids.some((id) => !id)) throw new Error("fixture notebook missing after create");
+  const values = ids.map((id, i) => {
+    const parent = shape.rows[i].parent == null ? "null" : `'${ids[shape.rows[i].parent]}'`;
+    const position = shape.rows[i].position.replaceAll("'", "");
+    return `('${id}', '${position}', ${parent}, ${shape.rows[i].archived})`;
+  }).join(", ");
+  const updated = sql(`update notebooks n set position = v.position, parent_id = v.parent_id::uuid, archived = v.archived from row_owners o, (values ${values}) as v(id, position, parent_id, archived) where o.table_name='notebooks' and o.row_id=n.id and o.user_id='${OWNER}' and n.id::text = v.id returning n.id`)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^[0-9a-f-]{36}$/.test(line));
+  if (updated.length !== ids.length) throw new Error("shape seed did not update only the throwaway rows");
+}
+
+function assertShape(rows) {
+  if (rows.length !== shape.notebooks) throw new Error(`notebooks ${rows.length}, expected ${shape.notebooks}`);
+  if (rows.filter((row) => row.archived).length !== shape.archived) throw new Error("archived count");
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const index = new Map(shape.rows.map((row, i) => [title(i), i]));
+  let nested = 0;
+  for (let i = 0; i < shape.rows.length; i++) {
+    const row = rows.find((item) => item.title === title(i));
+    if (!row) throw new Error(`missing ${title(i)}`);
+    if (row.position !== shape.rows[i].position) throw new Error(`${title(i)} position ${row.position}`);
+    if (Boolean(row.archived) !== shape.rows[i].archived) throw new Error(`${title(i)} archived`);
+    const parent = row.parent_id ? byId.get(row.parent_id) : null;
+    const parentIndex = parent ? index.get(parent.title) : null;
+    if ((parentIndex ?? null) !== shape.rows[i].parent) throw new Error(`${title(i)} parent`);
+    if (parentIndex != null) nested++;
+  }
+  if (nested !== shape.nested) throw new Error(`nested ${nested}`);
+  for (const key of ["zzzz-stress-a", "zzzz-stress-b"]) {
+    if (!rows.some((row) => row.position === key)) throw new Error(`missing ${key}`);
+  }
+}
+
+async function main() {
+  const session = await fetch(`${origin.replace(/\/$/, "")}/api/session`, { headers: { cookie: `zd_token=${token}` } });
+  if (!session.ok) throw new Error(`session ${session.status}`);
+  const otherBefore = sql(`select count(*) from notebooks n join row_owners o on o.table_name='notebooks' and o.row_id=n.id where o.user_id='${OTHER}' and n.deleted_at is null`);
+  await seed();
+  let rows = await list();
+  assertShape(rows);
+  const host = rows.find((row) => row.title === title(0));
+  const dest = rows.find((row) => row.title === title(1));
+  const pages = (await call(`notebooks/${host.id}/pages`)).pages;
+  if (pages.length < 1) throw new Error("page notebook is empty");
+  const page = pages[0];
+  const failures = [];
+  const step = async (name, fn) => {
+    try { await fn(); } catch (err) { failures.push(`${name}: ${err.message || err}`); }
+  };
+  await step("rename", async () => {
+    await call(`notebooks/${dest.id}/rename`, { title: "smoke-renamed" });
+    await call(`notebooks/${dest.id}/rename`, { title: title(1) });
+  });
+  await step("place", async () => {
+    await call(`notebooks/${dest.id}/place`, { parent_id: host.id, before_id: null });
+    const parent = shape.rows[1].parent == null ? null : rows.find((row) => row.title === title(shape.rows[1].parent)).id;
+    await call(`notebooks/${dest.id}/place`, { parent_id: parent, before_id: null });
+  });
+  await step("archive", async () => {
+    await call(`notebooks/${dest.id}/archive`, { archived: !shape.rows[1].archived });
+    await call(`notebooks/${dest.id}/archive`, { archived: shape.rows[1].archived });
+  });
+  await step("move", async () => {
+    const moved = await call(`pages/${page.id}/move`, { notebook_id: dest.id, before_id: null, source_notebook_id: host.id });
+    if (moved.notebook_id !== dest.id) throw new Error("move did not land");
+    await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: dest.id });
+  });
+  await step("reorder", async () => {
+    const order = (await call(`notebooks/${host.id}/pages`)).pages.map((row) => row.id);
+    if (order.length > 1) await call(`pages/${order[0]}/reorder`, { after_id: order[order.length - 1], notebook_id: host.id });
+  });
+  await step("delete and undo", async () => {
+    await call(`pages/${page.id}/delete`, { notebook_id: host.id });
+    await call(`pages/${page.id}/undo`, {});
+  });
+  await step("create", async () => {
+    const created = await call("notebooks", { title: "smoke-created", parent_id: null });
+    const listed = await list();
+    if (!listed.some((row) => row.id === created.notebook_id)) throw new Error("created notebook missing from the list");
+    await call(`notebooks/${created.notebook_id}/delete`, {});
+  });
+  await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: dest.id }).catch(() => {});
+  await call(`pages/${page.id}/undo`, {}).catch(() => {});
+  await call(`notebooks/${dest.id}/rename`, { title: title(1) }).catch(() => {});
+  await seed();
+  assertShape(await list());
+  const restored = (await call(`notebooks/${host.id}/pages`)).pages.map((row) => row.id);
+  if (!restored.includes(page.id)) failures.push("moved page was not restored");
+  const otherAfter = sql(`select count(*) from notebooks n join row_owners o on o.table_name='notebooks' and o.row_id=n.id where o.user_id='${OTHER}' and n.deleted_at is null`);
+  if (otherAfter !== otherBefore) failures.push("other library notebook count changed");
+  if (failures.length) throw new Error(failures.join(" | "));
+  console.log(`smoke ok: ${shape.notebooks} notebooks, create/rename/place/archive/move/reorder/delete/undo`);
+}
+
+main().catch((err) => {
+  console.error(err.message || err);
+  process.exit(1);
+});
