@@ -114,6 +114,37 @@ function validateOrderKey(key: string): void {
   }
 }
 
+function isOrderKey(key: string | null | undefined): key is string {
+  if (key == null) return false;
+  try {
+    validateOrderKey(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A new key must be an order key. An already stored invalid key may stay unchanged. */
+export function assertWritablePosition(position: string, stored?: string | null): void {
+  if (isOrderKey(position) || (stored != null && position === stored)) return;
+  throw new BadRequest(`invalid order key: ${position}`);
+}
+
+function lastOrderKey(positions: Iterable<string>): string | null {
+  let last: string | null = null;
+  for (const position of positions) {
+    if (isOrderKey(position) && (last == null || position > last)) last = position;
+  }
+  return last;
+}
+
+function orderNeighbor(positions: readonly string[], from: number, dir: -1 | 1): string | null {
+  for (let i = from; i >= 0 && i < positions.length; i += dir) {
+    if (isOrderKey(positions[i])) return positions[i];
+  }
+  return null;
+}
+
 function midpoint(a: string, b: string | null): string {
   if (b != null && a >= b) throw new Error(`${a} >= ${b}`);
   if (a.endsWith(ZERO) || (b && b.endsWith(ZERO))) throw new Error("trailing zero");
@@ -514,7 +545,7 @@ export async function createNotebook(
     await requireCloudWriterTx(tx, scope.userId, now);
     const all = await ownedNotebooks(tx, scope.userId);
     if (parent && !all.rows.some((row) => row.id === parent)) throw new NotFound("parent notebook not found");
-    const last = all.rows.reduce<string | null>((pos, row) => (pos == null || row.position > pos ? row.position : pos), null);
+    const last = lastOrderKey(all.rows.map((row) => row.position));
     const id = crypto.randomUUID();
     const position = positionBetween(last, null);
     await insertOwnedRow(
@@ -639,8 +670,9 @@ export async function applyNotebookWrite(
         .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : 1));
       const at = before == null ? siblings.length : siblings.findIndex((item) => item.id === before);
       if (before && at < 0) throw new NotFound("before notebook not found");
-      const left = at > 0 ? siblings[at - 1].position : null;
-      const right = at < siblings.length ? siblings[at].position : null;
+      const positions = siblings.map((item) => item.position);
+      const left = at > 0 ? orderNeighbor(positions, at - 1, -1) : null;
+      const right = at < siblings.length ? orderNeighbor(positions, at, 1) : null;
       const position =
         shownParent(rows, notebookId) === parent && (left == null || left < row.position) && (right == null || row.position < right)
           ? row.position

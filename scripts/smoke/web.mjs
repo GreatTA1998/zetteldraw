@@ -301,6 +301,23 @@ async function main() {
     const order = pageIds(await inkBytes(host.id));
     if (order.length > 1) await rewrite(host.id, ["reorder", order[0], ""]);
   });
+  await step("reject stale hash, rev, and length", async () => {
+    const base = await meta(host.id);
+    const bytes = await inkBytes(host.id, base.rev);
+    const post = (headers, body) => fetch(`${origin}/api/zd/notebooks/${host.id}/log`, {
+      method: "POST",
+      headers: { cookie: `zd_token=${token}`, "sec-fetch-site": "same-origin", "content-type": "application/octet-stream", ...headers },
+      body,
+    });
+    const staleHash = await post({ "x-base-hash": "0".repeat(64), "x-base-rev": String(base.rev) }, bytes);
+    if (staleHash.ok) throw new Error("stale hash was accepted");
+    const staleRev = await post({ "x-base-hash": base.ink_hash, "x-base-rev": String(base.rev - 1) }, bytes);
+    if (staleRev.ok) throw new Error("stale rev was accepted");
+    const empty = await post({ "x-base-hash": base.ink_hash, "x-base-rev": String(base.rev) }, new Uint8Array());
+    if (empty.ok) throw new Error("empty log was accepted");
+    const after = await meta(host.id);
+    if (after.ink_hash !== base.ink_hash || after.rev !== base.rev) throw new Error("rejected write changed the log");
+  });
   await step("delete and undo", async () => {
     await rewrite(host.id, ["delete", page.id], page.id);
     await call(`pages/${page.id}/undo`, {});

@@ -557,6 +557,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
           {
             id: NB_1,
             title: "Work",
+            position: "a0",
             kind: "notebook",
             archived: 0,
             sort_order: 0,

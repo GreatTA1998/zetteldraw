@@ -24,6 +24,7 @@ import {
   type NotebookRow,
   type Status,
 } from "./lww.js";
+import { assertWritablePosition } from "./log-store.js";
 import {
   BadRequest,
   base64ToBytes,
@@ -173,6 +174,11 @@ async function upsertRow(
   cols: readonly string[],
   row: Record<string, unknown>,
 ): Promise<number> {
+  if (table === "notebooks") {
+    const stored = (await tx.query<{ position: string }>("SELECT parent_id, position FROM notebooks WHERE id = $1", [row.id])).rows[0]
+      ?.position;
+    assertWritablePosition(String(row.position), stored);
+  }
   const values = cols.map((c) => row[c]);
   const placeholders = cols.map((_, i) => `$${i + 1}`).join(", ");
   const updates = cols
