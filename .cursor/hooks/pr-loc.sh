@@ -16,6 +16,9 @@ def main():
     root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     os.chdir(root)
     subprocess.run(["sh", "scripts/install-loc-hooks.sh"], check=False)
+    if EVENT == "install":
+        json.dump({"permission": "allow"}, sys.stdout)
+        return
     if EVENT == "stop":
         code, text = report()
         if data.get("status") == "completed" and code:
