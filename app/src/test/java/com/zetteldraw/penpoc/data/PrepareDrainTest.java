@@ -62,6 +62,7 @@ public class PrepareDrainTest {
     }
 
     private final AtomicInteger pulls = new AtomicInteger();
+    private final AtomicInteger claims = new AtomicInteger();
 
     @Test
     public void onePrepareDrainsAPushThatAppliedNothingTheFirstTime() throws Exception {
@@ -225,13 +226,13 @@ public class PrepareDrainTest {
         });
 
         try {
-            engine().run();
+            engine().claimFromUser();
             fail("expected mid-pull transient 503");
         } catch (IOException ignored) {
         }
         assertEquals("server must NOT have committed claim before pull reached handoff_rev", 0, commits.get());
 
-        SyncEngine.Result ok = engine().run();
+        SyncEngine.Result ok = engine().claimFromUser();
         assertEquals("claimed", ok.claimStatus);
         assertEquals(1, commits.get());
         assertEquals(7L, device.repo.pullCursor());
@@ -267,7 +268,9 @@ public class PrepareDrainTest {
         AtomicInteger seals = new AtomicInteger();
         server = new TinyServer((path, body) -> {
             if (path.startsWith("/sync/claim-writer")) {
-                return "{\"ok\":true,\"status\":\"claimed\"}";
+                return claims.incrementAndGet() == 1
+                        ? "{\"ok\":true,\"status\":\"claimed\"}"
+                        : "{\"ok\":true,\"status\":\"already\"}";
             }
             if (path.startsWith("/sync/pull")) {
                 pulls.incrementAndGet();
@@ -282,8 +285,9 @@ public class PrepareDrainTest {
             }
             return route(path);
         });
+        engine().claimFromUser();
         prepare(false);
-        assertTrue("handoff take pulls the cloud copy", pulls.get() > 0);
+        assertTrue("explicit claim pulls the cloud copy", pulls.get() > 0);
         assertEquals(1, seals.get());
     }
 

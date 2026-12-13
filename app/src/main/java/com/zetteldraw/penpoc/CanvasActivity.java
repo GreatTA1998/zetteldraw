@@ -270,6 +270,7 @@ public final class CanvasActivity extends Activity {
         sotBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
         sotBanner.setBackgroundColor(Color.rgb(0xEE, 0xEE, 0xEE));
         sotBanner.setVisibility(View.GONE);
+        onTap(sotBanner, v -> confirmClaim());
         column.addView(sotBanner, matchWrap());
         column.addView(rule(), ruleLp());
 
@@ -3229,7 +3230,8 @@ public final class CanvasActivity extends Activity {
             return;
         }
         String block = SyncConfig.writerBlockMessage(this);
-        if (SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
+        boolean claim = SyncConfig.CLAIM_READY.equals(block);
+        if (claim || SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
             sotBanner.setText(block);
         } else {
             String name = SyncConfig.sotLabel(this);
@@ -3238,9 +3240,41 @@ public final class CanvasActivity extends Activity {
             }
             sotBanner.setText(getString(R.string.sot_read_only, name));
         }
+        sotBanner.setClickable(claim);
         sotBanner.setVisibility(View.VISIBLE);
         inkView.hold(PageInkView.Hold.RESTORING);
         createPageButton.setVisibility(View.GONE);
+    }
+
+    private void confirmClaim() {
+        if (!SyncConfig.CLAIM_READY.equals(SyncConfig.writerBlockMessage(this))) {
+            return;
+        }
+        LinearLayout box = panel();
+        box.addView(panelText("Claim replaces this Boox library with the web version.", 15));
+        addCancelConfirmRow(box, "Claim", this::startClaim, true);
+        showOverlay(box, centeredLp(), root);
+    }
+
+    private void startClaim() {
+        UiExecutors.loader.execute(() -> {
+            try {
+                SyncConfig cfg = SyncConfig.load(this);
+                SyncEngine.Result r = new SyncEngine(
+                        ZettelData.repository(this), new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                        cfg, System::currentTimeMillis).claimFromUser();
+                noteSyncLease(r);
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) {
+                        applySotChrome();
+                        onRemoteChange();
+                    }
+                });
+            } catch (Exception e) {
+                LaunchLog.mark("claim failed: " + e.getMessage());
+                runOnUiThread(() -> showFeedback("Claim failed"));
+            }
+        });
     }
 
     private void scheduleLeasePoll() {

@@ -160,6 +160,7 @@ public record SyncConfig(
     }
 
     public static final String HANDOFF_READ_ONLY = "Hand-off in progress, read-only";
+    public static final String CLAIM_READY = "Cloud edits ready: Claim";
 
     /**
      * Apply a {@code GET /web/writer} answer. Freeze when the server names a
@@ -181,12 +182,13 @@ public record SyncConfig(
                 || liveDeviceId == null || liveDeviceId.isEmpty()) {
             return false;
         }
-        boolean sealed = handoffOpen || prepared
+        boolean open = handoffOpen || "handoff_open".equals(state);
+        boolean sealed = open || prepared
                 || "cloud".equals(liveDeviceId)
-                || "handoff_open".equals(state)
                 || "cloud_live".equals(state);
         boolean live = thisDeviceId.equals(liveDeviceId) && !sealed;
-        String block = live ? "" : (sealed ? HANDOFF_READ_ONLY : "This device is not the live writer.");
+        String block = live ? "" : (sealed ? (open ? CLAIM_READY : HANDOFF_READ_ONLY)
+                : "This device is not the live writer.");
         noteLease(context, live, block, label, since);
         return true;
     }

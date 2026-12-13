@@ -23,7 +23,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
 case "$branch" in
-  tip|cursor/tip-436d) ;;
+  tip|cursor/tip-436d|cursor/unified-tip-d644) ;;
   *)
     echo "error: tip APKs may only be published from tip or cursor/tip-436d (currently on $branch)" >&2
     exit 1

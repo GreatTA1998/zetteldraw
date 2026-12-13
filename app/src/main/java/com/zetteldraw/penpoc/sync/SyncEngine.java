@@ -85,15 +85,24 @@ public final class SyncEngine {
 
     /** {@code onProgress} may run off the main thread (restore / Settings chip). */
     public Result run(Consumer<String> onProgress) throws IOException {
+        return run(onProgress, false);
+    }
+
+    /** Confirmed Claim tap only. Automatic sync, restore, and Prepare call {@link #run}. */
+    public Result claimFromUser() throws IOException {
+        return run(null, true);
+    }
+
+    private Result run(Consumer<String> onProgress, boolean allowHandoffClaim) throws IOException {
         GATE.lock();
         try {
-            return runLocked(onProgress);
+            return runLocked(onProgress, allowHandoffClaim);
         } finally {
             GATE.unlock();
         }
     }
 
-    private Result runLocked(Consumer<String> onProgress) throws IOException {
+    private Result runLocked(Consumer<String> onProgress, boolean allowHandoffClaim) throws IOException {
         SyncDiag diag = new SyncDiag(client, config);
         client.negotiateSchema();
         Result result = new Result();
@@ -130,11 +139,12 @@ public final class SyncEngine {
             }
 
             boolean[] pulledForHandoff = {false};
-            boolean live = claimLiveWriter(result, diag, pulledForHandoff);
+            boolean live = claimLiveWriter(result, diag, pulledForHandoff, allowHandoffClaim);
             fillWriterStatusIfMissing(result);
             if (live) {
                 // Legacy server fallback: if claim returned "claimed" directly without pull_required.
-                if ("claimed".equals(result.claimStatus) && !pulledForHandoff[0] && !result.restoredFromCloud) {
+                if (allowHandoffClaim && "claimed".equals(result.claimStatus)
+                        && !pulledForHandoff[0] && !result.restoredFromCloud) {
                     store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
                     diag.phase("handoff_catch_up");
                     pull(result, null, null, 0);
@@ -199,13 +209,9 @@ public final class SyncEngine {
             store.beginRemoteBatch();
             try {
                 boolean[] pulledForHandoff = {false};
-                boolean live = claimLiveWriter(result, diag, pulledForHandoff);
+                boolean live = claimLiveWriter(result, diag, pulledForHandoff, false);
                 fillWriterStatusIfMissing(result);
                 if (!live) return result;
-                if ("claimed".equals(result.claimStatus) && !pulledForHandoff[0]) {
-                    store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
-                    pull(result, null, null, 0);
-                }
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
 
                 checkPrepareCancelled();
@@ -337,14 +343,34 @@ public final class SyncEngine {
      * returns {@code pull_required} with {@code handoff_rev}, pull under {@code CLAIM_ADOPT}
      * until {@code pullCursor >= handoff_rev} before retrying {@code claim-writer} to commit.
      */
-    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff) throws IOException {
+    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff,
+                                    boolean allowHandoffClaim) throws IOException {
         if (config.accessToken().isEmpty()) {
             return true;
         }
         try {
+            if (!allowHandoffClaim) {
+                try {
+                    JSONObject w = client.writerStatus();
+                    if (w.optBoolean("handoff_open", false) || "handoff_open".equals(w.optString("state", ""))) {
+                        result.blockedAsNonWriter = true;
+                        result.writerBlockMessage = SyncConfig.CLAIM_READY;
+                        result.sotLabel = w.optString("device_label", "");
+                        result.sotSince = w.optLong("claimed_at", 0L);
+                        return false;
+                    }
+                } catch (IOException ignored) {
+                    // Status read failed: still refuse a claim-writer take below.
+                }
+            }
             JSONObject resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor());
             copySotFromJson(result, resp);
             String status = resp.optString("status", "");
+            if (!allowHandoffClaim && ("pull_required".equals(status) || "claimed".equals(status))) {
+                result.blockedAsNonWriter = true;
+                result.writerBlockMessage = SyncConfig.CLAIM_READY;
+                return false;
+            }
             if ("pull_required".equals(status)) {
                 long targetRev = resp.optLong("handoff_rev", 0L);
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
