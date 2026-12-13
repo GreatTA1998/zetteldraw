@@ -1,9 +1,7 @@
 #!/bin/sh
-# Optional local gate. Enable with: git config core.hooksPath .githooks
-# When PRE_PR_BASE is set, the push fails if the net LOC check fails.
+# Installed into .git/hooks/pre-push by scripts/install-loc-hooks.sh.
+# Cursor's hooksPath dispatcher calls that file when pre-push is linked there.
 set -eu
-if [ -z "${PRE_PR_BASE:-}" ]; then
-  echo "pre-push: before opening a PR, set PRE_PR_BASE to the PR base, or run scripts/pre-pr-loc.sh <pr-base>" >&2
-  exit 0
-fi
-exec "$(dirname "$0")/../scripts/pre-pr-loc.sh" "$PRE_PR_BASE"
+cat >/dev/null
+root=$(git rev-parse --show-toplevel)
+exec "$root/scripts/pre-pr-loc.sh"

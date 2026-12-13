@@ -1,11 +1,3 @@
 ## Net LOC
 
-Every agent that opens a pull request must run this first and paste the output below. Open the pull request only after that command exits zero.
-
-```
-scripts/pre-pr-loc.sh <pr-base>
-```
-
-Origin does not run `.github/workflows` on Origin pull requests, so this body is the net LOC record.
-
-<!-- paste the script output here -->
+Production cloc net above +5 is blocked unless a commit in the branch has the trailer `LOC-OK: reason`. The hooks print the report. Run `scripts/pre-pr-loc.sh` to see it.
