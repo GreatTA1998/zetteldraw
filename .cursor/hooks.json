@@ -3,6 +3,10 @@
   "hooks": {
     "beforeShellExecution": [
       {
+        "command": ".cursor/hooks/pr-loc.sh install",
+        "timeout": 20
+      },
+      {
         "command": ".cursor/hooks/pr-loc.sh before",
         "matcher": "push|pr create",
         "failClosed": true,
