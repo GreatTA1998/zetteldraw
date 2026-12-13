@@ -18,6 +18,7 @@ export function NotebookMenu({
   mode,
   notebooks,
   selectedId,
+  highlightId,
   writable,
   onClose,
   onSelect,
@@ -32,6 +33,7 @@ export function NotebookMenu({
   mode: MenuMode | null;
   notebooks: Notebook[];
   selectedId: string | undefined;
+  highlightId?: string | null;
   writable: boolean;
   onClose: () => void;
   onSelect: (id: string) => void;
@@ -52,6 +54,12 @@ export function NotebookMenu({
       setName("");
     } else if (mode.kind !== "rename") setName("");
   }, [mode]);
+  useEffect(() => {
+    if (!highlightId || mode === null) return;
+    setName("");
+    const row = document.getElementById(`notebook-row-${highlightId}`);
+    row?.scrollIntoView({ block: "nearest" });
+  }, [highlightId, mode, notebooks]);
   const selected = notebooks.find((n) => n.id === selectedId);
   const placing = mode?.kind === "place" ? mode.notebookId : null;
   const skip = placing ? subtreeIds(notebooks, placing) : new Set<string>();
@@ -133,6 +141,11 @@ export function NotebookMenu({
               </div>
             ) : null}
             <div className="flex max-h-[min(70vh,32rem)] flex-col gap-1 overflow-y-auto">
+              {mode?.kind === "move" && highlightId ? (
+                <p className="px-2 py-1 text-sm">
+                  {notebooks.find((n) => n.id === highlightId)?.title ?? "New notebook"} is ready. Move this page here?
+                </p>
+              ) : null}
               {mode?.kind === "place" ? (
                 <button type="button" className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted" onClick={() => onPlace(mode.notebookId, null, null)}>
                   Top level
@@ -142,6 +155,7 @@ export function NotebookMenu({
               {rows.map((row) => (
                 <button
                   key={row.id}
+                  id={`notebook-row-${row.id}`}
                   type="button"
                   draggable={writable && mode?.kind === "browse" && !archiveView && row.id !== SCRATCHPAD}
                   onDragStart={() => setDragId(row.id)}
@@ -158,7 +172,7 @@ export function NotebookMenu({
                     else onPlace(dragId, target?.parent_id ?? null, row.id);
                     setDragId(null);
                   }}
-                  className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
+                  className={`rounded-sm px-2 py-1 text-left text-sm hover:bg-muted ${row.id === highlightId ? "bg-muted font-medium ring-1 ring-foreground" : ""}`}
                   style={{ paddingLeft: 8 + row.depth * 16 }}
                   onClick={() => {
                     if (mode?.kind === "move") onMove(mode.pageId, row.id);
@@ -166,7 +180,7 @@ export function NotebookMenu({
                     else onSelect(row.id);
                   }}
                 >
-                  {row.title}
+                  {row.id === highlightId && mode?.kind === "move" ? `${row.title} · Move page here` : row.title}
                 </button>
               ))}
               {writable && mode?.kind !== "place" && !(mode?.kind === "browse" && archiveView) ? (

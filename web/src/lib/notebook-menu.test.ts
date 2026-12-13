@@ -23,6 +23,18 @@ describe("notebook menu", () => {
     expect(notebookMenuRows(notebooks, { archived: true }).map((r) => [r.id, r.depth])).toEqual([["c", 0]]);
   });
 
+  it("puts a notebook appended after the last position below every nested row", () => {
+    const live = [
+      ...notebooks,
+      { id: "book", kind: "notebook" as const, title: "book", parent_id: null, archived: false },
+      { id: "notes", kind: "notebook" as const, title: "Chapter notes", parent_id: "book", archived: false },
+      { id: "field", kind: "notebook" as const, title: "Field notes", parent_id: null, archived: false },
+    ];
+    const rows = notebookMenuRows(live, { archived: false, includeScratchpad: true, skip: new Set(["scratchpad"]) });
+    expect(rows.map((r) => r.title)).toEqual(["A", "B", "book", "Chapter notes", "Field notes"]);
+    expect(rows.at(-1)?.id).toBe("field");
+  });
+
   it("omits a notebook and its children from Place under", () => {
     const skip = subtreeIds(notebooks, "a");
     expect([...skip].sort()).toEqual(["a", "b", "c"]);

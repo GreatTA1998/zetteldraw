@@ -209,6 +209,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const dragId = useRef<string | null>(null);
   const cloudWriter = writerRes.data?.state === "cloud_live";
   const [menu, setMenu] = useState<MenuMode | null>(null);
+  const [createdId, setCreatedId] = useState<string | null>(null);
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -548,15 +549,22 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         mode={menu}
         notebooks={notebooks ?? []}
         selectedId={selected?.id}
+        highlightId={createdId}
         writable={cloudWriter}
-        onClose={() => setMenu(null)}
+        onClose={() => {
+          setMenu(null);
+          setCreatedId(null);
+        }}
         onMode={setMenu}
         onSelect={(id) => {
           select(id);
           setMenu(null);
+          setCreatedId(null);
         }}
         onMove={(_pageId, notebookId) => {
           setMenu(null);
+          setCreatedId(null);
+          if (notebookId === createdId) select(notebookId);
           enqueue({ kind: "move", pageId: _pageId, to: notebookId });
         }}
         onPlace={(notebookId, parentId, beforeId) =>
@@ -565,14 +573,25 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
             toast(parentId ? "Notebook placed" : "Notebook moved to top level");
           }, "Place failed")
         }
-        onCreate={(title, parentId, movePageId) =>
-          notebookWrite(async () => {
-            const created = await api.createNotebook(title, parentId);
-            toast(`Created ${created.title}`);
-            if (movePageId) enqueue({ kind: "move", pageId: movePageId, to: created.notebook_id });
-            else select(created.notebook_id);
-          }, "Create failed")
-        }
+        onCreate={(title, parentId, movePageId) => {
+          if (!beginWrite()) {
+            toast.error("Still saving. Try again.");
+            return;
+          }
+          void (async () => {
+            try {
+              const created = await api.createNotebook(title, parentId);
+              await notebooksRes.mutate();
+              toast(`Created ${created.title}`);
+              setCreatedId(created.notebook_id);
+              if (!movePageId) select(created.notebook_id);
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Create failed");
+            } finally {
+              endWrite();
+            }
+          })();
+        }}
         onRename={(notebookId, title) =>
           notebookWrite(async () => {
             const renamed = await api.renameNotebook(notebookId, title);
