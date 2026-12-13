@@ -948,4 +948,47 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(positionBetween("a0", "a1")).toBe("a0V");
     expect(positionBetween(null, "a0")).toBe("Zz");
   });
+
+  it("moves the last Scratchpad page into an empty notebook and keeps that page in the destination log", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const DEST = "dddd4444-4444-4444-8444-444444444444";
+    const LOG_S = "33333333-3333-4333-8333-333333333333";
+    const LOG_D = "44444444-4444-4444-8444-444444444444";
+    const scratch = await makeZdlBlob([PAGE_1], 31, 2);
+    const empty = await makeZdlBlob([], 32, 0);
+    await r2.put(scratch.hash, scratch.bytes);
+    await r2.put(empty.hash, empty.bytes);
+
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [
+          { id: DEST, title: "Temporary scratchpad", position: "a0", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        logs: [
+          { id: LOG_S, notebook_id: null, ink_hash: scratch.hash, ink_bytes: scratch.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: LOG_D, notebook_id: DEST, ink_hash: empty.hash, ink_bytes: empty.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [
+      { id: LOG_S, ink_hash: scratch.hash },
+      { id: LOG_D, ink_hash: empty.hash },
+    ], 1_100);
+    await handOff(db, USER.userId, true, { target: "cloud", now: 1_200 });
+
+    const moved = await movePage(db, r2, USER, PAGE_1, DEST, null, 1_300, "scratchpad");
+    expect(moved).toEqual({ ok: true, page_id: PAGE_1, notebook_id: DEST });
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_S)!.ink_hash!)).map((s) => s.id)).toEqual([]);
+    expect(readSliceIndex(await r2.get(db.state.notebook_logs.get(LOG_D)!.ink_hash!)).map((s) => s.id)).toEqual([PAGE_1]);
+  });
 });

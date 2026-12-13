@@ -80,6 +80,14 @@ describe("write queue", () => {
     expect(notebookOf(next, "b")).toBe("other");
   });
 
+  it("moves the last Scratchpad page onto an empty destination", () => {
+    const base: View = { pages: { scratchpad: [a], other: [] }, undo: null };
+    const next = applyOp(base, { kind: "move", pageId: "a", to: "other" });
+    expect(next.pages.scratchpad).toEqual([]);
+    expect(next.pages.other.map((item) => item.id)).toEqual(["a"]);
+    expect(notebookOf(next, "a")).toBe("other");
+  });
+
   it("does not invent a destination list that was never loaded", () => {
     const base: View = { pages: { scratchpad: [a, b] }, undo: null };
     const next = applyOp(base, { kind: "move", pageId: "b", to: "other" });
