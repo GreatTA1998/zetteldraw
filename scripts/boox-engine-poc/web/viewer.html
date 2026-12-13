@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Boox engine viewer</title>
+  <script src="https://cjrtnc.leaningtech.com/5.0/loader.js"></script>
+  <style>
+    body { margin: 0; font: 14px/1.4 sans-serif; background: #f4f1ea; color: #1c1c1c; }
+    header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; background: #fff; border-bottom: 1px solid #e4e0d8; }
+    header label { display: flex; gap: 8px; align-items: center; }
+    #grid { display: grid; gap: 8px; padding: 12px; }
+    #grid button { border: 0; padding: 0; background: transparent; cursor: pointer; }
+    #grid canvas { width: 100%; height: auto; background: #fff; display: block; box-shadow: 0 0 0 1px #e4e0d8; }
+    #review { display: none; position: fixed; inset: 0; background: #1a1a1a; color: #f4f1ea; }
+    #review.open { display: flex; flex-direction: column; }
+    #review .bar { display: flex; justify-content: space-between; padding: 10px 14px; }
+    #review .pages { flex: 1; display: flex; justify-content: center; align-items: center; gap: 8px; min-height: 0; }
+    #review canvas { max-height: 100%; width: auto; background: #fff; }
+    #status { margin: 0; padding: 8px 16px; white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Scratchpad</strong>
+    <label>Pages across <input id="cols" type="range" min="2" max="16" value="8"> <span id="cols-n">8</span></label>
+  </header>
+  <pre id="status">starting</pre>
+  <div id="grid"></div>
+  <div id="review">
+    <div class="bar"><span id="review-title"></span><button id="close" type="button">Close</button></div>
+    <div class="pages">
+      <canvas id="prev"></canvas>
+      <canvas id="main"></canvas>
+      <canvas id="next"></canvas>
+    </div>
+  </div>
+  <script type="module">
+    const status = document.getElementById("status");
+    const grid = document.getElementById("grid");
+    const cols = document.getElementById("cols");
+    const file = new URLSearchParams(location.search).get("file") || "/scripts/boox-engine-poc/local/live-scratchpad.zdl";
+    const say = (line) => { status.textContent = line; };
+    const paint = (canvas, packed, width, height) => {
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.strokeStyle = "#111";
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      let at = 0;
+      while (at < packed.length) {
+        const stroke = packed[at++];
+        const n = packed[at++];
+        ctx.lineWidth = Math.max(0.6, stroke);
+        ctx.beginPath();
+        if (n === 2) {
+          ctx.moveTo(packed[at], packed[at + 1]);
+          ctx.lineTo(packed[at] + 0.01, packed[at + 1]);
+        } else {
+          ctx.moveTo(packed[at], packed[at + 1]);
+          for (let i = 2; i < n; i += 2) ctx.lineTo(packed[at + i], packed[at + i + 1]);
+        }
+        ctx.stroke();
+        at += n;
+      }
+    };
+    const layout = () => {
+      document.getElementById("cols-n").textContent = cols.value;
+      grid.style.gridTemplateColumns = `repeat(${cols.value}, minmax(0, 1fr))`;
+    };
+    cols.addEventListener("input", layout);
+    layout();
+    let peak = 0;
+    const sample = () => { if (performance.memory) peak = Math.max(peak, performance.memory.usedJSHeapSize); };
+    const timer = setInterval(sample, 20);
+    try {
+      const t0 = performance.now();
+      await cheerpjInit({ version: 17, status: "none" });
+      const lib = await cheerpjRunLibrary("/app/scripts/boox-engine-poc/build/engine.jar");
+      const sheet = await lib.com.zetteldraw.poc.PageSheet;
+      const text = await sheet.open("/app" + file);
+      const digest = String(text);
+      const slices = await sheet.sliceCount();
+      const width = await sheet.pageWidth();
+      const scale = 0.18;
+      for (let slice = 0; slice < slices; slice++) {
+        const height = await sheet.pageHeight(slice);
+        const packed = await sheet.render(slice, scale);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-label", "Page " + (slice + 1));
+        const canvas = document.createElement("canvas");
+        paint(canvas, packed, Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+        button.append(canvas);
+        button.addEventListener("click", () => openReview(sheet, slice, slices, width));
+        grid.append(button);
+        sample();
+      }
+      clearInterval(timer);
+      const sha = (digest.match(/page1_sha256=(\w+)/) || [])[1] || "";
+      say("slices=" + slices + " page1_sha256=" + sha + " peak_js_heap=" + peak + " thumbs_ms=" + (performance.now() - t0).toFixed(1));
+      window.viewerReady = true;
+    } catch (err) {
+      clearInterval(timer);
+      let detail = "fail";
+      try { detail = err && err.toString ? await err.toString() : ""; } catch {}
+      say("FAIL " + detail);
+      window.viewerReady = true;
+    }
+    async function openReview(sheet, index, slices, width) {
+      const review = document.getElementById("review");
+      review.classList.add("open");
+      document.getElementById("review-title").textContent = "Page " + (index + 1) + " of " + slices;
+      const slots = [["prev", index - 1], ["main", index], ["next", index + 1]];
+      for (const [id, slice] of slots) {
+        const canvas = document.getElementById(id);
+        if (slice < 0 || slice >= slices) { canvas.width = 0; canvas.hidden = true; continue; }
+        canvas.hidden = false;
+        const height = await sheet.pageHeight(slice);
+        const packed = await sheet.render(slice, 1);
+        paint(canvas, packed, width, height);
+      }
+    }
+    document.getElementById("close").onclick = () => document.getElementById("review").classList.remove("open");
+  </script>
+</body>
+</html>

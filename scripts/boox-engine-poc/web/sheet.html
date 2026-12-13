@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Boox sheet</title>
+  <script src="https://cjrtnc.leaningtech.com/5.0/loader.js"></script>
+  <style>
+    body { font: 14px/1.4 sans-serif; margin: 24px; background: #f7f4ef; color: #1a1a1a; }
+    canvas { display: block; background: #fff; width: min(100%, 632px); height: auto; border: 1px solid #ddd; }
+    pre { background: #fff; padding: 12px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Boox sheet</h1>
+  <p>One replay. The paper stays open. Each page is drawn by InkRenderer, and only three rendered pages stay cached.</p>
+  <pre id="status">starting</pre>
+  <canvas id="page"></canvas>
+  <script type="module">
+    const status = document.getElementById("status");
+    const canvas = document.getElementById("page");
+    const file = new URLSearchParams(location.search).get("file") || "/scripts/boox-engine-poc/local/live-scratchpad.zdl";
+    const lines = [];
+    const say = (line) => { lines.push(line); status.textContent = lines.join("\n"); };
+    let peak = 0;
+    const sample = () => { if (performance.memory) peak = Math.max(peak, performance.memory.usedJSHeapSize); };
+    const timer = setInterval(sample, 20);
+    const paint = (packed, width, height) => {
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.strokeStyle = "#111";
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      let at = 0;
+      while (at < packed.length) {
+        const stroke = packed[at++];
+        const n = packed[at++];
+        ctx.lineWidth = Math.max(1, stroke);
+        ctx.beginPath();
+        if (n === 2) {
+          ctx.moveTo(packed[at], packed[at + 1]);
+          ctx.lineTo(packed[at] + 0.01, packed[at + 1]);
+        } else {
+          ctx.moveTo(packed[at], packed[at + 1]);
+          for (let i = 2; i < n; i += 2) ctx.lineTo(packed[at + i], packed[at + i + 1]);
+        }
+        ctx.stroke();
+        at += n;
+      }
+    };
+    try {
+      const t0 = performance.now();
+      await cheerpjInit({ version: 17, status: "none" });
+      const lib = await cheerpjRunLibrary("/app/scripts/boox-engine-poc/build/engine.jar");
+      const PageSheet = await lib.com.zetteldraw.poc.PageSheet;
+      const text = await PageSheet.open("/app" + file);
+      say(String(text).trim());
+      const slices = await PageSheet.sliceCount();
+      const width = await PageSheet.pageWidth();
+      say("slices=" + slices);
+      say("page_width=" + width);
+      const show = Math.min(3, slices);
+      for (let slice = 0; slice < show; slice++) {
+        const height = await PageSheet.pageHeight(slice);
+        const packed = await PageSheet.render(slice, 1);
+        sample();
+        if (slice === 0) paint(packed, width, height);
+        say("rendered_slice=" + slice + " height=" + height + " floats=" + packed.length);
+      }
+      clearInterval(timer);
+      say("peak_js_heap=" + peak);
+      if (performance.memory) say("js_heap_used=" + performance.memory.usedJSHeapSize);
+      say("first_paint_ms=" + (performance.now() - t0).toFixed(1));
+      say("DONE");
+    } catch (err) {
+      clearInterval(timer);
+      let detail = "fail";
+      try { detail = err && err.toString ? await err.toString() : ""; } catch {}
+      say("FAIL " + detail);
+      say("DONE");
+    }
+  </script>
+</body>
+</html>
