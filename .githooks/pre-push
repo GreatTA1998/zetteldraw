@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Regenerating PositionsCore.java and order-vectors.json must be a no-op.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+bash "$root/scripts/check-positions-generated.sh"

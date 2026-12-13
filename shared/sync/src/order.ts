@@ -1,6 +1,6 @@
 /**
- * Base-62 fractional position keys ("a0", "a0V", "a1", ...), byte-for-byte compatible
- * with app/Positions.java and the `fractional-indexing` package (COLLATE "C").
+ * Base-62 fractional position keys ("a0", "a0V", "a1", ...), the source for
+ * app PositionsCore.java and the `fractional-indexing` package (COLLATE "C").
  */
 
 import { BadRequest } from "./types.js";
