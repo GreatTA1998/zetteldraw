@@ -30,11 +30,8 @@ describe("write queue", () => {
     expect(replay(start(), ops).pages.scratchpad.map((item) => item.id)).toEqual(["c"]);
   });
 
-  it("leaves the pending pages alone when undo is not a paper op", () => {
-    const ops: WriteOp[] = [
-      { kind: "delete", page: b, notebookId: "scratchpad" },
-      { kind: "undo", pageId: "b" },
-    ];
+  it("keeps a held delete off the pending page list", () => {
+    const ops: WriteOp[] = [{ kind: "delete", page: b, notebookId: "scratchpad" }];
     expect(replay(start(), ops).pages.scratchpad.map((item) => item.id)).toEqual(["a", "c"]);
   });
 
@@ -51,10 +48,9 @@ describe("write queue", () => {
   it("rolls back the failed op and later ops on the same notebook", () => {
     const ops: WriteOp[] = [
       { kind: "delete", page: a, notebookId: "scratchpad" },
-      { kind: "undo", pageId: "a" },
       { kind: "delete", page: c, notebookId: "scratchpad" },
     ];
-    expect(rollback(ops, 0, start())).toEqual([ops[1]]);
+    expect(rollback(ops, 0, start())).toEqual([]);
   });
 
   it("keeps a later op on a different notebook", () => {

@@ -309,7 +309,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
   async function send(op: WriteOp) {
     const writer = await fetcher<WriterStatus>(api.writerKey);
-    const notebookId = op.kind === "move" ? notebookOf(synced.current, op.pageId) : op.kind === "undo" ? null : op.notebookId;
+    const notebookId = op.kind === "move" ? notebookOf(synced.current, op.pageId) : op.notebookId;
     if (!notebookId) throw new ApiError(404, "That page was moved.");
     const baseRev =
       op.kind === "delete"
@@ -406,19 +406,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   function enqueue(op: WriteOp) {
     const held = queue.current[0];
     if (held?.kind === "delete" && queue.current.length === 1 && !draining.current) {
-      if (op.kind === "undo") {
-        if (held.page.id !== op.pageId) return;
-        window.clearTimeout(holdDelete.current);
-        queue.current = [];
-        paint();
-        setWriteBusy(false);
-        return;
-      }
       window.clearTimeout(holdDelete.current);
       void drain().then(() => enqueue(op));
       return;
     }
-    if (op.kind === "undo") return;
     if (selected && pages && !synced.current.pages[selected.id] && queue.current.length === 0) {
       synced.current = { ...synced.current, pages: { ...synced.current.pages, [selected.id]: pages } };
     }
@@ -571,7 +562,14 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                             duration: 5000,
                             action: {
                               label: "Undo",
-                              onClick: () => enqueue({ kind: "undo", pageId: page.id }),
+                              onClick: () => {
+                                const held = queue.current[0];
+                                if (held?.kind !== "delete" || held.page.id !== page.id || draining.current) return;
+                                window.clearTimeout(holdDelete.current);
+                                queue.current = [];
+                                paint();
+                                setWriteBusy(false);
+                              },
                             },
                           });
                         }

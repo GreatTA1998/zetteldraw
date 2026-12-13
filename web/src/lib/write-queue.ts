@@ -2,7 +2,6 @@ import type { Page } from "./api";
 
 export type WriteOp =
   | { kind: "delete"; page: Page; notebookId: string }
-  | { kind: "undo"; pageId: string }
   | { kind: "move"; pageId: string; to: string }
   | { kind: "reorder"; notebookId: string; pageId: string; pages: Page[] };
 
@@ -18,7 +17,6 @@ export function notebookOf(view: View, pageId: string): string | null {
 }
 
 export function applyOp(view: View, op: WriteOp): View {
-  if (op.kind === "undo") return view;
   if (op.kind === "delete") {
     const pages = view.pages[op.notebookId] ?? [];
     return { pages: { ...view.pages, [op.notebookId]: pages.filter((page) => page.id !== op.page.id) } };
@@ -45,7 +43,6 @@ export function replay(base: View, ops: WriteOp[]): View {
 
 function notebooks(op: WriteOp, view: View): string[] {
   if (op.kind === "delete" || op.kind === "reorder") return [op.notebookId];
-  if (op.kind === "undo") return [];
   const from = notebookOf(view, op.pageId);
   return from ? [from, op.to] : [op.to];
 }
