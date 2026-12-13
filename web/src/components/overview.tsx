@@ -163,14 +163,13 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       }
       enrichingLinks.current = true;
       const started = writeGen.current;
-      void loadPages(selected.id, true)
+      void loadPages(data.notebook_id, true)
         .then((full) => {
           if (started !== writeGen.current || writing.current || queue.current.length) {
             enrichingLinks.current = false;
             return;
           }
-          if (full.notebook_id === selected.id) void pagesRes.mutate(full, { revalidate: false });
-          else enrichingLinks.current = false;
+          void mutate(`${api.pagesKey(full.notebook_id)}?links=0`, full, { revalidate: false });
         })
         .catch(() => {
           enrichingLinks.current = false;
@@ -178,6 +177,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     },
   });
   const pages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
+  useEffect(() => {
+    if (!selected?.id || !pagesRes.data || pagesRes.data.notebook_id === selected.id || pagesRes.isValidating) return;
+    void pagesRes.mutate();
+  }, [selected?.id, pagesRes.data, pagesRes.isValidating, pagesRes.mutate]);
   const paperUrl = selected ? notebookInkUrl(selected.id, pages?.[0]?.rev ?? selected.rev) : null;
   const [backupReady, setBackupReady] = useState(false);
   useEffect(() => {
@@ -362,8 +365,22 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           const bytes = await deletePage(op.page.id);
           queue.current = [{ ...op, bytes, hash: now.ink_hash, rev: now.rev }];
           await showResident(op.notebookId);
+          toast("Deleted. Sync to apply.", {
+            duration: 5000,
+            action: {
+              label: "Undo",
+              onClick: () => {
+                const held = queue.current[0];
+                if (held?.kind !== "delete" || held.page.id !== op.page.id || draining.current) return;
+                window.clearTimeout(holdDelete.current);
+                queue.current = [];
+                void undoPendingDelete().then(() => showResident(held.notebookId)).catch((err) => toast.error(err instanceof Error ? err.message : "Undo failed"));
+                holdLibrary(false);
+                setWriteBusy(false);
+              },
+            },
+          });
           holdDelete.current = window.setTimeout(() => void drain(), 5000);
-          return;
           return;
         }
         if (op.kind === "move") {
@@ -524,21 +541,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                       ? () => {
                           if (!selected) return;
                           enqueue({ kind: "delete", page, notebookId: selected.id });
-                          toast("Deleted. Sync to apply.", {
-                            duration: 5000,
-                            action: {
-                              label: "Undo",
-                              onClick: () => {
-                                const held = queue.current[0];
-                                if (held?.kind !== "delete" || held.page.id !== page.id || draining.current) return;
-                                window.clearTimeout(holdDelete.current);
-                                queue.current = [];
-                                void undoPendingDelete().then(() => showResident(held.notebookId)).catch((err) => toast.error(err instanceof Error ? err.message : "Undo failed"));
-                                holdLibrary(false);
-                                setWriteBusy(false);
-                              },
-                            },
-                          });
                         }
                       : undefined
                   }

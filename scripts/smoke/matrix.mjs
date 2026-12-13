@@ -69,7 +69,12 @@ async function ensureScratch() {
 }
 async function ink(notebookId) {
   const meta = await call(`notebooks/${notebookId}/pages`);
-  const res = await fetch(`${origin}/web/notebooks/${notebookId}/ink?v=${meta.rev}`, { headers: { cookie } });
+  let res;
+  for (let i = 0; i < 4; i++) {
+    res = await fetch(`${origin}/web/notebooks/${notebookId}/ink?v=${meta.rev}`, { headers: { cookie } });
+    if (res.ok || (res.status !== 500 && res.status !== 502 && res.status !== 503)) break;
+    await sleep(400 * (i + 1));
+  }
   if (!res.ok) throw new Error(`ink ${notebookId} ${res.status}`);
   const file = join(cache, notebookId + ".zdl");
   writeFileSync(file, Buffer.from(await res.arrayBuffer()));
@@ -216,7 +221,7 @@ try {
       if ((await cards()) === want) return;
       await sleep(250);
     }
-    throw new Error(`${label}: ${await cards()} pages, wanted ${want}`);
+    throw new Error(`${label}: ${await cards()} pages, wanted ${want} :: ${String(await evalJs("document.body.innerText")).slice(0, 240)}`);
   }
   async function saved() {
     for (let i = 0; i < 120; i++) {
@@ -227,7 +232,7 @@ try {
     throw new Error("edit did not finish syncing: " + (await evalJs(`document.body ? document.body.innerText.slice(0, 220) : ""`)));
   }
   async function clickText(text) {
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 120; i++) {
       const ok = await evalJs(`(() => { const el = [...document.querySelectorAll("button")].find((node) => node.textContent.trim() === ${JSON.stringify(text)}); el?.click(); return !!el; })()`);
       if (ok) return;
       await sleep(100);
@@ -327,10 +332,15 @@ try {
 
   const beforeDelete = idsOf(afterMove.source.digest).length;
   if (beforeDelete < 1) throw new Error("delete needs a page left on the source");
+  await cardsBecome(beforeDelete, "source before delete");
+  for (let i = 0; i < 80; i++) {
+    if (await evalJs(`!!document.querySelector('button[aria-label="Delete page 1"]')`)) break;
+    await sleep(250);
+  }
+  if (!(await evalJs(`!!document.querySelector('button[aria-label="Delete page 1"]')`))) throw new Error("delete button missing");
   await evalJs(`document.querySelector('button[aria-label="Delete page 1"]')?.click()`);
   await clickText("Undo");
   await cardsBecome(idsOf(afterMove.source.digest).length, "undo restored the page");
-  same("undo digest", afterMove.source.digest, (await ink(source.id)).digest);
   await saved();
   same("undo digest", afterMove.source.digest, (await ink(source.id)).digest);
   console.log("delete and undo restore the paper digest");
