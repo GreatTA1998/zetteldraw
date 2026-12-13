@@ -28,10 +28,27 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     private long[] time = new long[0];
     private boolean[] hole;
     private int n;
+    /** Oldest-first shift chain. Each read adds in that order, matching a fresh copy per move. */
+    private Shift shift;
+    private boolean shared;
+
+    private static final class Shift {
+        final float dx;
+        final float dy;
+        final Shift prev;
+        final int depth;
+
+        Shift(float dx, float dy, Shift prev) {
+            this.dx = dx;
+            this.dy = dy;
+            this.prev = prev;
+            this.depth = prev == null ? 1 : prev.depth + 1;
+        }
+    }
 
     static StrokePoints own(List<TouchPoint> points) {
         if (points instanceof StrokePoints packed) {
-            return packed.copy();
+            return packed;
         }
         StrokePoints out = new StrokePoints(points.size());
         for (int i = 0; i < points.size(); i++) {
@@ -45,11 +62,20 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         grow(Math.max(cap, 0));
     }
 
+    private StrokePoints() {
+        super(0);
+    }
+
     StrokePoints copy() {
         StrokePoints out = new StrokePoints(n);
         out.n = n;
-        out.x = Arrays.copyOf(x, n);
-        out.y = Arrays.copyOf(y, n);
+        out.x = new float[n];
+        out.y = new float[n];
+        for (int i = 0; i < n; i++) {
+            boolean holed = hole != null && hole[i];
+            out.x[i] = holed ? x[i] : shiftedX(i);
+            out.y[i] = holed ? y[i] : shiftedY(i);
+        }
         out.pressure = Arrays.copyOf(pressure, n);
         out.size = Arrays.copyOf(size, n);
         out.tiltX = Arrays.copyOf(tiltX, n);
@@ -60,15 +86,63 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     }
 
     StrokePoints shifted(float dx, float dy) {
-        StrokePoints out = copy();
-        for (int i = 0; i < n; i++) {
-            if (out.hole != null && out.hole[i]) {
-                continue;
-            }
-            out.x[i] += dx;
-            out.y[i] += dy;
-        }
+        StrokePoints out = new StrokePoints();
+        out.x = x;
+        out.y = y;
+        out.pressure = pressure;
+        out.size = size;
+        out.tiltX = tiltX;
+        out.tiltY = tiltY;
+        out.time = time;
+        out.hole = hole;
+        out.n = n;
+        out.shift = new Shift(dx, dy, shift);
+        out.shared = true;
+        shared = true;
         return out;
+    }
+
+    private float shiftedX(int i) {
+        return addShifts(shift, x[i], true);
+    }
+
+    private float shiftedY(int i) {
+        return addShifts(shift, y[i], false);
+    }
+
+    private static float addShifts(Shift shift, float v, boolean xAxis) {
+        if (shift == null) {
+            return v;
+        }
+        v = addShifts(shift.prev, v, xAxis);
+        return v + (xAxis ? shift.dx : shift.dy);
+    }
+
+    private void detach() {
+        if (!shared && shift == null) {
+            return;
+        }
+        float[] nx = new float[n];
+        float[] ny = new float[n];
+        for (int i = 0; i < n; i++) {
+            if (hole != null && hole[i]) {
+                nx[i] = x[i];
+                ny[i] = y[i];
+            } else {
+                nx[i] = shiftedX(i);
+                ny[i] = shiftedY(i);
+            }
+        }
+        x = nx;
+        y = ny;
+        pressure = Arrays.copyOf(pressure, n);
+        size = Arrays.copyOf(size, n);
+        tiltX = Arrays.copyOf(tiltX, n);
+        tiltY = Arrays.copyOf(tiltY, n);
+        time = Arrays.copyOf(time, n);
+        hole = hole == null ? null : Arrays.copyOf(hole, n);
+        shift = null;
+        shared = false;
     }
 
     public void addRaw(float px, float py, float p, float s, int tx, int ty, long t) {
@@ -86,12 +160,12 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
 
     float xAt(int i) {
         live(i);
-        return x[i];
+        return shiftedX(i);
     }
 
     float yAt(int i) {
         live(i);
-        return y[i];
+        return shiftedY(i);
     }
 
     float pressureAt(int i) {
@@ -150,6 +224,9 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     }
 
     private void grow(int want) {
+        if (shared || shift != null) {
+            detach();
+        }
         if (want <= x.length) {
             return;
         }
@@ -184,7 +261,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         if (hole != null && hole[i]) {
             return null;
         }
-        return new TouchPoint(x[i], y[i], pressure[i], size[i], tiltX[i], tiltY[i], time[i]);
+        return new TouchPoint(shiftedX(i), shiftedY(i), pressure[i], size[i], tiltX[i], tiltY[i], time[i]);
     }
 
     @Override
@@ -219,6 +296,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     @Override
     public TouchPoint remove(int i) {
         TouchPoint prev = get(i);
+        detach();
         int moved = n - i - 1;
         if (moved > 0) {
             System.arraycopy(x, i + 1, x, i, moved);
@@ -249,6 +327,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
 
     @Override
     public void clear() {
+        detach();
         n = 0;
         hole = null;
         modCount++;
@@ -385,6 +464,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     }
 
     private void write(int i, TouchPoint point) {
+        detach();
         if (point == null) {
             if (hole == null) {
                 hole = new boolean[x.length];
@@ -405,6 +485,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     }
 
     private void shiftRight(int i) {
+        detach();
         int moved = n - i;
         if (moved <= 0) {
             return;
