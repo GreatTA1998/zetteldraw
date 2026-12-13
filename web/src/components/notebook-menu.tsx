@@ -69,6 +69,7 @@ export function NotebookMenu({
     skip,
     includeScratchpad: mode?.kind === "move" || mode?.kind === "browse",
   });
+  const wide = mode?.kind === "browse" || mode?.kind === "move" || mode?.kind === "place";
   const title =
     mode?.kind === "place"
       ? "Place notebook under"
@@ -93,7 +94,7 @@ export function NotebookMenu({
         }
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className={wide ? "flex h-[min(88vh,56rem)] w-[min(90vw,80rem)] max-w-[min(90vw,80rem)] flex-col sm:max-w-[min(90vw,80rem)]" : "sm:max-w-lg"}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -140,14 +141,14 @@ export function NotebookMenu({
                 </Button>
               </div>
             ) : null}
-            <div className="flex max-h-[min(70vh,32rem)] flex-col gap-1 overflow-y-auto">
-              {mode?.kind === "move" && highlightId ? (
-                <p className="px-2 py-1 text-sm">
-                  {notebooks.find((n) => n.id === highlightId)?.title ?? "New notebook"} is ready. Move this page here?
-                </p>
-              ) : null}
+            {mode?.kind === "move" && highlightId ? (
+              <p className="text-sm">
+                {notebooks.find((n) => n.id === highlightId)?.title ?? "New notebook"} is ready. Move this page here?
+              </p>
+            ) : null}
+            <div className="min-h-0 flex-1 overflow-y-auto md:[column-width:14rem] md:gap-x-6">
               {mode?.kind === "place" ? (
-                <button type="button" className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted" onClick={() => onPlace(mode.notebookId, null, null)}>
+                <button type="button" className="block w-full break-inside-avoid rounded-sm px-3 py-1.5 text-left font-semibold hover:bg-muted" onClick={() => onPlace(mode.notebookId, null, null)}>
                   Top level
                 </button>
               ) : null}
@@ -172,8 +173,8 @@ export function NotebookMenu({
                     else onPlace(dragId, target?.parent_id ?? null, row.id);
                     setDragId(null);
                   }}
-                  className={`rounded-sm px-2 py-1 text-left text-sm hover:bg-muted ${row.id === highlightId ? "bg-muted font-medium ring-1 ring-foreground" : ""}`}
-                  style={{ paddingLeft: 8 + row.depth * 16 }}
+                  className={`block w-full break-inside-avoid truncate rounded-sm py-1.5 pr-3 text-left hover:bg-muted ${row.depth <= 0 ? "font-semibold" : "text-sm"} ${row.id === highlightId ? "bg-muted font-medium ring-1 ring-foreground" : ""}`}
+                  style={{ paddingLeft: 12 + row.depth * 20 }}
                   onClick={() => {
                     if (mode?.kind === "move") onMove(mode.pageId, row.id);
                     else if (mode?.kind === "place") onPlace(mode.notebookId, row.id, null);
@@ -183,7 +184,8 @@ export function NotebookMenu({
                   {row.id === highlightId && mode?.kind === "move" ? `${row.title} · Move page here` : row.title}
                 </button>
               ))}
-              {writable && mode?.kind !== "place" && !(mode?.kind === "browse" && archiveView) ? (
+            </div>
+            {writable && mode?.kind !== "place" && !(mode?.kind === "browse" && archiveView) ? (
                 <form
                   className="mt-1 flex gap-2"
                   onSubmit={(e) => {
@@ -198,7 +200,6 @@ export function NotebookMenu({
                   </Button>
                 </form>
               ) : null}
-            </div>
             {mode?.kind === "browse" ? (
               <div className="flex gap-2">
                 <Button size="sm" variant="ghost" onClick={() => onSelect(SCRATCHPAD)}>
