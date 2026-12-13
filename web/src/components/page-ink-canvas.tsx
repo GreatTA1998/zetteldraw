@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PAGE_ASPECT } from "@/components/page-grid";
-import { readInk } from "@/lib/api";
-import { cancelOpen, openEngine, pageSlice, type PageInk } from "@/lib/engine";
+import { paperPages, pageSlice, type PageInk } from "@/lib/engine";
+import { loadPages } from "@/lib/pages";
 
 const PAGE_WIDTH_PX = 1264;
 const paperCache = new Map<string, Promise<PageInk>>();
@@ -20,7 +20,6 @@ export function expectInk(inkUrl: string, bytes: number, hash: string): void {
 export function beginPaper(): void {
   paperGen += 1;
   paperUrl = "";
-  cancelOpen();
 }
 
 export function paperGeneration(): number {
@@ -32,28 +31,21 @@ export function forgetPaper(inkUrl: string): void {
   paperCache.delete(inkUrl);
 }
 
-/** One engine replay per notebook ink URL. A stale URL does not cancel the current open. */
+/** Paint from the Ready paper of the notebook named by the ink URL. */
 export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<PageInk> {
   if (hold && gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
-  if (hold && paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
   if (hold) paperUrl = inkUrl;
   let job = paperCache.get(inkUrl);
   if (!job) {
-    const expect = inkExpect.get(inkUrl);
-    job = (expect ? readInk(inkUrl, expect.bytes, expect.hash) : Promise.reject(new Error("Ink log incomplete")))
-      .then(async (bytes) => {
-        if (hold && (gen !== paperGen || paperUrl !== inkUrl)) throw new Error("Notebook open cancelled");
-        const engine = openEngine("teavm");
-        try {
-          return await engine.open(bytes);
-        } finally {
-          engine.close();
-        }
-      })
-      .catch((err) => {
-        paperCache.delete(inkUrl);
-        throw err;
-      });
+    const id = inkUrl.split("/notebooks/")[1]?.split("/")[0] ?? "";
+    job = paperPages(id).catch(async (err) => {
+      if (!(err instanceof Error) || !err.message.includes("not Ready")) throw err;
+      await loadPages(id, false, false);
+      return paperPages(id);
+    }).catch((err) => {
+      paperCache.delete(inkUrl);
+      throw err;
+    });
     paperCache.set(inkUrl, job);
   }
   return job;

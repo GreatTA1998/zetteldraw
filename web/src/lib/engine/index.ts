@@ -3,7 +3,20 @@ import { TeaVmEngine } from "./teavm";
 import type { EngineRuntime, PaperEngine } from "./types";
 
 export { acceptPush, movePage, pageSlice } from "./types";
-export { cancelOpen, emptyLog, rewriteLog } from "./teavm";
+export {
+  cancelOpen,
+  commitPendingDelete,
+  deletePage,
+  emptyLog,
+  movePageToNotebook,
+  forgetNotebook,
+  notebookReady,
+  openNotebook,
+  paperPages,
+  placePageBefore,
+  rewriteLog,
+  undoPendingDelete,
+} from "./teavm";
 export type { EngineRuntime, PageInk, PaperEngine, PushRequest } from "./types";
 
 export function openEngine(runtime: EngineRuntime = "teavm"): PaperEngine {

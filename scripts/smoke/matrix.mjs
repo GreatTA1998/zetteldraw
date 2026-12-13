@@ -125,10 +125,32 @@ try {
   const source = books.find((row) => row.title === "smoke-00");
   const dest = books.find((row) => row.title === "smoke-01");
   if (!source || !dest) throw new Error("seed smoke-00 and smoke-01 first");
-  const held = new Set(idsOf((await ink(dest.id)).digest));
-  for (const pageId of idsOf((await ink("scratchpad")).digest)) {
-    if (idsOf((await ink(source.id)).digest).length >= 2) break;
-    if (!held.has(pageId)) await movePage("scratchpad", source.id, pageId);
+  const home = ["9e304f68-cc6c-443d-a1a6-1bbfffbcb6ee", "3a9406c2-94b3-491c-91b4-37f19c7af019"];
+  for (const fromId of ["scratchpad", dest.id]) {
+    for (const pageId of idsOf((await ink(fromId)).digest)) {
+      if (idsOf((await ink(source.id)).digest).length >= 2) break;
+      if (home.includes(pageId)) await movePage(fromId, source.id, pageId);
+    }
+  }
+  const blank = (digest) => digest.split("\n").some((line) => line && line.split(" ")[1] === "0");
+  for (const book of [source, dest]) {
+    const now = await ink(book.id);
+    if (!blank(now.digest)) continue;
+    const seeded = join(cache, book.id + "-seed.zdl");
+    paper(["seed", now.file, seeded]);
+    const bytes = readFileSync(seeded);
+    const res = await fetch(`${origin}/api/zd/notebooks/${book.id}/log`, {
+      method: "POST",
+      headers: {
+        cookie,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/octet-stream",
+        "x-base-hash": now.meta.ink_hash,
+        "x-base-rev": String(now.meta.rev),
+      },
+      body: bytes,
+    });
+    if (!res.ok) throw new Error(`seed ${book.title} ${res.status}`);
   }
   const start = { source: await ink(source.id), dest: await ink(dest.id) };
   writeFileSync(join(cache, "source-start.zdl"), readFileSync(start.source.file));
@@ -220,8 +242,8 @@ try {
   if (order.length > 1) {
     const box = await evalJs(`(() => {
       const cards = [...document.querySelectorAll("[draggable=true]")];
-      const a = cards[0].getBoundingClientRect();
-      const b = cards[1].getBoundingClientRect();
+      const a = cards[1].getBoundingClientRect();
+      const b = cards[0].getBoundingClientRect();
       return { x1: a.left + a.width / 2, y1: a.top + a.height / 2, x2: b.left + b.width / 2, y2: b.top + b.height / 2 };
     })()`);
     await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x1, y: box.y1 });
@@ -232,7 +254,7 @@ try {
     await saved();
     if ((await ink(source.id)).digest === start.source.digest) throw new Error("reorder did not change the paper");
     const oracle = join(cache, "reorder-oracle.zdl");
-    paper(["reorder", join(cache, "source-start.zdl"), order[0], order[2] || "", oracle]);
+    paper(["reorder", join(cache, "source-start.zdl"), order[1], order[0], oracle]);
     same("reorder digest", paper(["digest", oracle]), (await ink(source.id)).digest);
     console.log("reorder matches the paper");
   }
@@ -249,6 +271,26 @@ try {
   await cardsBecome(idsOf(beforeMove.source.digest).length - 1, "source after move");
   await openNotebook(dest.id);
   await cardsBecome(idsOf(beforeMove.dest.digest).length + 1, "destination after move");
+  let movedInk = 0;
+  for (let i = 0; i < 40; i++) {
+    movedInk = await evalJs(`(() => {
+      const cards = [...document.querySelectorAll('button[aria-label^="Open page"]')];
+      const card = cards[cards.length - 1];
+      const canvas = card && card.querySelector("canvas");
+      if (!canvas || !canvas.width) return 0;
+      const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      let n = 0;
+      for (let p = 0; p < data.length; p += 16) if (data[p] < 250 || data[p + 1] < 250 || data[p + 2] < 250) n++;
+      return n;
+    })()`);
+    if (movedInk > 8) break;
+    await sleep(250);
+  }
+  if (movedInk <= 8) throw new Error(`moved page on the destination has no strokes (${movedInk})`);
+  await openNotebook(source.id);
+  await openNotebook(dest.id);
+  await cardsBecome(idsOf(beforeMove.dest.digest).length + 1, "destination after switch back");
+  if (movedInk <= 8) throw new Error("moved page blank after A-B-A-B");
   await openNotebook(source.id);
   await cardsBecome(idsOf(beforeMove.source.digest).length - 1, "source after switch");
   await saved();

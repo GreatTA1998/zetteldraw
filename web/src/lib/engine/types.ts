@@ -7,6 +7,8 @@ export interface PageInk {
   widths: Float32Array;
   counts: Int32Array;
   heights: Int32Array;
+  /** NotebookPaper.origin for each slice. */
+  origins: Float32Array;
   strokeAt: Int32Array;
   pageIds: string[];
   pageWidth: number;
@@ -47,7 +49,7 @@ export function movePage(ids: string[], pageId: string, toIndex: number): string
   return next;
 }
 
-/** Stroke range for one slice. The paper order is the page order. */
+/** Stroke range for one slice. Origin is NotebookPaper.origin. */
 export function pageSlice(ink: PageInk, pageId: string): { height: number; origin: number; from: number; to: number; pointAt: number } | null {
   const index = ink.pageIds.indexOf(pageId);
   if (index < 0) return null;
@@ -55,7 +57,5 @@ export function pageSlice(ink: PageInk, pageId: string): { height: number; origi
   const to = ink.strokeAt[index + 1] ?? from;
   let pointAt = 0;
   for (let s = 0; s < from; s++) pointAt += ink.counts[s] ?? 0;
-  let origin = 0;
-  for (let i = 0; i < index; i++) origin += ink.heights[i] || 0;
-  return { height: ink.heights[index] || 1680, origin, from, to, pointAt };
+  return { height: ink.heights[index] || 1680, origin: ink.origins[index] ?? 0, from, to, pointAt };
 }

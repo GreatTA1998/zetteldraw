@@ -1,5 +1,5 @@
-import { expectInk, loadPaper, paperGeneration } from "@/components/page-ink-canvas";
-import { fetcher, notebookInkUrl, type Page, type PageLink } from "@/lib/api";
+import { notebookReady, openNotebook, paperPages } from "@/lib/engine";
+import { fetcher, notebookInkUrl, readInk, type Page, type PageLink } from "@/lib/api";
 
 export interface LogPages {
   notebook_id: string;
@@ -8,6 +8,13 @@ export interface LogPages {
   ink_bytes: number;
   links: { id: string; source_id: string; target_id: string }[];
   pages: Page[];
+}
+
+let holdReady = false;
+
+/** While a tear is held, keep the Ready paper instead of replacing it from the cloud log. */
+export function holdLibrary(hold: boolean): void {
+  holdReady = hold;
 }
 
 function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): PageLink[] {
@@ -30,13 +37,17 @@ function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): Page
   return out;
 }
 
-/** Page order is the engine slice order. The server returns the log, not the pages. */
+/** Page order is the resident paper. A notebook is not shown until its log is Ready. */
 export async function loadPages(notebookId: string, withLinks: boolean, view = true): Promise<LogPages> {
-  const gen = paperGeneration();
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
-  const inkUrl = notebookInkUrl(notebookId, log.rev);
-  expectInk(inkUrl, log.ink_bytes, log.ink_hash);
-  const ink = await loadPaper(inkUrl, gen, view);
+  const ready = notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash));
+  const ink = ready
+    ? await paperPages(notebookId)
+    : await openNotebook(
+        notebookId,
+        await readInk(notebookInkUrl(notebookId, log.rev), log.ink_bytes, log.ink_hash),
+        log.ink_hash,
+      );
   if (view && typeof document !== "undefined") {
     document.documentElement.dataset.paperDigest = ink.digest;
     document.documentElement.dataset.paperPages = String(ink.pageIds.length);
@@ -56,4 +67,10 @@ export async function loadPages(notebookId: string, withLinks: boolean, view = t
     for (const page of pages) page.links = linksFor(page.id, log.links ?? [], pages);
   }
   return { ...log, pages };
+}
+
+/** Open every listed notebook. The selected notebook is Ready first. */
+export async function loadLibrary(ids: string[], selectedId: string): Promise<void> {
+  const order = [selectedId, ...ids.filter((id) => id !== selectedId)];
+  for (const id of order) await loadPages(id, false, id === selectedId);
 }

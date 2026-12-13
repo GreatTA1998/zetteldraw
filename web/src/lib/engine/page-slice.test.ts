@@ -7,6 +7,7 @@ const ink: PageInk = {
   widths: new Float32Array(),
   counts: new Int32Array(),
   heights: new Int32Array([1407, 1407, 1680]),
+  origins: new Float32Array([0, 1407, 2814]),
   strokeAt: new Int32Array([0, 0, 0, 0]),
   pageIds: ["a", "b", "c"],
   pageWidth: 1264,

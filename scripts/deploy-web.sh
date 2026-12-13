@@ -39,6 +39,7 @@ fi
 cd "$root"
 export ZD_SMOKE_ORIGIN="http://127.0.0.1:${origin_port}"
 ZD_SMOKE_SEED_ONLY=1 node scripts/smoke/web.mjs
+node scripts/smoke/engine-parity.mjs
 node scripts/smoke/matrix.mjs
 unset ZD_SMOKE_ORIGIN
 cd "$root/web"
