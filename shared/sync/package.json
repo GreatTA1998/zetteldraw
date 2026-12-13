@@ -19,7 +19,9 @@
     "test": "npm run build && vitest run"
   },
   "devDependencies": {
+    "@types/pg": "^8.23.1",
     "@zetteldraw/zdl": "file:../zdl",
+    "pg": "^8.23.0",
     "typescript": "^5.9.3",
     "vitest": "^5.0.2"
   }

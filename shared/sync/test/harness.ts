@@ -41,6 +41,8 @@ export interface StructureOpRow {
 interface DbState {
   seq: number;
   live_writers: Map<string, LiveWriterRow>;
+  /** Stands in for live_writers.xmin: changes on every write to the row. */
+  lease_versions: Map<string, number>;
   notebooks: Map<string, NotebookRow>;
   boards: Map<string, BoardRow>;
   notebook_logs: Map<string, LogRow>;
@@ -54,6 +56,7 @@ function cloneState(s: DbState): DbState {
   return {
     seq: s.seq,
     live_writers: new Map([...s.live_writers.entries()].map(([k, v]) => [k, { ...v }])),
+    lease_versions: new Map(s.lease_versions),
     notebooks: new Map([...s.notebooks.entries()].map(([k, v]) => [k, { ...v }])),
     boards: new Map([...s.boards.entries()].map(([k, v]) => [k, { ...v }])),
     notebook_logs: new Map([...s.notebook_logs.entries()].map(([k, v]) => [k, { ...v }])),
@@ -148,6 +151,7 @@ export class FakePostgres implements SqlRunner {
   state: DbState = {
     seq: 0,
     live_writers: new Map(),
+    lease_versions: new Map(),
     notebooks: new Map(),
     boards: new Map(),
     notebook_logs: new Map(),
@@ -157,21 +161,28 @@ export class FakePostgres implements SqlRunner {
     structure_ops: [],
   };
 
-  private readonly lockQueues = new Map<string, Promise<void>>();
-  private readonly heldKeys = new Set<string>();
-  lockAcquisitions = 0;
+  /** Held advisory locks and their FIFO waiters. */
+  private readonly locks = new Map<string, Array<() => void>>();
+  /** Database round trips, counting BEGIN and COMMIT for each transaction. */
+  roundTrips = 0;
 
-  private acquireLock(key: string): Promise<() => void> {
-    const prev = this.lockQueues.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.lockQueues.set(key, prev.then(() => next));
-    return prev.then(() => {
-      this.lockAcquisitions++;
-      return release;
-    });
+  private lock(key: string, heldLocks?: Array<() => void>): Promise<void> | void {
+    const release = () => {
+      const next = this.locks.get(key)!.shift();
+      if (next) next();
+      else this.locks.delete(key);
+    };
+    heldLocks?.push(release);
+    const waiters = this.locks.get(key);
+    if (!waiters) {
+      this.locks.set(key, []);
+      return;
+    }
+    return new Promise<void>((resolve) => waiters.push(resolve));
+  }
+
+  private bumpLease(st: DbState, userId: string): void {
+    st.lease_versions.set(userId, ++st.seq);
   }
 
   private isOwned(st: DbState, table: string, id: string, userId: string | null): boolean {
@@ -189,21 +200,74 @@ export class FakePostgres implements SqlRunner {
 
     if (sql.startsWith("SET LOCAL ")) return { rows: [] };
 
-    if (sql.startsWith("SELECT pg_try_advisory_xact_lock")) {
-      const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
-      if (this.heldKeys.has(key)) return { rows: [{ locked: false }] };
-      this.heldKeys.add(key);
-      heldLocks?.push(() => this.heldKeys.delete(key));
-      this.lockAcquisitions++;
-      return { rows: [{ locked: true }] };
-    }
-
     if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
       const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
-      return this.acquireLock(key).then((rel) => {
-        heldLocks?.push(rel);
-        return { rows: [] };
+      return Promise.resolve(this.lock(key, heldLocks)).then(() => ({ rows: [] }));
+    }
+
+    if (sql.startsWith("SELECT w.xmin::text AS version")) {
+      const userId = String(params[0]);
+      const row = st.live_writers.get(userId);
+      if (!row) return { rows: [] };
+      const named = params[1] == null ? null : (JSON.parse(String(params[1])) as Array<string | null>);
+      const logs = [...st.notebook_logs.values()]
+        .filter(
+          (l) =>
+            l.deleted_at === null &&
+            l.conflict_of === null &&
+            l.ink_hash !== null &&
+            this.isOwned(st, "notebook_logs", l.id, userId) &&
+            (named === null || named.includes(l.notebook_id) || l.id === row.cloud_undo_log),
+        )
+        .sort((a, b) => b.updated_at - a.updated_at || b.rev - a.rev)
+        .map(({ id, notebook_id, ink_hash, ink_bytes }) => ({ id, notebook_id, ink_hash, ink_bytes }));
+      const notebooks = params[2]
+        ? [...st.notebooks.values()]
+            .filter((n) => n.deleted_at === null && this.isOwned(st, "notebooks", n.id, userId))
+            .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id.localeCompare(b.id)))
+            .map((n) => ({ id: n.id, parent_id: n.parent_id ?? null, position: n.position }))
+        : null;
+      return { rows: [{ ...row, version: String(st.lease_versions.get(userId)), logs, notebooks }] };
+    }
+
+    if (sql.startsWith("WITH plan AS")) {
+      const [userId, version, now, raw] = params as [string, string, number, string];
+      if (this.locks.has(`user:${userId}`)) return { rows: [{ locked: false, committed: false }] };
+      const plan = JSON.parse(raw) as {
+        logs: Array<{ id: string; read_hash: string; next_hash: string; next_bytes: number; source: string }>;
+        notebooks: Array<{ id: string; parent_id: string | null; position: string }>;
+        writer: Partial<LiveWriterRow>;
+        ops: Array<{ kind: string; page_id: string; payload: unknown }>;
+      };
+      const row = st.live_writers.get(userId);
+      const heads = plan.logs.map((x) => st.notebook_logs.get(x.id)).filter((l, i) => l?.ink_hash === plan.logs[i].read_hash);
+      if (!row || String(st.lease_versions.get(userId)) !== version || heads.length !== plan.logs.length) {
+        return { rows: [{ locked: true, committed: false }] };
+      }
+      plan.logs.forEach((x, i) => {
+        const log = heads[i]!;
+        st.notebook_log_versions.push({
+          id: crypto.randomUUID(),
+          log_id: log.id,
+          user_id: userId,
+          ink_hash: log.ink_hash!,
+          ink_bytes: log.ink_bytes,
+          replaced_by_hash: x.next_hash,
+          source: x.source,
+          rev: log.rev,
+          created_at: now,
+        });
+        Object.assign(log, { ink_hash: x.next_hash, ink_bytes: x.next_bytes, updated_at: now, rev: ++st.seq });
       });
+      for (const x of plan.notebooks) {
+        Object.assign(st.notebooks.get(x.id)!, { parent_id: x.parent_id, position: x.position, updated_at: now, rev: ++st.seq });
+      }
+      Object.assign(row, plan.writer);
+      this.bumpLease(st, userId);
+      for (const op of plan.ops) {
+        st.structure_ops.push({ id: crypto.randomUUID(), user_id: userId, ...op, created_at: now });
+      }
+      return { rows: [{ locked: true, committed: true }] };
     }
 
     if (sql === "SELECT * FROM live_writers WHERE user_id = $1") {
@@ -241,6 +305,7 @@ export class FakePostgres implements SqlRunner {
         cloud_undo_nb_after_parent: null,
         cloud_undo_nb_after_position: null,
       });
+      this.bumpLease(st, user_id);
       return { rows: [] };
     }
 
@@ -248,6 +313,9 @@ export class FakePostgres implements SqlRunner {
       const userId = String(params[0]);
       const row = st.live_writers.get(userId);
       if (!row) return { rows: [] };
+      if (!sql.includes("AND lease_state = 'device_prepared'") || row.lease_state === "device_prepared") {
+        this.bumpLease(st, userId);
+      }
 
       if (sql.includes("SET device_id = $2")) {
         const [, device_id, device_label, now] = params as [string, string, string, number];
@@ -348,62 +416,6 @@ export class FakePostgres implements SqlRunner {
           row.transfer_prepared_at = null;
           row.lost_device_ack_at = null;
         }
-      } else if (sql.includes("cloud_undo_dest_log = $6")) {
-        row.cloud_undo_log = String(params[1]);
-        row.cloud_undo_prev = String(params[2]);
-        row.cloud_undo_after = String(params[3]);
-        row.cloud_undo_page = String(params[4]);
-        row.cloud_undo_dest_log = String(params[5]);
-        row.cloud_undo_dest_prev = String(params[6]);
-        row.cloud_undo_dest_after = String(params[7]);
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_undo_nb_parent = $3")) {
-        row.cloud_undo_page = String(params[1]);
-        row.cloud_undo_nb_parent = params[2] == null ? null : String(params[2]);
-        row.cloud_undo_nb_position = String(params[3]);
-        row.cloud_undo_nb_after_parent = params[4] == null ? null : String(params[4]);
-        row.cloud_undo_nb_after_position = String(params[5]);
-        row.cloud_undo_log = null;
-        row.cloud_undo_prev = null;
-        row.cloud_undo_after = null;
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_undo_log = $2")) {
-        row.cloud_undo_log = String(params[1]);
-        row.cloud_undo_prev = String(params[2]);
-        row.cloud_undo_after = String(params[3]);
-        row.cloud_undo_page = String(params[4]);
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_edit_count = cloud_edit_count + 1") && !sql.includes("cloud_undo")) {
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_undo_log = NULL")) {
-        row.cloud_undo_log = null;
-        row.cloud_undo_prev = null;
-        row.cloud_undo_after = null;
-        row.cloud_undo_page = null;
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
-        if (sql.includes("cloud_edit_count = cloud_edit_count + 1")) {
-          row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-        }
       } else if (sql.includes("SET last_seen_at = $2")) {
         row.last_seen_at = Number(params[1]);
         if (params[2]) row.device_label = String(params[2]);
@@ -450,18 +462,6 @@ export class FakePostgres implements SqlRunner {
       return { rows: [] };
     }
 
-    if (sql.startsWith("INSERT INTO structure_ops")) {
-      st.structure_ops.push({
-        id: String(params[0]),
-        user_id: String(params[1]),
-        kind: String(params[2]),
-        page_id: String(params[3]),
-        payload: JSON.parse(String(params[4])),
-        created_at: Number(params[5]),
-      });
-      return { rows: [] };
-    }
-
     const selectForUpdate = /^SELECT \* FROM (notebooks|notebook_logs|page_links) WHERE id = \$1 FOR UPDATE$/.exec(sql);
     if (selectForUpdate) {
       const map = st[selectForUpdate[1] as "notebooks" | "notebook_logs" | "page_links"] as Map<string, unknown>;
@@ -489,57 +489,6 @@ export class FakePostgres implements SqlRunner {
       const rev = ++st.seq;
       if (row) row.rev = rev;
       return { rows: [{ rev }] };
-    }
-
-    if (sql.startsWith("UPDATE notebook_logs SET ink_hash = $2")) {
-      const row = st.notebook_logs.get(String(params[0]));
-      if (row) {
-        row.ink_hash = String(params[1]);
-        row.ink_bytes = Number(params[2]);
-        row.updated_at = Number(params[3]);
-        row.rev = ++st.seq;
-      }
-      return { rows: [] };
-    }
-
-    if (sql === "SELECT ink_hash, ink_bytes, rev FROM notebook_logs WHERE id = $1") {
-      const row = st.notebook_logs.get(String(params[0]));
-      return { rows: row ? [{ ink_hash: row.ink_hash, ink_bytes: row.ink_bytes, rev: row.rev }] : [] };
-    }
-
-    if (sql === "SELECT parent_id, position FROM notebooks WHERE id = $1") {
-      const row = st.notebooks.get(String(params[0]));
-      return { rows: row ? [{ parent_id: row.parent_id ?? null, position: row.position }] : [] };
-    }
-
-    if (sql.startsWith("UPDATE notebooks SET parent_id = NULL, updated_at = $2")) {
-      const row = st.notebooks.get(String(params[0]));
-      if (row) {
-        row.parent_id = null;
-        row.updated_at = Number(params[1]);
-        row.rev = ++st.seq;
-      }
-      return { rows: [] };
-    }
-
-    if (sql.startsWith("UPDATE notebooks SET parent_id = $2, position = $3")) {
-      const row = st.notebooks.get(String(params[0]));
-      if (row) {
-        row.parent_id = params[1] == null ? null : String(params[1]);
-        row.position = String(params[2]);
-        row.updated_at = Number(params[3]);
-        row.rev = ++st.seq;
-      }
-      return { rows: [] };
-    }
-
-    if (sql.startsWith("SELECT n.id, n.parent_id, n.position FROM notebooks n")) {
-      const uid = String(params[0]);
-      const rows = [...st.notebooks.values()]
-        .filter((n) => n.deleted_at === null && this.isOwned(st, "notebooks", n.id, uid))
-        .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id.localeCompare(b.id)))
-        .map((n) => ({ id: n.id, parent_id: n.parent_id ?? null, position: n.position }));
-      return { rows };
     }
 
     if (sql.startsWith("SELECT count(*)::int AS n FROM notebooks n")) {
@@ -573,7 +522,6 @@ export class FakePostgres implements SqlRunner {
     }
 
     if (sql.startsWith("SELECT l.id, l.ink_hash FROM notebook_logs l") ||
-        sql.startsWith("SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.rev FROM notebook_logs l") ||
         sql.startsWith("SELECT l.id, l.ink_hash, l.ink_bytes, l.notebook_id, l.slice_height") ||
         sql.startsWith("SELECT l.id, l.notebook_id, l.ink_hash, l.ink_bytes, l.slice_height")) {
       const uid = params.length > 0 ? String(params[0]) : null;
@@ -635,11 +583,13 @@ export class FakePostgres implements SqlRunner {
   }
 
   async query<T = Record<string, unknown>>(sql: string, params: readonly unknown[] = []): Promise<{ rows: T[] }> {
+    this.roundTrips++;
     const res = await this.exec(this.state, sql, params);
     return res as { rows: T[] };
   }
 
   async transaction<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T> {
+    this.roundTrips += 2;
     const heldLocks: Array<() => void> = [];
     let working: DbState | null = null;
     const ensureWorking = () => {
@@ -648,12 +598,9 @@ export class FakePostgres implements SqlRunner {
     };
     const tx: SqlClient = {
       query: async <R = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) => {
+        this.roundTrips++;
         // Acquire advisory lock BEFORE cloning state so waiting transactions observe committed state!
         if (sql.trim().startsWith("SET LOCAL ")) return { rows: [] as R[] };
-        if (sql.trim().startsWith("SELECT pg_try_advisory_xact_lock")) {
-          const res = await this.exec(this.state, sql, params, heldLocks);
-          return res as { rows: R[] };
-        }
         if (sql.trim().startsWith("SELECT pg_advisory_xact_lock")) {
           await this.exec(this.state, sql, params, heldLocks);
           return { rows: [] as R[] };
