@@ -42,7 +42,10 @@ try {
   };
   const evalJs = async (expression) => {
     const got = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (got.result?.exceptionDetails) throw new Error(got.result.exceptionDetails.text || "evaluate failed");
+    if (got.result?.exceptionDetails) {
+      const detail = got.result.exceptionDetails;
+      throw new Error(detail.exception?.description || detail.text || "evaluate failed");
+    }
     return got.result?.result?.value;
   };
   await send("Network.enable");
@@ -51,16 +54,24 @@ try {
   const eq = cookie.indexOf("=");
   await send("Network.setCookie", { name: cookie.slice(0, eq), value: cookie.slice(eq + 1), url: origin, path: "/" });
   await send("Page.navigate", { url: origin + "/" });
-  await sleep(1500);
-  await evalJs(`localStorage.setItem("zd.notebook", ${JSON.stringify(notebook)})`);
+  let ready = "";
+  for (let i = 0; i < 40; i++) {
+    ready = await evalJs(`document.body.innerText`);
+    if (/Source of truth|Sign in|did not load|Couldn't load/.test(ready)) break;
+    await sleep(250);
+  }
+  if (!/Source of truth/.test(ready)) throw new Error(`library did not open: ${ready.slice(0, 180)}`);
+  await evalJs(`localStorage.setItem("zd.notebook", ${JSON.stringify(JSON.stringify(notebook))}); localStorage.setItem("zd.columns", "8")`);
   await send("Page.navigate", { url: origin + "/" });
   let cards = 0;
+  let text = "";
   for (let i = 0; i < 80; i++) {
     cards = await evalJs(`document.querySelectorAll('button[aria-label^="Open page"]').length`);
     if (cards >= expectPages) break;
     await sleep(500);
   }
-  if (cards !== expectPages) throw new Error(`page cards ${cards}, expected ${expectPages}`);
+  text = await evalJs(`document.body.innerText`);
+  if (cards !== expectPages) throw new Error(`page cards ${cards}, expected ${expectPages}: ${text.slice(0, 180)}`);
   const status = await evalJs(`document.body.innerText`);
   if (/fresh device restore|ready for restore/i.test(status)) throw new Error("restore wording is on the library");
   await evalJs(`document.querySelector('button[aria-label="Open page ${expectPages} of ${expectPages}"]')?.scrollIntoView()`);
