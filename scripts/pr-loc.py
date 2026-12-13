@@ -7,7 +7,8 @@ Usage: scripts/pr-loc.py [base] [--check]
   Tests: app/src/test, app/src/androidTest, and test/testdata/fixture paths,
   plus *.test.* and *.spec.*. Lockfiles and generated trees are excluded.
   --check exits 1 when production net is greater than 5 and no commit in
-  base..HEAD has a trailer line "LOC-OK: reason".
+  base..HEAD has a trailer line "LOC-OK: reason". On failure, stderr also
+  tells the agent how to cut, the waiver, and the PR-body line to paste.
 """
 import os, re, subprocess, sys, tempfile
 
@@ -139,11 +140,34 @@ def main():
         open(summary, "a", encoding="utf-8").write("## Net LOC\n\n```\n" + text + "```\n")
     reason = waived(merge) if check else ""
     if check and prod > 5 and not reason:
-        sys.stderr.write(f"production net {prod:+d} is above +5; add commit trailer LOC-OK: reason\n")
+        sys.stderr.write(fail_help(prod, report, text))
         return 1
     if check and prod > 5:
         print(f"waiver: LOC-OK: {reason}")
+        print(pr_line(prod, report))
+    elif check:
+        print(pr_line(prod, report))
     return 0
+
+
+def pr_line(prod, report):
+    t = report["tests"]
+    return f"PR body: Net LOC production {prod:+d} (cloc code); tests {t['code']:+d}."
+
+
+def fail_help(prod, report, text):
+    return (
+        text
+        + f"production net {prod:+d} is above +5; push and PR stay blocked.\n"
+        + "Cut: delete the wrong abstraction in production "
+        + "(app/src/main, server/src, web/src, shared/*/src, workers/*/src) "
+        + "until cloc production net is +5 or less. Do not shuffle files. "
+        + "Tests are reported and do not waive the production limit. "
+        + "Re-run scripts/pre-pr-loc.sh.\n"
+        + "Waiver, only when the growth is required: add a commit trailer on its own line\n"
+        + "LOC-OK: <reason>\n"
+        + pr_line(prod, report) + "\n"
+    )
 
 
 if __name__ == "__main__":

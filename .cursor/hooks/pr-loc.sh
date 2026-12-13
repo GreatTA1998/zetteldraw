@@ -22,7 +22,7 @@ def main():
     if EVENT == "stop":
         code, text = report()
         if data.get("status") == "completed" and code:
-            json.dump({"followup_message": "Net LOC check failed. Push stays blocked until the production net is within +5 or a commit has trailer LOC-OK: reason.\n\n" + text}, sys.stdout)
+            json.dump({"followup_message": text}, sys.stdout)
         else:
             json.dump({}, sys.stdout)
         return
