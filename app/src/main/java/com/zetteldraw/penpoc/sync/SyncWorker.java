@@ -61,7 +61,8 @@ public final class SyncWorker extends Worker {
                         w.optString("device_id", ""),
                         w.optString("device_label", ""), w.optLong("claimed_at", 0L),
                         w.optBoolean("handoff_open", false),
-                        w.optBoolean("transfer_prepared", false),
+                        w.optBoolean("transfer_prepared", false)
+                                || "device_prepared".equals(w.optString("lease_state", "")),
                         w.optString("state", ""));
             } catch (Exception ignored) {
                 // Keep the last lease if the status read fails after a finished sync.

@@ -73,6 +73,10 @@ public class LeaseAnswerTest {
         assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 3L,
                 false, true, "live"));
         assertFalse(SyncConfig.liveWriter(ctx));
+        assertTrue(SyncConfig.HANDING_OFF.equals(SyncConfig.writerBlockMessage(ctx)));
+        assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "cloud", "Cloud", 5L,
+                false, false, "cloud_live"));
+        assertTrue(SyncConfig.HANDOFF_COMPLETE.equals(SyncConfig.writerBlockMessage(ctx)));
         assertTrue(SyncConfig.noteWriterAnswer(ctx, "device-live", "device-live", "GoColor7_2", 4L,
                 false, false, "live"));
         assertTrue(SyncConfig.liveWriter(ctx));

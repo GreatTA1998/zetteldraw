@@ -270,7 +270,13 @@ public final class CanvasActivity extends Activity {
         sotBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
         sotBanner.setBackgroundColor(Color.rgb(0xEE, 0xEE, 0xEE));
         sotBanner.setVisibility(View.GONE);
-        onTap(sotBanner, v -> confirmClaim());
+        onTap(sotBanner, v -> {
+            if (SyncConfig.CLAIM_READY.equals(SyncConfig.writerBlockMessage(this))) {
+                confirmClaim();
+            } else {
+                refreshWriterLease();
+            }
+        });
         column.addView(sotBanner, matchWrap());
         column.addView(rule(), ruleLp());
 
@@ -3231,7 +3237,8 @@ public final class CanvasActivity extends Activity {
         }
         String block = SyncConfig.writerBlockMessage(this);
         boolean claim = SyncConfig.CLAIM_READY.equals(block);
-        if (claim || SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
+        if (claim || SyncConfig.HANDING_OFF.equals(block) || SyncConfig.HANDOFF_COMPLETE.equals(block)
+                || SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
             sotBanner.setText(block);
         } else {
             String name = SyncConfig.sotLabel(this);
@@ -3240,7 +3247,7 @@ public final class CanvasActivity extends Activity {
             }
             sotBanner.setText(getString(R.string.sot_read_only, name));
         }
-        sotBanner.setClickable(claim);
+        sotBanner.setClickable(true);
         sotBanner.setVisibility(View.VISIBLE);
         inkView.hold(PageInkView.Hold.RESTORING);
         createPageButton.setVisibility(View.GONE);
@@ -3298,7 +3305,8 @@ public final class CanvasActivity extends Activity {
                         w.optString("device_id", ""),
                         w.optString("device_label", ""), w.optLong("claimed_at", 0L),
                         w.optBoolean("handoff_open", false),
-                        w.optBoolean("transfer_prepared", false),
+                        w.optBoolean("transfer_prepared", false)
+                                || "device_prepared".equals(w.optString("lease_state", "")),
                         w.optString("state", ""))) {
                     return;
                 }
@@ -3484,6 +3492,8 @@ public final class CanvasActivity extends Activity {
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
         if (!prepareTransferInFlight.compareAndSet(false, true)) return;
         prepareCancel.set(false);
+        SyncConfig.sealForHandoff(this);
+        applySotChrome();
         showPrepareDialog();
         UiExecutors.loader.execute(() -> {
             String err = null;
@@ -3519,6 +3529,7 @@ public final class CanvasActivity extends Activity {
                 prepareTransferInFlight.set(false);
                 if (isDestroyed()) return;
                 if (prepareCancel.get() && message != null) {
+                    refreshWriterLease();
                     finishPrepareDialog(getString(R.string.settings_prepare_cancelled));
                     return;
                 }
@@ -3532,10 +3543,12 @@ public final class CanvasActivity extends Activity {
                     PrepareOutcome.markSuccess(this, now, ZettelData.repository(this).maxOutboxQueuedAt());
                     SyncConfig.sealForHandoff(this);
                     applySotChrome();
+                    refreshWriterLease();
                     scheduleLeasePoll();
                     finishPrepareDialog(getString(R.string.settings_prepare_transfer_done));
                 } else {
                     PrepareOutcome.markFailure(this, now, message);
+                    refreshWriterLease();
                     finishPrepareDialog(message);
                 }
                 prepare.setEnabled(message != null);

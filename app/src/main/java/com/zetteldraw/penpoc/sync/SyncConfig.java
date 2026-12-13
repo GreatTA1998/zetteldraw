@@ -160,6 +160,9 @@ public record SyncConfig(
     }
 
     public static final String HANDOFF_READ_ONLY = "Hand-off in progress, read-only";
+    public static final String HANDING_OFF = "Handing off... do not close";
+    public static final String HANDOFF_COMPLETE =
+            "Hand-off complete: your library is on the cloud (read-only here)";
     public static final String CLAIM_READY = "Cloud edits ready: Claim";
 
     /**
@@ -183,19 +186,20 @@ public record SyncConfig(
             return false;
         }
         boolean open = handoffOpen || "handoff_open".equals(state);
-        boolean sealed = open || prepared
-                || "cloud".equals(liveDeviceId)
-                || "cloud_live".equals(state);
+        boolean cloud = "cloud".equals(liveDeviceId) || "cloud_live".equals(state);
+        boolean sealed = open || prepared || cloud;
         boolean live = thisDeviceId.equals(liveDeviceId) && !sealed;
-        String block = live ? "" : (sealed ? (open ? CLAIM_READY : HANDOFF_READ_ONLY)
-                : "This device is not the live writer.");
+        String block = live ? "" : open ? CLAIM_READY
+                : prepared ? HANDING_OFF
+                : cloud ? HANDOFF_COMPLETE
+                : "This device is not the live writer.";
         noteLease(context, live, block, label, since);
         return true;
     }
 
     /** Local seal immediately after Prepare succeeds, before the next lease poll. */
     public static void sealForHandoff(Context context) {
-        noteLease(context, false, HANDOFF_READ_ONLY, sotLabel(context), sotSince(context));
+        noteLease(context, false, HANDING_OFF, sotLabel(context), sotSince(context));
     }
 
     public static String sotLabel(Context context) {
