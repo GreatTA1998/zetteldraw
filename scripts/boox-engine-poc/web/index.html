@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Boox engine page-1 PoC</title>
+  <script src="https://cjrtnc.leaningtech.com/5.0/loader.js"></script>
+  <style>
+    body { font: 14px/1.4 sans-serif; margin: 24px; max-width: 960px; }
+    canvas { border: 1px solid #ccc; background: #fff; width: 100%; height: auto; }
+    pre { background: #f4f4f4; padding: 12px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Boox engine page-1 PoC</h1>
+  <p>CheerpJ loads the compiled Boox <code>NotebookPaper</code> classes. This page does not write to the library.</p>
+  <pre id="status">starting</pre>
+  <canvas id="page" width="1264" height="1680"></canvas>
+  <script type="module">
+    const status = document.getElementById("status");
+    const canvas = document.getElementById("page");
+    const lines = [];
+    const say = (line) => { lines.push(line); status.textContent = lines.join("\n"); };
+    const tBoot = performance.now();
+    try {
+      await cheerpjInit({ version: 17, status: "none" });
+      say("cheerpj_init_ms=" + (performance.now() - tBoot).toFixed(1));
+      const lib = await cheerpjRunLibrary("/app/scripts/boox-engine-poc/build/engine.jar");
+      say("library_ms=" + (performance.now() - tBoot).toFixed(1));
+      const PageDigest = await lib.com.zetteldraw.poc.PageDigest;
+      say("calling digestPath");
+      const text = await PageDigest.digestPath("/app/scripts/boox-engine-poc/local/scratchpad.zdl");
+      say(String(text).trim());
+      say("total_ms=" + (performance.now() - tBoot).toFixed(1));
+      const NotebookPaper = await lib.com.zetteldraw.penpoc.data.NotebookPaper;
+      const bytes = await (await fetch("/scripts/boox-engine-poc/local/scratchpad.zdl")).arrayBuffer();
+      const paper = await NotebookPaper.replay(new Int8Array(bytes));
+      const strokes = await paper.touching(0);
+      const n = await strokes.size();
+      const ctx = canvas.getContext("2d");
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = "round";
+      for (let i = 0; i < n; i++) {
+        const stroke = await strokes.get(i);
+        const points = await stroke.points;
+        const count = await points.size();
+        if (count < 1) continue;
+        const first = await points.get(0);
+        ctx.beginPath();
+        ctx.moveTo(await first.x, await first.y);
+        for (let p = 1; p < count; p++) {
+          const pt = await points.get(p);
+          ctx.lineTo(await pt.x, await pt.y);
+        }
+        ctx.stroke();
+      }
+      say("painted_page1_strokes=" + n);
+      let transferred = 0;
+      for (const entry of performance.getEntriesByType("resource")) {
+        transferred += entry.transferSize || 0;
+      }
+      say("resource_transfer_bytes=" + transferred);
+      if (performance.memory) {
+        say("js_heap_used=" + performance.memory.usedJSHeapSize);
+      }
+      say("DONE");
+    } catch (err) {
+      let detail = "";
+      try { detail = err && err.message ? String(err.message) : ""; } catch {}
+      try { if (!detail) detail = JSON.stringify(err); } catch {}
+      try { if (!detail) detail = String(err); } catch { detail = "unprintable error"; }
+      say("FAIL " + detail);
+      console.error(detail);
+    }
+  </script>
+</body>
+</html>
