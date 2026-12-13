@@ -23,7 +23,7 @@ Without Docker: `npm ci && DATABASE_URL=... INK_WORKER_URL=... INK_TOKEN=... DEV
 ## Tests
 
 ```bash
-npm test                                 # unit: LWW, validation, migrations, .zdi codec, ZDL index, reorder keys
+npm test                                 # unit: LWW, validation, migrations, reorder keys
 npm run test:integration                 # compose up → push/pull round trip + web endpoints → compose down
 WITH_ANDROID=1 npm run test:integration  # also runs the Android client against it (two simulated devices)
 KEEP=1 npm run test:integration          # leave the stack running afterwards
@@ -31,7 +31,7 @@ KEEP=1 npm run test:integration          # leave the stack running afterwards
 
 ## Web endpoints
 
-`/web/*` serves the web overview (`../web`): notebooks, Ready page lists, Ready `.zdl` bytes for client stroke replay, Hand-off ceremony. No thumbnail / ZDI PNG pipeline. See the [root README](../README.md#web-overview-web). Script: `node dist/scripts/seed.js` (demo library); in dev, `npx tsx src/scripts/<name>.ts`.
+`/web/*` serves the web overview (`../web`): notebooks, Ready page lists, Ready `.zdl` bytes for the Boox engine, Hand-off ceremony. No thumbnail / ZDI PNG pipeline. See the [root README](../README.md#web-overview-web).
 
 ## Schema
 

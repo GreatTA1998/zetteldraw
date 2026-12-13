@@ -261,7 +261,9 @@ public class LogByteGoldenTest {
     private static File testdata(String name) {
         File dir = new File(System.getProperty("user.dir"));
         while (dir != null) {
-            File file = new File(dir, "shared/zdl/testdata/" + name);
+            File file = new File(dir, "app/src/test/resources/testdata/" + name);
+            if (file.isFile()) return file;
+            file = new File(dir, "src/test/resources/testdata/" + name);
             if (file.isFile()) return file;
             dir = dir.getParentFile();
         }

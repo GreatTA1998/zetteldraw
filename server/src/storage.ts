@@ -60,17 +60,6 @@ export class BlobStoreInkAdapter implements InkStorage {
   }
 }
 
-/** @deprecated Prefer BlobStoreInkAdapter(WorkerHttpBlobStore). */
-export class WorkerInkStorage extends BlobStoreInkAdapter {
-  constructor(baseUrl: string, token: string) {
-    super(WorkerHttpBlobStore.fromUrlToken(baseUrl, token));
-  }
-
-  static fromConfig(config: NonNullable<Config["inkWorker"]>): WorkerInkStorage {
-    return new WorkerInkStorage(config.baseUrl, config.token);
-  }
-}
-
 /** Portfolio SoT → InkStorage. No Supabase/S3 path. */
 export function inkStorageFromConfig(config: Config): InkStorage {
   const portfolio = config.storage ?? loadStoragePortfolio();

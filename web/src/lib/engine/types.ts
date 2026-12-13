@@ -1,5 +1,5 @@
-/** Runtime-agnostic paper engine. TeaVM and CheerpJ both implement this. */
-export type EngineRuntime = "teavm" | "cheerpj";
+/** Runtime-agnostic paper engine. The live runtime is TeaVM. */
+export type EngineRuntime = "teavm";
 
 export interface PageInk {
   digest: string;

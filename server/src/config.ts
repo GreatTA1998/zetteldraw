@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
 import { loadStoragePortfolio, type StoragePortfolio } from "./storage-config.js";
 
 export interface Config {
@@ -20,17 +19,10 @@ export interface Config {
   allowTestGoogleTokens: boolean;
   /** Reject shared DEVICE_TOKENS once the library has been claimed (default true). */
   rejectDeviceTokensAfterClaim: boolean;
-  /**
-   * Cloudflare Worker door for private R2 ink (`workers/ink`).
-   * Prefer {@link storage}.ink; kept for call sites that read inkWorker directly.
-   */
-  inkWorker: { baseUrl: string; token: string } | undefined;
   /** Single portfolio SoT for ink / tip / backup backends. */
   storage: StoragePortfolio;
   migrationsDir: string;
   accountMigrationsDir: string;
-  /** Page size in device pixels assumed when rendering ink (the file does not record it). */
-  page: { width: number; height: number };
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -87,19 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowTestGoogleTokens: bool(env, "ALLOW_TEST_GOOGLE_TOKENS", false),
     rejectDeviceTokensAfterClaim: bool(env, "REJECT_DEVICE_TOKENS_AFTER_CLAIM", true),
     storage,
-    inkWorker:
-      storage.ink.kind === "worker-http"
-        ? { baseUrl: storage.ink.baseUrl, token: storage.ink.token }
-        : undefined,
     migrationsDir: env.MIGRATIONS_DIR ?? defaultMigrations,
     accountMigrationsDir: env.ACCOUNT_MIGRATIONS_DIR ?? defaultAccounts,
-    page: {
-      width: Number(env.PAGE_WIDTH ?? 1264),
-      height: Number(env.PAGE_HEIGHT ?? 1680),
-    },
   };
-}
-
-export function resolveAccountMigrationsDir(config: Config): string {
-  return path.resolve(config.accountMigrationsDir);
 }

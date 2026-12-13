@@ -1,4 +1,4 @@
-# Deploy Cloudflare sync Worker when tip changes workers/sync or shared sync/zdl.
+# Deploy Cloudflare sync Worker when tip changes workers/sync or shared/sync.
 name: deploy-sync-worker
 on:
   push:

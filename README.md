@@ -133,12 +133,11 @@ A read-only companion for a big monitor: notebooks sidebar, text page list (colu
 
 Next.js 16 + TypeScript + Tailwind + shadcn/ui. Sign in with Google (or a local device token for demos). The token is kept in an httpOnly cookie, and the Next server proxies `/api/zd/*` to the sync server's `/web/*`, so the browser never talks to the sync server directly.
 
-Run everything with Docker and load the demo library, which is fake notebooks and pages so you do not need a Boox:
+Run everything with Docker. The overview lists notebooks that already exist in Postgres; there is no demo seed.
 
 ```bash
 cd server
 docker compose up -d --build --wait                        # Postgres + sync (memory) :8787 + web :43917
-docker compose run --rm sync node dist/scripts/seed.js     # optional: demo notebooks and pages
 open http://localhost:43917                                # device token: dev-device-token
 ```
 

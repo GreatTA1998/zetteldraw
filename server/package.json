@@ -23,7 +23,6 @@
   "dependencies": {
     "@zetteldraw/sync": "file:../shared/sync",
     "fastify": "^5.12.5",
-    "fractional-indexing": "^4.0.0",
     "google-auth-library": "^10.9.1",
     "pg": "^8.23.0"
   },

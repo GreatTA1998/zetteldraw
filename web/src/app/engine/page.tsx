@@ -35,7 +35,7 @@ export default function EnginePage() {
   const [movedId, setMovedId] = useState<string | null>(null);
 
   useEffect(() => {
-    const engine = openEngine("teavm");
+    const engine = openEngine();
     let cancel = false;
     (async () => {
       try {

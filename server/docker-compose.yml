@@ -1,6 +1,5 @@
 # Local dev: Postgres + sync (in-memory blobs) + web overview.
 #   docker compose up -d --build --wait
-#   docker compose run --rm sync node dist/scripts/seed.js   # optional demo library
 # Service: http://localhost:8787  (device token: dev-device-token)
 # Web overview: http://localhost:43917
 name: zetteldraw
@@ -33,8 +32,6 @@ services:
       ALLOW_TEST_GOOGLE_TOKENS: ${ALLOW_TEST_GOOGLE_TOKENS:-true}
       REJECT_DEVICE_TOKENS_AFTER_CLAIM: ${REJECT_DEVICE_TOKENS_AFTER_CLAIM:-false}
       GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
-      PAGE_WIDTH: ${PAGE_WIDTH:-1264}
-      PAGE_HEIGHT: ${PAGE_HEIGHT:-1680}
     ports:
       - "8787:8787"
     depends_on:

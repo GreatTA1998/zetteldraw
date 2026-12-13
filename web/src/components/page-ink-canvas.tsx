@@ -43,7 +43,7 @@ export function loadPaper(inkUrl: string, gen = paperGen): Promise<PageInk> {
     job = (expect ? readInk(inkUrl, expect.bytes, expect.hash) : Promise.reject(new Error("Ink log incomplete")))
       .then(async (bytes) => {
         if (gen !== paperGen || paperUrl !== inkUrl) throw new Error("Notebook open cancelled");
-        const engine = openEngine("teavm");
+        const engine = openEngine();
         try {
           return await engine.open(bytes);
         } finally {

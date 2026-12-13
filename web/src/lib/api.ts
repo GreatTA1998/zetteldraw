@@ -36,14 +36,6 @@ export interface Page {
   links?: PageLink[];
 }
 
-export interface PagePlace {
-  page_id: string;
-  notebook_id: string;
-  notebook_title: string;
-  index: number;
-  count: number;
-}
-
 export const SCRATCHPAD = "scratchpad";
 
 export class ApiError extends Error {
@@ -53,11 +45,6 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
-}
-
-/** Server /web/... paths as served through the Next.js proxy. */
-export function proxied(serverPath: string | null): string | null {
-  return serverPath ? serverPath.replace(/^\/web\//, "/api/zd/") : null;
 }
 
 /** Ready .zdl bytes, streamed by the sync worker on this origin. `rev` busts the paper cache after a move. */

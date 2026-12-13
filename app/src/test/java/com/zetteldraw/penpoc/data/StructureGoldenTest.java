@@ -267,7 +267,9 @@ public class StructureGoldenTest {
     private static File vectorFile() {
         File dir = new File(System.getProperty("user.dir"));
         while (dir != null) {
-            File file = new File(dir, "shared/zdl/testdata/structure-vectors.json");
+            File file = new File(dir, "app/src/test/resources/testdata/structure-vectors.json");
+            if (file.isFile()) return file;
+            file = new File(dir, "src/test/resources/testdata/structure-vectors.json");
             if (file.isFile()) return file;
             dir = dir.getParentFile();
         }

@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import Fastify from "fastify";
 import type pg from "pg";
 import {
@@ -356,9 +356,4 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   }
 
   return app;
-}
-
-/** Helper for tests that build a bare FastifyRequest-like principal. */
-export function principalScope(req: FastifyRequest): SyncScope {
-  return scopeOf(req.principal);
 }
