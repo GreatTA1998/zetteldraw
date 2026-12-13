@@ -7,7 +7,17 @@ import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
 import { reorder } from "@/lib/reorder";
-import { applyOp, busy, notebookOf, replay, rollback, type View, type WriteOp } from "@/lib/write-queue";
+import {
+  applyOp,
+  busy,
+  movedPagesToast,
+  notebookOf,
+  pagesFetchIsCurrent,
+  replay,
+  rollback,
+  type View,
+  type WriteOp,
+} from "@/lib/write-queue";
 import { prefetchPaper } from "@/components/page-ink-canvas";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
@@ -118,6 +128,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
   const writing = useRef(false);
   const [writeBusy, setWriteBusy] = useState(false);
+  const writeGen = useRef(0);
   const { mutate } = useSWRConfig();
   const queue = useRef<WriteOp[]>([]);
   const synced = useRef<View>({ pages: {}, undo: null });
@@ -132,7 +143,16 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
   const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
   const enrichingLinks = useRef(false);
-  const pagesRes = useSWR<PagesResponse>(pagesKey, fetcher, {
+  const pagesRes = useSWR<PagesResponse>(
+    pagesKey,
+    async (key: string) => {
+      for (;;) {
+        const started = writeGen.current;
+        const data = await fetcher<PagesResponse>(key);
+        if (pagesFetchIsCurrent(started, writeGen.current)) return data;
+      }
+    },
+    {
     refreshInterval: refreshMs,
     keepPreviousData: true,
     errorRetryCount: 0,
@@ -184,6 +204,9 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const cloudWriter = writerRes.data?.state === "cloud_live";
   const [movePageId, setMovePageId] = useState<string | null>(null);
   const [placeOpen, setPlaceOpen] = useState(false);
+  const dialogKind = useRef<"move" | "place">("move");
+  if (movePageId) dialogKind.current = "move";
+  if (placeOpen) dialogKind.current = "place";
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -274,6 +297,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     draining.current = true;
     writing.current = true;
     setWriteBusy(true);
+    let moved = 0;
+    let movedTo: string | null = null;
     try {
       while (queue.current.length) {
         const op = queue.current[0];
@@ -284,6 +309,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
             synced.current = applyOp(synced.current, op);
             queue.current = queue.current.slice(1);
             paint();
+            if (op.kind === "move") {
+              moved += 1;
+              movedTo = op.to;
+            }
             break;
           } catch (err) {
             if (err instanceof ApiError && busy(err.status) && wait <= 3200) {
@@ -300,6 +329,16 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
             break;
           }
         }
+      }
+      if (moved > 0 && movedTo) {
+        const title = notebooks?.find((n) => n.id === movedTo)?.title ?? "notebook";
+        toast(movedPagesToast(moved, title));
+        writeGen.current += 1;
+        void mutate(
+          (key) => typeof key === "string" && key.includes("/pages"),
+          undefined,
+          { revalidate: true },
+        );
       }
     } finally {
       draining.current = false;
@@ -551,7 +590,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       >
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{movePageId ? "Move page to notebook" : "Place notebook under"}</DialogTitle>
+            <DialogTitle>{dialogKind.current === "move" ? "Move page to notebook" : "Place notebook under"}</DialogTitle>
           </DialogHeader>
           <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
             {placeOpen ? (

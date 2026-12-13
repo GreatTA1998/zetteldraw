@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { Page } from "./api";
-import { applyOp, busy, notebookOf, replay, rollback, type View, type WriteOp } from "./write-queue";
+import {
+  applyOp,
+  busy,
+  movedPagesToast,
+  notebookOf,
+  pagesFetchIsCurrent,
+  replay,
+  rollback,
+  type View,
+  type WriteOp,
+} from "./write-queue";
 
 function page(id: string): Page {
   return { id, notebook_id: null, position: "0", ink_hash: null, ink_bytes: 0, created_at: 0, updated_at: 0, rev: 0 };
@@ -61,5 +71,29 @@ describe("write queue", () => {
     expect(busy(503)).toBe(true);
     expect(busy(404)).toBe(false);
     expect(busy(400)).toBe(false);
+  });
+
+  it("keeps the moved page on the destination and off the source", () => {
+    const next = applyOp(start(), { kind: "move", pageId: "b", to: "other" });
+    expect(next.pages.scratchpad.map((item) => item.id)).toEqual(["a", "c"]);
+    expect(next.pages.other.map((item) => item.id)).toEqual(["b"]);
+    expect(notebookOf(next, "b")).toBe("other");
+  });
+
+  it("does not invent a destination list that was never loaded", () => {
+    const base: View = { pages: { scratchpad: [a, b] }, undo: null };
+    const next = applyOp(base, { kind: "move", pageId: "b", to: "other" });
+    expect(next.pages.scratchpad.map((item) => item.id)).toEqual(["a"]);
+    expect(next.pages.other).toBeUndefined();
+  });
+
+  it("names the destination in the move confirmation", () => {
+    expect(movedPagesToast(1, "Dest journal")).toBe("Moved 1 page to Dest journal");
+    expect(movedPagesToast(2, "Dest journal")).toBe("Moved 2 pages to Dest journal");
+  });
+
+  it("rejects a page list that started before the latest write", () => {
+    expect(pagesFetchIsCurrent(3, 3)).toBe(true);
+    expect(pagesFetchIsCurrent(2, 3)).toBe(false);
   });
 });

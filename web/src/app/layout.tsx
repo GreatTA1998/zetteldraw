@@ -30,7 +30,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </main>
         </noscript>
         {children}
-        <Toaster position="bottom-right" />
+        <Toaster position="bottom-left" />
       </body>
     </html>
   );

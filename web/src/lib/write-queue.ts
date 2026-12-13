@@ -70,3 +70,12 @@ export function rollback(ops: WriteOp[], failed: number, base: View): WriteOp[] 
 export function busy(status: number): boolean {
   return status === 409 || status === 503;
 }
+
+export function movedPagesToast(count: number, title: string): string {
+  return `Moved ${count} page${count === 1 ? "" : "s"} to ${title}`;
+}
+
+/** A page list fetched before the latest write must not replace the post-write view. */
+export function pagesFetchIsCurrent(startedAt: number, writeGen: number): boolean {
+  return startedAt === writeGen;
+}
