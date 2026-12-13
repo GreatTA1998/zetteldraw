@@ -6,6 +6,26 @@ EVENT = sys.argv[1]
 CMD = re.compile(r"(^|[\s;&|])(git\s+push|gh\s+pr\s+create|origin\s+pr\s+create)\b")
 
 
+def closest_base():
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    cur = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip()
+    best = None
+    refs = subprocess.check_output(
+        ["git", "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes/origin"],
+        text=True,
+    )
+    for line in refs.splitlines():
+        name, sha = line.split()
+        if name.removeprefix("origin/") in (cur, "HEAD"):
+            continue
+        if subprocess.call(["git", "merge-base", "--is-ancestor", sha, head], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            continue
+        ahead = int(subprocess.check_output(["git", "rev-list", "--count", f"{sha}..{head}"], text=True))
+        if best is None or ahead < best[0] or (ahead == best[0] and name < best[1]):
+            best = (ahead, name)
+    return best[1] if best else ""
+
+
 def report():
     base = ""
     up = subprocess.run(
@@ -15,6 +35,8 @@ def report():
     cur = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip()
     if up.returncode == 0 and up.stdout.strip().removeprefix("origin/") != cur:
         base = up.stdout.strip()
+    else:
+        base = closest_base()
     proc = subprocess.run(["scripts/pre-pr-loc.sh", base], text=True, capture_output=True)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 

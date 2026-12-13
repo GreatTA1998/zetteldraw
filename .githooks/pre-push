@@ -16,6 +16,23 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       cur=$(git rev-parse --abbrev-ref HEAD)
       if [ -n "$up" ] && [ "${up#origin/}" != "$cur" ]; then
         base=$up
+      else
+        head=$local_sha
+        best=""
+        best_ahead=""
+        for ref in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin); do
+          short=${ref#origin/}
+          [ "$short" = "$cur" ] && continue
+          [ "$short" = "HEAD" ] && continue
+          sha=$(git rev-parse "$ref")
+          git merge-base --is-ancestor "$sha" "$head" || continue
+          ahead=$(git rev-list --count "$sha..$head")
+          if [ -z "$best_ahead" ] || [ "$ahead" -lt "$best_ahead" ] || { [ "$ahead" -eq "$best_ahead" ] && [ "$ref" \< "$best" ]; }; then
+            best=$ref
+            best_ahead=$ahead
+          fi
+        done
+        base=$best
       fi
       ;;
     *) base=$remote_sha ;;

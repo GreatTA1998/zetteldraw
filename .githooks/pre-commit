@@ -6,5 +6,22 @@ up=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null |
 cur=$(git rev-parse --abbrev-ref HEAD)
 if [ -n "$up" ] && [ "${up#origin/}" != "$cur" ]; then
   base=$up
+else
+  head=$(git rev-parse HEAD)
+  best=""
+  best_ahead=""
+  for ref in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin); do
+    short=${ref#origin/}
+    [ "$short" = "$cur" ] && continue
+    [ "$short" = "HEAD" ] && continue
+    sha=$(git rev-parse "$ref")
+    git merge-base --is-ancestor "$sha" "$head" || continue
+    ahead=$(git rev-list --count "$sha..$head")
+    if [ -z "$best_ahead" ] || [ "$ahead" -lt "$best_ahead" ] || { [ "$ahead" -eq "$best_ahead" ] && [ "$ref" \< "$best" ]; }; then
+      best=$ref
+      best_ahead=$ahead
+    fi
+  done
+  base=$best
 fi
 exec "$root/scripts/pre-pr-loc.sh" "$base" --index

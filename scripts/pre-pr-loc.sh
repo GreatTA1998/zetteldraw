@@ -135,7 +135,6 @@ def main():
     if summary:
         open(summary, "a", encoding="utf-8").write("```\n" + text + "```\n")
     if prod > 0 and not waiver_ok(head_tree, merge, head_label):
-        sys.stderr.write(f"production net {prod:+d}\n")
         return 1
     return 0
 
