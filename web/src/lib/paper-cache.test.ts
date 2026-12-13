@@ -13,6 +13,9 @@ describe("moved page ink cache", () => {
     expect(canvas).toContain("openEngine");
     expect(canvas).toContain("cancelOpen");
     expect(canvas).toContain("beginPaper");
+    expect(canvas).toContain("paperGeneration");
+    const pages = readFileSync(new URL("./pages.ts", import.meta.url), "utf8");
+    expect(pages).toContain("paperGeneration");
     expect(canvas).toContain("Ink log incomplete");
     const worker = readFileSync(new URL("../../public/engine/worker.js", import.meta.url), "utf8");
     expect(worker).toContain("log has no pages");

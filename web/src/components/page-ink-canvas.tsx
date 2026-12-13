@@ -23,14 +23,18 @@ export function beginPaper(): void {
   cancelOpen();
 }
 
+export function paperGeneration(): number {
+  return paperGen;
+}
+
 /** Drop a failed or cancelled replay so the next open starts clean. */
 export function forgetPaper(inkUrl: string): void {
   paperCache.delete(inkUrl);
 }
 
 /** One engine replay per notebook ink URL. A stale URL does not cancel the current open. */
-export function loadPaper(inkUrl: string): Promise<PageInk> {
-  const gen = paperGen;
+export function loadPaper(inkUrl: string, gen = paperGen): Promise<PageInk> {
+  if (gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
   if (paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
   paperUrl = inkUrl;
   let job = paperCache.get(inkUrl);
