@@ -1,144 +1,81 @@
 # Product behavior (canonical)
 
-Short description of **what Zetteldraw does** and **how the Boox UI works**. Use this to stay aligned and to **prevent regressions**. Detail and proofs live elsewhere — do not invent features beyond this doc and the linked specs.
+What Zetteldraw does and how the Boox UI works. Prevent regressions. Do not invent features beyond this doc.
 
-| Deeper topic | Spec |
-| --- | --- |
-| Irreversible bugs + enforced guarantees | [CORRECTNESS.md](./CORRECTNESS.md) |
-| Live writer, Prepare transfer, Hand off | [CORRECTNESS.md](./CORRECTNESS.md) + README sync sections |
-| Web ink preview | [web-ready-stroke-preview.md](./web-ready-stroke-preview.md) |
+Proofs: [CORRECTNESS.md](./CORRECTNESS.md). Web ink: [web-ready-stroke-preview.md](./web-ready-stroke-preview.md). Tip: [https://zetteldraw.com/apk](https://zetteldraw.com/apk). Device: **Boox Go 7 Color II**.
 
-Tip APK: [https://zetteldraw.com/apk](https://zetteldraw.com/apk). Target device: **Boox Go 7 Color II**.
+Zetteldraw is a handwriting-first Boox notebook. Live ink uses Onyx `TouchHelper`. Local-first: notebooks and pages show with ink at launch; pen works offline; sync never gates the screen. A notebook is one continuous sheet; a page is a slice; a stroke has an id and no page. One append-only ink log per notebook. Only one live-writer Boox may edit. Web is read-only except the Hand off ceremony.
 
----
+Seeds on brand-new installs only: Notebook 1, Notebook 2, Notebook 3. Upgrades and restore pulls never rename or re-seed. Scratchpad is the pinned sheet outside the tree. No built-in Trash; optional recycling is a normal notebook.
 
-## What it is
+## Chrome
 
-Zetteldraw is a **handwriting-first notebook** for Boox. Live ink uses the Onyx `TouchHelper` raw/scribble path (not Android `View` drawing). Day-to-day writing is **local-first**: at launch every local notebook and page shows with its ink, and the pen works offline or online; sync runs in the background and never gates the screen.
+Top bar: Scratchpad | active-notebook chip | **+** | Undo · Redo | Pen · Eraser · Lasso | Settings. No persistent notebook strip, no child bars. On Scratchpad the chip shows the most recent notebook; one tap selects it; a second tap opens the shared hierarchy menu (Move / Place under) including **+ New notebook**. Long-press chip: rename, Place under…, make top-level, delete (children promote; pages → Scratchpad).
 
-A **notebook** is one continuous sheet of paper. A **page** is a slice of that sheet (cut, moved, or deleted). A **stroke** is points on the paper — it has an id and **no page**. Sync is one append-only ink log per notebook. **Only one live-writer Boox** may edit; others are read-only until Hand off. The web companion is **read-only** for ink and library edits (Hand off / lease ceremony only).
+Active tool: 2 dp underline. Undo/Redo fade when empty. Pen black only, fountain 0.50 mm. Eraser deletes whole strokes. Wipe via **⋮**. One `ToolController.setTool` path. Overlays must not cover the top bar.
 
-Seed top-level notebooks: Notebook 1, Notebook 2, Notebook 3 (brand-new installs only; upgrades and restore pulls never rename or re-seed an existing library). Scratchpad is the pinned endless blank sheet outside the tree. There is no built-in Trash; optional recycling is a normal user notebook.
+Drawing area: vertical pages split by a dashed line. Finger scrolls; stylus draws. Ready slices only. Append via **Create new page**, not a trailing blank. Page chrome: top-left **k/n**; bottom-left link refs then **Link · Reorder**; bottom-right **Move · ⋮**. Every Ready slice (blank or inked) keeps Link / Reorder / Move / ⋮.
 
----
+Link and Reorder: bottom snackbar, Confirm/Cancel, normal nav. Do not fold mode chrome into the top bar or rename Link / Move / Reorder. Move and Place under: shared wide hierarchy menu.
 
-## Main UI chrome
+Tap sounds on UI `ACTION_DOWN` (leaf → water → wood → fabric → pebble). Ink stays silent.
 
-**Compact top bar** (one strip). Scratchpad (sheet icon) | active-notebook chip | **+** | Undo · Redo | Pen · Eraser · Lasso | Settings. No persistent list of top-level notebooks and no child bars. On Scratchpad the chip shows the most recent notebook; one tap selects it, a second tap opens the **shared hierarchy menu** (same one Move / Place under use) to pick any notebook or **+ New notebook**. Long-press the chip: rename, **Place under…**, make top-level, or delete. Delete promotes children to the deleted notebook’s parent (or top-level) and sends that notebook’s own pages to Scratchpad.
+## Navigation
 
-**Tools.** Active tool gets a 2 dp underline; Undo / Redo fade when empty. Pen is **black only** (fountain, 0.50 mm). Eraser deletes whole strokes; Wipe clears a page (via **⋮**). One `ToolController.setTool` path keeps chrome, `PageInkView`, and the raw brush aligned (no pen-draws-dash). Root overlays must not cover the top bar.
+First open → last page (or empty + Create new page). Return → prior scroll (session + SharedPreferences). Links still jump. Paint only when the ink-log sheet is Ready. `k/n` comes from the Ready paper projection. Switching collections clears prior ink if the target is not Ready.
 
-**Drawing area.** Continuous vertical scroll of pages split by a dashed line. Finger scrolls; stylus draws. Ready slices only; append via **Create new page** (not a soft trailing blank). Page chrome: top-left **k/n**; bottom-left link refs then **Link · Reorder**; bottom-right **Move · ⋮**.
+## Link, Reorder, Move, Place under
 
-**Mode UIs.** Link and Reorder use a **bottom snackbar** with Confirm/Cancel and normal nav (chip menu + scroll). Do **not** fold temporary mode chrome into the top bar or rename the standing Link / Move / Reorder labels. Move and Place under use the **shared hierarchy notebook menu** (wide multi-column packed tree over the drawing area), not snackbar+nav.
+- **Link:** snackbar; Confirm stores two page ids. Copy: *Linking A to B*.
+- **Reorder:** snackbar; target = page under viewport midline; Confirm places source **before** target (cross-notebook allowed). Past last page → append. Dest = open collection.
+- **Move:** hierarchy menu; page appends as newest.
+- **Place under…:** same menu; self/descendants omitted; sets `parent_id` only.
+- **Hold a notebook row:** upper half = before; lower half = last child; empty panel = top-level last. Subtree never a target. One `placeNotebook` on release. Menu reopens once.
+- **⋮:** Wipe and Delete page, no confirm. One ~5s Undo snackbar; sync waits until commit.
 
-**Pages.** Every Ready slice is a real page — blank or inked — with the same Link / Reorder / Move / ⋮ actions. Create-new-page is a control, not a page.
+Move/reorder resolve by page id. Cross-notebook dest rewrite before source tear. Confirm disabled while lists load.
 
-**Tap feedback.** Quiet ambient micro-sounds on UI `ACTION_DOWN` (cycle leaf → water → wood → fabric → pebble). Ink path stays silent.
+## Lasso
 
----
+Circle ink → majority-in-outline in paper coordinates (a stroke if at least half its points are inside). Firmware draws the outline. Hit-test thins the outline; only on-screen slices rebuild. Pill: Cut · Copy · Delete (Paste if clipboard full). Drag repaints a moved bitmap; release moves strokes then one refresh. After drag commit, selection stays until tap-outside / Cut / Delete / tool change. Tool stays Lasso. Raw drawing resumes after 500 ms. Cross-page: Copy/Cut → scroll → long-press Paste. No edge-scroll during drag; no tap-anywhere paste bar. No lasso status/helper text.
 
-## Notebook open and navigation
+## Sync (locked)
 
-- **First open** of a collection → last page (or empty sheet + Create new page).
-- **Return** → restore prior scroll (session + SharedPreferences). Page **links** still jump to the linked page.
-- Paint only when the ink-log sheet is **Ready**. Page counts and `k/n` come from the Ready paper projection (ink log), not stale Room board rows.
-- Switching collections clears previous ink if the target sheet is not Ready yet (no parent ink under a child’s tab).
+One live SoT Boox per Google account. Cloud is backup while leased. Live writer is **push-only** — never adopt remote over local except idempotent; never short-overwrite longer local disk. Non-writer / first restore / Hand off claim may adopt longer remote.
 
----
+Ceremony: live Boox **Prepare transfer** (on device) → web **Hand off** → new device claims. Hand off disabled until Prepare or lost-device confirm, and backup ready. Cancel restores the previous writer. Never-synced: pull before push; seeds must not clobber cloud. A second device must not restore/pull while another holds the writer lease unless Prepare or lost-device ran. Enforce server-side.
 
-## Page Link, Reorder, Move, Place under
+Web titles are not restore-safe proof. No multi-device co-edit.
 
-| Control | Behavior |
-| --- | --- |
-| **Link** | Snackbar; navigate to target; Confirm stores two page ids. Copy: *Linking A to B*. |
-| **Reorder** | Snackbar; target = page under viewport midline; Confirm places source **before** target (cross-notebook allowed). Midline past last page (over Create new page) → append. Dest = **open collection**. |
-| **Move** | Hierarchy menu; pick notebook or **+ New notebook**; page appends as newest (page id + move safety kept). |
-| **Place under…** | Same hierarchy menu; pick parent (self/descendants omitted). Sets `parent_id` only — does not merge sheets. |
-| **Hold a notebook row** (any hierarchy menu) | Drag to reorganize: release on the **upper half** of a row = before it (same parent); **lower half** = into it as last child; **empty panel space** = top-level, last. Dragged notebook and its subtree are never targets; every other listed slot takes a drop (a notebook whose stored parent is missing or on a loop is listed at top level and is a normal target there; dropping a loop member into its mate works and leaves the mate where it showed). One `placeNotebook(id, parent, before)` call on release, nothing is written before it, and the result shows where the mark was. The menu reopens once with the new order; outside tap / chip close it as always. |
-| **⋮** | **Wipe** and **Delete page** — no confirm. Wipe clears ink and keeps the page; delete removes the page. Both show one ~5s Undo snackbar; sync deferred until commit. |
+Compact & back-up: manual Settings; sidecar + R2 drop box; swap only when replay matches and upload echoed sha. [compact-backup.md](./compact-backup.md).
 
-Move / reorder resolve by **page id**; cross-notebook dest rewrite before source tear; Confirm disabled while lists load or on invalid source.
+## Web
 
----
+https://zetteldraw.com — sidebar, text page list, Ready `.zdl` canvas replay. No thumbnails, drawing, or library edits. Writes: Hand off / Cancel / lost-device only.
 
-## Lasso / selection
+## Must not regress
 
-1. Circle ink → majority-in-outline select (paper coordinates, including across the dashed mark).
-2. Floating pill above the box: **Cut · Copy · Delete** (optional Paste if clipboard full).
-3. Drag moves the group in the visible viewport. After drag commit, **selection stays active** (menu + handles) until tap-outside / Cut / Delete / tool change — Notes-like.
-4. Tool **stays Lasso** after move/cancel (no auto-switch to Pen).
-5. Cross-page transport: **Copy/Cut → normal scroll/nav → long-press Paste** at the hold point. No edge-scroll-during-drag; no top tap-anywhere paste bar.
+Fail closed. No heal that shortens or clobbers ink.
 
----
-
-## Sync model (locked)
-
-**One live SoT Boox per Google account.** Cloud is **backup** while that device is leased. Day-to-day: live device **uploads**; others read-only until Hand off.
-
-| Role | Ink |
-| --- | --- |
-| **Live writer** | **Push-only** — never adopt remote over local (except equal/idempotent). Never short-overwrite longer local disk. |
-| **Non-writer / first restore / Hand off claim** | Catch-up pull may adopt longer remote. |
-
-**Ceremony:** live Boox Settings → **Prepare transfer** (final sync + server ack; stays on device) → computer web Settings → **Hand off** → new device signs in and **claims**. Hand off stays **disabled** until Prepare transfer **or** higher-friction lost-device confirm, and backup is ready. Cancel Hand off restores the previous live writer. Never-synced device: pull before push; untouched seeds must not clobber cloud.
-
-Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
-
-**Compact & back-up to cloud** (Settings, v195, manual): rewrites each log to header + live strokes in a sidecar, uploads it to the private R2 backup bucket through a PUT-only drop-box Worker (token fetched at run time), and swaps the live `.zdl` only when the sidecar replayed to the same ink and the upload echoed its sha — otherwise nothing changes. Ends with `before → after (n% smaller) · x of y backed up`. Details: [compact-backup.md](./compact-backup.md).
-
----
-
-## Web companion (read-only)
-
-https://zetteldraw.com — notebook sidebar (nested children), text-only page list, full-page viewer that replays Ready `.zdl` strokes on a canvas (neighbor peeks, tappable page links). No thumbnails pipeline, no drawing, no rename/move/reorder from the browser. Intentional web writes: Hand off / Cancel / lost-device only.
-
----
-
-## Must not regress (tester checklist)
-
-Use this as a smoke list against tip/Play builds. Prefer failing closed over shipping a “heal” that shortens or clobbers ink.
-
-**Always write**
-
-- [ ] Cold launch offline: local notebooks open with ink; pen works before any sync success.
-- [ ] Sync never blanks or blocks the drawing surface to wait for network.
-
-**Chrome / tools**
-
-- [ ] Chip shows the open notebook (underlined) or the MRU notebook on Scratchpad (not underlined); no child bars, no stray tabs.
-- [ ] Parent ↔ child switch does not leave the other sheet’s ink painted while not Ready.
-- [ ] Pen / Eraser / Lasso underline matches what the stylus does (single tool path); pen never draws a lasso dash; no added pen lag.
-- [ ] After lasso drag, tool stays **Lasso**; selection remains until tap-outside.
-- [ ] Link · Reorder stay bottom-left snackbar flows; Move · Place under stay hierarchy menu; labels unchanged.
-- [ ] Blank Ready slices: Link / Reorder / Move / ⋮ enabled (same as inked).
-
-**Navigation**
-
-- [ ] First open → last page (or empty + Create new page); return → prior scroll; links still jump.
-- [ ] `k/n` / page list match Ready ink-log projection (not a short Room-only list like “23/23” on a long Scratchpad).
-
-**Pages / hierarchy**
-
-- [ ] Reorder Confirm places before midline page in the **open** collection; Move appends via menu without requiring a dest visit.
+- [ ] Cold launch offline: ink visible; pen works before sync.
+- [ ] Sync never blanks or blocks drawing for network.
+- [ ] Chip: open notebook underlined, or MRU on Scratchpad not underlined; no child bars.
+- [ ] Parent ↔ child switch does not leave the other sheet painted while not Ready.
+- [ ] Tool underline matches the stylus; pen never draws a lasso dash; no added pen lag.
+- [ ] After lasso drag, tool stays Lasso; selection remains until tap-outside.
+- [ ] Link · Reorder snackbar; Move · Place under hierarchy menu; labels unchanged.
+- [ ] Blank Ready slices keep Link / Reorder / Move / ⋮.
+- [ ] First open → last page; return → prior scroll; links jump.
+- [ ] `k/n` matches Ready ink-log projection.
+- [ ] Reorder places before midline in the open collection; Move appends without visiting dest.
 - [ ] Cross-notebook move keeps page id; no silent drop mid-tear.
-- [ ] Place under sets parent only; children’s pages stay on their own sheets.
-- [ ] Hold-and-drag a notebook in the hierarchy menu: reorder / nest / un-nest; a drop on itself, its subtree, or outside the panel changes nothing; every notebook is still listed once.
-- [ ] Delete notebook: children promote; deleted notebook’s pages (incl. blank) → Scratchpad.
+- [ ] Place under sets parent only.
+- [ ] Notebook drag: drop on self/subtree/outside changes nothing; every notebook listed once.
+- [ ] Delete notebook: children promote; pages → Scratchpad.
+- [ ] Second Boox cannot push while another is live.
+- [ ] Live writer: remote must not replace longer/different local ink.
+- [ ] Hand off disabled until Prepare (or lost-device) and backup ready.
+- [ ] Prepare transfer stays on device after Sign-In.
+- [ ] Empty device cannot clobber cloud with seeds.
 
-**Sync / restore**
-
-- [ ] Second Boox cannot push while another is live (`not_live_writer`).
-- [ ] While live: remote must not replace longer/different local ink; shorter remote must not install.
-- [ ] Hand off disabled until Prepare transfer (or lost-device) **and** backup ready.
-- [ ] Prepare transfer does not open a browser; works after Google Sign-In on the live device.
-- [ ] New empty device cannot clobber cloud with seed placeholders.
-
-**Explicit non-goals**
-
-- Multi-device co-edit of one notebook without Hand off.
-- Web library editing or drawing.
-- Pen color menu / multi-color live ink (removed; black only).
-- Edge-scroll while dragging a lasso selection; top tap-anywhere paste bar.
-- Folding Link/Reorder/Move mode chrome into the top bar.
-- Silent cloud “heal” that shortens or overwrites the live writer’s local ink.
+Non-goals: multi-device co-edit without Hand off; web editing/drawing; pen color menu; edge-scroll during lasso drag; mode chrome in the top bar; silent cloud heal that shortens live ink.
