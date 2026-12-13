@@ -22,3 +22,4 @@ captures/
 local.properties
 !web/src/app/apk/zetteldraw.apk/
 !web/src/app/aab/zetteldraw.aab/
+web/public/engine/scratchpad.zdl
