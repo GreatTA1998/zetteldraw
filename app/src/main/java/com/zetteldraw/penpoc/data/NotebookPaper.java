@@ -197,7 +197,7 @@ public final class NotebookPaper {
         // ink and a dropped duplicate's ink lands on the kept page with that id.
         ArrayList<InkRenderer.InkStroke> kept = new ArrayList<>(strokes.size());
         for (InkRenderer.InkStroke stroke : strokes) {
-            int was = stroke.points.isEmpty() ? -1 : sliceIndexAt(stroke.points.get(0).y);
+            int was = stroke.points.isEmpty() ? -1 : sliceIndexAt(stroke.yAt(0));
             int now = was < 0 ? -1 : keepIds.indexOf(sliceIds.get(was));
             if (now >= 0) {
                 float top = 0f;
@@ -345,8 +345,9 @@ public final class NotebookPaper {
             if (stroke.bounds == null || stroke.bounds.bottom < top || stroke.bounds.top >= bottom) {
                 continue;
             }
-            for (TouchPoint point : stroke.points) {
-                if (point.y >= top && point.y < bottom) {
+            for (int i = 0; i < stroke.pointCount(); i++) {
+                float y = stroke.yAt(i);
+                if (y >= top && y < bottom) {
                     return true;
                 }
             }
@@ -848,8 +849,9 @@ public final class NotebookPaper {
 
     /** True when every point of {@code stroke} lies in {@code [top, bottom)}. */
     private static boolean whollyInside(InkRenderer.InkStroke stroke, float top, float bottom) {
-        for (TouchPoint point : stroke.points) {
-            if (point.y < top || point.y >= bottom) {
+        for (int i = 0; i < stroke.pointCount(); i++) {
+            float y = stroke.yAt(i);
+            if (y < top || y >= bottom) {
                 return false;
             }
         }
@@ -867,8 +869,8 @@ public final class NotebookPaper {
     private void shiftStrokesFrom(float y, float dy) {
         for (int i = 0; i < strokes.size(); i++) {
             InkRenderer.InkStroke stroke = strokes.get(i);
-            for (TouchPoint point : stroke.points) {
-                if (point.y >= y) {
+            for (int p = 0; p < stroke.pointCount(); p++) {
+                if (stroke.yAt(p) >= y) {
                     strokes.set(i, shiftY(stroke, dy));
                     break;
                 }
@@ -1119,20 +1121,18 @@ public final class NotebookPaper {
         try {
             DataOutputStream out = new DataOutputStream(raw);
             writeId(out, stroke.id);
-            List<TouchPoint> points = stroke.points;
             float[] widths = stroke.widthCopy();
-            out.writeInt(points.size());
-            long t0 = points.get(0).timestamp;
+            out.writeInt(stroke.pointCount());
+            long t0 = stroke.timeAt(0);
             out.writeLong(t0);
-            for (int i = 0; i < points.size(); i++) {
-                TouchPoint p = points.get(i);
-                out.writeFloat(p.x);
-                out.writeFloat(p.y);
-                out.writeFloat(p.pressure);
-                out.writeFloat(p.size);
-                out.writeShort(p.tiltX);
-                out.writeShort(p.tiltY);
-                out.writeInt((int) (p.timestamp - t0));
+            for (int i = 0; i < stroke.pointCount(); i++) {
+                out.writeFloat(stroke.xAt(i));
+                out.writeFloat(stroke.yAt(i));
+                out.writeFloat(stroke.pressureAt(i));
+                out.writeFloat(stroke.sizeAt(i));
+                out.writeShort(stroke.tiltXAt(i));
+                out.writeShort(stroke.tiltYAt(i));
+                out.writeInt((int) (stroke.timeAt(i) - t0));
                 out.writeFloat(widths[i]);
             }
             // Optional trailer kept for format compat; always black (color UI removed).
@@ -1158,7 +1158,7 @@ public final class NotebookPaper {
             throw new IOException("bad stroke point count " + n);
         }
         long t0 = in.getLong();
-        ArrayList<TouchPoint> points = new ArrayList<>(n);
+        com.zetteldraw.penpoc.StrokePoints points = new com.zetteldraw.penpoc.StrokePoints(n);
         float[] widths = new float[n];
         for (int i = 0; i < n; i++) {
             float x = in.getFloat();
@@ -1169,7 +1169,7 @@ public final class NotebookPaper {
             short tiltY = in.getShort();
             long t = t0 + in.getInt();
             widths[i] = in.getFloat();
-            points.add(new TouchPoint(x, y, pressure, size, tiltX, tiltY, t));
+            points.addRaw(x, y, pressure, size, tiltX, tiltY, t);
         }
         if (in.remaining() >= 4) {
             in.getInt(); // skip legacy ARGB trailer

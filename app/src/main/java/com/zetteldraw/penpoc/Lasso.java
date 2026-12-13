@@ -62,9 +62,11 @@ final class Lasso {
         float need = n * MAJORITY;
         int inside = 0;
         int remaining = n;
-        for (TouchPoint point : stroke.points) {
+        for (int i = 0; i < n; i++) {
+            float x = stroke.xAt(i);
+            float y = stroke.yAt(i);
             remaining--;
-            if (area.contains(point.x, point.y) && contains(poly, point.x, point.y)) {
+            if (area.contains(x, y) && contains(poly, x, y)) {
                 inside++;
                 if (inside >= need) {
                     return true;
