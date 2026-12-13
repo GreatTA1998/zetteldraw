@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { assertWritablePosition } from "@zetteldraw/sync";
 import { listMigrations } from "../../src/db.js";
 import { BadRequest, parsePushBody } from "../../src/validate.js";
 
@@ -52,15 +53,15 @@ describe("parsePushBody", () => {
     ).toThrow(BadRequest);
   });
 
-  it("rejects bad ids and positions", () => {
+  it("rejects bad ids, and a new position is checked before it is stored", () => {
     expect(() =>
       parsePushBody({
         schema_version: 1,
         notebooks: [
           {
-            id: "aaaaaaaa-1111-4111-8111-111111111111",
+            id: "not-an-id",
             title: "x",
-            position: "a 0",
+            position: "a0",
             created_at: 1,
             updated_at: 1,
             deleted_at: null,
@@ -69,6 +70,23 @@ describe("parsePushBody", () => {
         ],
       }),
     ).toThrow(BadRequest);
+    const body = parsePushBody({
+      schema_version: 1,
+      notebooks: [
+        {
+          id: "aaaaaaaa-1111-4111-8111-111111111111",
+          title: "x",
+          position: "zzzz-stress-a",
+          created_at: 1,
+          updated_at: 1,
+          deleted_at: null,
+          base_rev: 0,
+        },
+      ],
+    });
+    expect(body.notebooks[0].position).toBe("zzzz-stress-a");
+    expect(() => assertWritablePosition("zzzz-stress-a")).toThrow(/invalid order key/);
+    expect(() => assertWritablePosition("zzzz-stress-a", "zzzz-stress-a")).not.toThrow();
   });
 });
 
