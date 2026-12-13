@@ -45,6 +45,90 @@
       "sha256": "03f3499c082803368ccbf17746cee899c9d0aa90b2a37eed8759ef9c13bde1da"
     }
   },
+  "replay": {
+    "bytes-delete.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+      ],
+      "strokes": 4,
+      "compactSha256": "072c3197d183090532ef07837b9fa5be249597eef7d8ca4473fddac26d0baf7d"
+    },
+    "bytes-dest.zdl": {
+      "pages": [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb0"
+      ],
+      "strokes": 1,
+      "compactSha256": "58fcac5471380a0a0e5aa5d48f8bb1d5bf9d9a9fc885b67b2e3ea6bf72871e75"
+    },
+    "bytes-move-dest.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb0"
+      ],
+      "strokes": 4,
+      "compactSha256": "03f3499c082803368ccbf17746cee899c9d0aa90b2a37eed8759ef9c13bde1da"
+    },
+    "bytes-move-source.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+      ],
+      "strokes": 4,
+      "compactSha256": "072c3197d183090532ef07837b9fa5be249597eef7d8ca4473fddac26d0baf7d"
+    },
+    "bytes-reorder.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0"
+      ],
+      "strokes": 6,
+      "compactSha256": "aa37a2e2083b830468368c16206f7377a4a24d919ed34646197dd1476c8416f0"
+    },
+    "bytes-source.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+      ],
+      "strokes": 4,
+      "compactSha256": "4b26cef544c17548e20951a9a037e524fdea98014f3d0bdd96ef2a51e130ba95"
+    },
+    "bytes-split.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+      ],
+      "strokes": 4,
+      "compactSha256": "072c3197d183090532ef07837b9fa5be249597eef7d8ca4473fddac26d0baf7d"
+    },
+    "bytes-undo.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+      ],
+      "strokes": 4,
+      "compactSha256": "4b26cef544c17548e20951a9a037e524fdea98014f3d0bdd96ef2a51e130ba95"
+    },
+    "v1-two-slices.zdl": {
+      "pages": [
+        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+      ],
+      "strokes": 0,
+      "compactSha256": "8e7f2c1352fcd0fdd8e44316d811bd4089a27a9dbac1b235cfe6674860d568e6"
+    },
+    "v2-all-ops.zdl": {
+      "pages": [
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "cccccccc-cccc-cccc-cccc-cccccccccccc"
+      ],
+      "strokes": 0,
+      "compactSha256": "91ffc491323666b8e66e644dff394ee73696a69ff376ec3bfda52506028e9c2b"
+    }
+  },
   "place": {
     "notebooks": [
       {

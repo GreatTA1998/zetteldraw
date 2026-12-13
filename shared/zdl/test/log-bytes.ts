@@ -11,6 +11,8 @@ export interface LogBytes {
   movePage: string;
   moveBefore: string;
   files: Record<string, { bytes: number; sha256: string }>;
+  /** Replay of each fixture: live page ids, surviving strokes, sha256 of the replay re-encoded compact. */
+  replay: Record<string, { pages: string[]; strokes: number; compactSha256: string }>;
   place: {
     notebooks: Array<{ name: string; parent: string | null; position: string }>;
     notebook: string;

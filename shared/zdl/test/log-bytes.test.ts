@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appendPageDelete, encodeCompact, movePageLogs, reorderPageLog, replayZdl } from "../src/zdl.ts";
-import { alignMinted, assertFixture, loadManifest, sha256 } from "./log-bytes.ts";
+import { alignMinted, assertFixture, loadLog, loadManifest, sha256 } from "./log-bytes.ts";
 
 const manifest = loadManifest();
 
@@ -24,5 +24,12 @@ describe("shared log byte goldens", () => {
     const moved = movePageLogs(source, dest, manifest.movePage, manifest.moveBefore);
     same(moved.source, "bytes-move-source.zdl", [source]);
     same(moved.dest, "bytes-move-dest.zdl", [source, dest]);
+  });
+
+  it.each(Object.entries(manifest.replay))("replays %s to its pages, strokes, and compact bytes", (name, want) => {
+    const paper = replayZdl(loadLog(name));
+    expect(paper.slices.map((s) => s.id)).toEqual(want.pages);
+    expect(paper.strokes).toHaveLength(want.strokes);
+    expect(sha256(encodeCompact(paper))).toBe(want.compactSha256);
   });
 });
