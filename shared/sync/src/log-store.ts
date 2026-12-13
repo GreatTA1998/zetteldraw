@@ -34,6 +34,8 @@ export interface WebNotebook {
   last_edited_at: number | null;
   updated_at: number | null;
   rev: number | null;
+  ink_hash: string | null;
+  ink_bytes: number;
 }
 
 export interface WebPageLink {
@@ -267,7 +269,7 @@ export async function listNotebooks(db: SqlClient, scope: SyncScope): Promise<We
      ORDER BY n.position, n.id`,
     params,
   );
-  const logs = await db.query<{ notebook_id: string | null; ink_hash: string | null; updated_at: number }>(
+  const logs = await db.query<{ notebook_id: string | null; ink_hash: string | null; ink_bytes: number; updated_at: number; rev: number }>(
     `SELECT DISTINCT ON (l.notebook_id) l.*
      FROM notebook_logs l
      WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${visibilitySql("notebook_logs", "l", scope, 1)}
@@ -288,7 +290,9 @@ export async function listNotebooks(db: SqlClient, scope: SyncScope): Promise<We
       page_count: scratch?.ink_hash ? -1 : 0,
       last_edited_at: scratch ? Number(scratch.updated_at) : null,
       updated_at: null,
-      rev: null,
+      rev: scratch ? Number(scratch.rev) : null,
+      ink_hash: scratch?.ink_hash ?? null,
+      ink_bytes: scratch?.ink_hash ? Number(scratch.ink_bytes ?? 0) : 0,
     },
     ...notebooks.rows.map((n) => {
       const log = ready.get(n.id);
@@ -303,6 +307,8 @@ export async function listNotebooks(db: SqlClient, scope: SyncScope): Promise<We
         last_edited_at: log ? Number(log.updated_at) : null,
         updated_at: Number(n.updated_at),
         rev: Number(n.rev),
+        ink_hash: log?.ink_hash ?? null,
+        ink_bytes: log?.ink_hash ? Number(log.ink_bytes ?? 0) : 0,
       };
     }),
   ];

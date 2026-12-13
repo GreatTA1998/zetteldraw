@@ -11,6 +11,9 @@ export interface Notebook {
   last_edited_at: number | null;
   updated_at: number | null;
   rev: number | null;
+  ink_hash?: string | null;
+  ink_bytes?: number;
+  ink_url?: string | null;
 }
 
 export interface PageLink {

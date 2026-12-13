@@ -9,6 +9,8 @@ describe("moved page ink cache", () => {
     const pages = readFileSync(new URL("./pages.ts", import.meta.url), "utf8");
     expect(pages).toContain("openNotebook");
     expect(pages).toContain("loadLibrary");
+    expect(pages).toContain("ink_url");
+    expect(pages).not.toContain("loadPages(id");
     const worker = readFileSync(new URL("../../public/engine/worker.js", import.meta.url), "utf8");
     expect(worker).toContain("movePageToNotebook");
     expect(worker).toContain("openNotebook");

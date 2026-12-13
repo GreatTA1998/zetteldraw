@@ -278,6 +278,21 @@ function assertShape(rows) {
 }
 
 async function checkLive() {
+  const listed = await fetch(`${origin}/api/zd/notebooks`, { headers: { cookie: `zd_token=${token}` } });
+  if (listed.status === 500) throw new Error(`cold library list 500 ${(await listed.text()).slice(0, 180)}`);
+  if (!listed.ok) throw new Error(`cold library list ${listed.status}`);
+  const library = await listed.json();
+  const logs = await Promise.all(library.notebooks.map(async (notebook) => {
+    if (!notebook.ink_hash || !notebook.ink_url) return 0;
+    const res = await fetch(origin + notebook.ink_url);
+    const body = await res.arrayBuffer();
+    if (res.status === 500) throw new Error(`cold ink ${notebook.id} 500`);
+    if (!res.ok || body.byteLength !== notebook.ink_bytes) throw new Error(`cold ink ${notebook.id} ${res.status} ${body.byteLength} of ${notebook.ink_bytes}`);
+    return body.byteLength;
+  }));
+  const bare = await fetch(`${origin}/web/ink/${library.notebooks.find((notebook) => notebook.ink_hash)?.ink_hash}`);
+  if (bare.status !== 401) throw new Error(`unsigned ink ${bare.status}`);
+  console.log(`cold library ok: ${library.notebooks.length} notebooks, ${logs.reduce((sum, n) => sum + n, 0)} bytes`);
   for (let i = 0; i < 24; i++) {
     const anon = await hit("/", "");
     if (anon !== 200) throw new Error(`cookie-less homepage ${anon}`);

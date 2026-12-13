@@ -1,5 +1,5 @@
 import { notebookReady, openNotebook, paperPages } from "@/lib/engine";
-import { fetcher, notebookInkUrl, readInk, type Page, type PageLink } from "@/lib/api";
+import { api, fetcher, notebookInkUrl, readInk, type Notebook, type Page, type PageLink } from "@/lib/api";
 
 export interface LogPages {
   notebook_id: string;
@@ -69,8 +69,17 @@ export async function loadPages(notebookId: string, withLinks: boolean, view = t
   return { ...log, pages };
 }
 
-/** Open every listed notebook. The selected notebook is Ready first. */
+/** One list call, then the signed log bytes. Those reads do not open Postgres. */
 export async function loadLibrary(ids: string[], selectedId: string): Promise<void> {
+  const { notebooks } = await fetcher<{ notebooks: Notebook[] }>(api.notebooksKey);
+  const byId = new Map(notebooks.map((notebook) => [notebook.id, notebook]));
   const order = [selectedId, ...ids.filter((id) => id !== selectedId)];
-  for (const id of order) await loadPages(id, false, id === selectedId);
+  const logs = await Promise.all(order.map(async (id) => {
+    const notebook = byId.get(id);
+    if (!notebook?.ink_hash || !notebook.ink_url || notebookReady(id, notebook.ink_hash)) return null;
+    return { id, hash: notebook.ink_hash, bytes: await readInk(notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash) };
+  }));
+  for (const log of logs) {
+    if (log) await openNotebook(log.id, log.bytes, log.hash);
+  }
 }
