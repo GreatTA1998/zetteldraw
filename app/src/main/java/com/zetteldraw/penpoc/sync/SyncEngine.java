@@ -359,8 +359,11 @@ public final class SyncEngine {
                         result.sotSince = w.optLong("claimed_at", 0L);
                         return false;
                     }
-                } catch (IOException ignored) {
-                    // Status read failed: still refuse a claim-writer take below.
+                } catch (IOException e) {
+                    // claim-writer commits a caught-up handoff. Do not POST if status is unknown.
+                    result.blockedAsNonWriter = true;
+                    result.writerBlockMessage = SyncConfig.HANDOFF_READ_ONLY;
+                    return false;
                 }
             }
             JSONObject resp = client.claimWriter(config.deviceId(), deviceLabel(), store.pullCursor());
