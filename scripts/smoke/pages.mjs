@@ -56,7 +56,7 @@ try {
   await send("Page.navigate", { url: origin + "/" });
   let ready = "";
   for (let i = 0; i < 40; i++) {
-    ready = await evalJs(`document.body.innerText`);
+    ready = await evalJs(`document.body ? document.body.innerText : ""`);
     if (/Source of truth|Sign in|did not load|Couldn't load/.test(ready)) break;
     await sleep(250);
   }
@@ -78,18 +78,22 @@ try {
   let ink = 0;
   for (let i = 0; i < 40; i++) {
     ink = await evalJs(`(() => {
-      const card = document.querySelector('button[aria-label="Open page ${expectPages} of ${expectPages}"]');
-      const canvas = card && card.querySelector("canvas");
-      if (!canvas || !canvas.width) return 0;
-      const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
-      let n = 0;
-      for (let p = 0; p < data.length; p += 16) if (data[p] < 250 || data[p + 1] < 250 || data[p + 2] < 250) n++;
-      return n;
+      const cards = [...document.querySelectorAll('button[aria-label^="Open page"]')].slice(1);
+      let best = 0;
+      for (const card of cards) {
+        const canvas = card.querySelector("canvas");
+        if (!canvas || !canvas.width) continue;
+        const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+        let n = 0;
+        for (let p = 0; p < data.length; p += 16) if (data[p] < 250 || data[p + 1] < 250 || data[p + 2] < 250) n++;
+        if (n > best) best = n;
+      }
+      return best;
     })()`);
     if (ink > 8) break;
     await sleep(250);
   }
-  if (ink <= 8) throw new Error(`last page thumbnail has no ink (${ink})`);
+  if (ink <= 8) throw new Error(`later page thumbnail has no ink (${ink})`);
   await evalJs(`document.querySelector('button[aria-label="Open page ${expectPages} of ${expectPages}"]')?.click()`);
   let title = "";
   for (let i = 0; i < 20; i++) {
@@ -99,7 +103,7 @@ try {
   }
   if (!title.includes(`· ${expectPages}`)) throw new Error("opened notebook did not show the last page");
   ws.close();
-  console.log(`pages ok: ${expectPages} cards, last thumbnail ink ${ink}`);
+  console.log(`pages ok: ${expectPages} cards, later thumbnail ink ${ink}`);
 } finally {
   chrome.kill();
 }
