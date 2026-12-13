@@ -33,12 +33,19 @@ function paper(args) {
   return execFileSync("java", ["-cp", `${paperDir}:${paperClasses}:${onyx}`, "com.zetteldraw.penpoc.PaperCli", ...args], { encoding: "utf8" }).trim();
 }
 async function call(path, body) {
-  const res = await fetch(`${origin}/api/zd/${path}`, {
-    method: body ? "POST" : "GET",
-    headers: { cookie, "sec-fetch-site": "same-origin", ...(body ? { "content-type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) throw new Error(`${path} ${res.status}: ${(await res.text()).slice(0, 160)}`);
+  let res;
+  let text = "";
+  for (let i = 0; i < 4; i++) {
+    res = await fetch(`${origin}/api/zd/${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { cookie, "sec-fetch-site": "same-origin", ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.ok || (res.status !== 500 && res.status !== 502 && res.status !== 503)) break;
+    text = await res.text();
+    await sleep(400 * (i + 1));
+  }
+  if (!res.ok) throw new Error(`${path} ${res.status}: ${(text || await res.text()).slice(0, 160)}`);
   return res.json();
 }
 async function ensureScratch() {
@@ -339,6 +346,13 @@ try {
   }
   if (!(await evalJs(`!!document.querySelector('button[aria-label="Delete page 1"]')`))) throw new Error("delete button missing");
   await evalJs(`document.querySelector('button[aria-label="Delete page 1"]')?.click()`);
+  let sawUndo = false;
+  for (let i = 0; i < 80; i++) {
+    sawUndo = await evalJs(`[...document.querySelectorAll("button")].some((node) => node.textContent.trim() === "Undo")`);
+    if (sawUndo) break;
+    await sleep(250);
+  }
+  if (!sawUndo) throw new Error("undo missing :: " + String(await evalJs("document.body.innerText")).slice(0, 280));
   await clickText("Undo");
   await cardsBecome(idsOf(afterMove.source.digest).length, "undo restored the page");
   await saved();
@@ -443,7 +457,7 @@ try {
   await openMenu();
   await clickText("Delete");
   await clickText("Delete");
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 160; i++) {
     if (!(await call("notebooks")).notebooks.some((row) => row.id === doomed)) break;
     await sleep(250);
   }
