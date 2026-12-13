@@ -14,3 +14,5 @@ id = "c2b0613503a342ebad7245c0832cabe2"
 
 # Secrets (wrangler secret put / CF API): SESSION_SECRET, GOOGLE_CLIENT_IDS, DEVICE_TOKENS
 # Optional: same SESSION_SECRET as Render so zd1 tokens work during dual-run.
+# Cutover only, after Elton's go: SYNC_UPSTREAM=https://<container>. Old APKs keep this hostname.
+# Rollback: wrangler rollback 023f524f  (this Worker writes again; container must be stopped first).

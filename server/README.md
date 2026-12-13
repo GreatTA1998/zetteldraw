@@ -1,6 +1,6 @@
 # zetteldraw sync server
 
-A small service that the Boox app syncs with. Postgres stores notebook and board metadata. Content-addressed ink blobs live on Cloudflare R2 (Worker door / BlobStore). Local docker uses in-memory blobs (`BLOB_STORE=memory`). Postgres is a backup and the future shared library; it is never on the pen-up write path.
+A small service that the Boox app syncs with. Postgres stores notebook and board metadata. Content-addressed ink blobs live on Cloudflare R2. The always-on container uses the R2 S3 API (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). The Worker door (`INK_WORKER_URL` + `INK_TOKEN`) remains for dual-run reads. Local docker uses in-memory blobs (`BLOB_STORE=memory`). Postgres is a backup and the future shared library; it is never on the pen-up write path.
 
 Stack: TypeScript, Node 22, Fastify, `pg`, BlobStore→R2 Worker. I picked Node over Kotlin/Ktor because the service is mostly JSON and SQL, it starts in about a second in a small image, and the future web library will most likely be TypeScript too. The logic shared with the app (the LWW rule) is about twenty lines. Unit tests on both sides pin it down.
 
@@ -18,7 +18,7 @@ curl localhost:8787/healthz          # {"ok":true,"schema_version":4}
 
 To point the Boox at your Mac, build the app with `-Pzetteldraw.syncUrl=http://<mac-lan-ip>:8787 -Pzetteldraw.syncToken=dev-device-token`.
 
-Without Docker: `npm ci && DATABASE_URL=... INK_WORKER_URL=... INK_TOKEN=... DEVICE_TOKENS=... npm run dev` (or `BLOB_STORE=memory` locally). Migrations run on startup.
+Without Docker: `npm ci && DATABASE_URL=... DEVICE_TOKENS=... npm run dev`, plus either `R2_*` or `INK_WORKER_URL` + `INK_TOKEN` (or `BLOB_STORE=memory` locally). Migrations run on startup. `npx tsx src/scripts/ink-gate.ts` GETs every referenced hash and checks sha256. `read-parity.ts` compares read-only responses from two bases.
 
 ## Tests
 

@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   MemoryBlobStore,
   MissingBlobError,
@@ -7,6 +10,7 @@ import {
   type BlobStore,
   type R2BlobBucket,
 } from "../../src/blob-store.js";
+import { FileBlobStore } from "../../src/file-blob-store.js";
 import { DEFAULT_BACKUP_BASE, DEFAULT_TIP_BASE, loadStoragePortfolio } from "../../src/storage-config.js";
 
 async function contract(store: BlobStore) {
@@ -25,6 +29,11 @@ async function contract(store: BlobStore) {
 describe("BlobStore contract", () => {
   it("MemoryBlobStore", async () => {
     await contract(new MemoryBlobStore());
+  });
+
+  it("FileBlobStore", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "zd-blobs-"));
+    await contract(new FileBlobStore(root));
   });
 
   it("R2BlobStore fake bucket", async () => {
@@ -54,6 +63,15 @@ describe("storage portfolio SoT", () => {
     expect(p.tipBaseUrl).toBe(DEFAULT_TIP_BASE);
     expect(p.backupBaseUrl).toBe(DEFAULT_BACKUP_BASE);
     expect(p.ink.kind).toBe("memory");
+  });
+
+  it("r2-s3 from R2_*", () => {
+    const p = loadStoragePortfolio({
+      R2_ACCOUNT_ID: "acct",
+      R2_ACCESS_KEY_ID: "key",
+      R2_SECRET_ACCESS_KEY: "secret",
+    });
+    expect(p.ink).toMatchObject({ kind: "r2-s3", accountId: "acct", bucket: "zetteldraw-ink" });
   });
 
   it("worker-http from INK_*", () => {

@@ -1,5 +1,7 @@
 *.aab
 agent-tools/
+.wrangler/
+
 # Play upload key. debug.keystore stays tracked so debug installs match.
 keystore.properties
 *.jks

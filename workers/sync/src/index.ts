@@ -50,6 +50,8 @@ export interface Env {
   SESSION_SECRET: string;
   GOOGLE_CLIENT_IDS: string;
   DEVICE_TOKENS: string;
+  /** When set, this Worker writes nothing and forwards every request to the container. */
+  SYNC_UPSTREAM?: string;
 }
 
 const SCHEMA_HEADER = "x-zetteldraw-schema";
@@ -134,6 +136,17 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const upstream = env.SYNC_UPSTREAM?.trim();
+    if (upstream) {
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      return fetch(upstream.replace(/\/$/, "") + path + url.search, {
+        method: request.method,
+        headers,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+        redirect: "manual",
+      });
+    }
     const sql = sqlClient(env);
     const db = createSqlRunner(sql);
     const ink = new R2BlobStore(env.INK);

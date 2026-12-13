@@ -5,6 +5,8 @@ import {
   WorkerHttpBlobStore,
   type BlobStore,
 } from "./blob-store.js";
+import { FileBlobStore } from "./file-blob-store.js";
+import { S3BlobStore } from "./s3-blob-store.js";
 import { loadStoragePortfolio } from "./storage-config.js";
 
 export { inkKey, MissingBlobError } from "./blob-store.js";
@@ -71,11 +73,17 @@ export class WorkerInkStorage extends BlobStoreInkAdapter {
   }
 }
 
-/** Portfolio SoT → InkStorage. No Supabase/S3 path. */
+/** Portfolio SoT → InkStorage. Prefer direct R2 S3; Worker HTTP remains for dual-run. */
 export function inkStorageFromConfig(config: Config): InkStorage {
   const portfolio = config.storage ?? loadStoragePortfolio();
   if (portfolio.ink.kind === "memory") {
     return new BlobStoreInkAdapter(new MemoryBlobStore());
+  }
+  if (portfolio.ink.kind === "dir") {
+    return new BlobStoreInkAdapter(new FileBlobStore(portfolio.ink.root));
+  }
+  if (portfolio.ink.kind === "r2-s3") {
+    return new BlobStoreInkAdapter(new S3BlobStore(portfolio.ink));
   }
   if (portfolio.ink.kind === "worker-http") {
     return new BlobStoreInkAdapter(
