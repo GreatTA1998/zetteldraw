@@ -16,7 +16,6 @@ process.stdin.on("end", () => {
 echo "rollback version $prev"
 npm run deploy:cloudflare
 cd "$root"
-npm run build --prefix shared/zdl >/dev/null
 if ! node scripts/smoke/web.mjs; then
   echo "smoke failed; rolling back to $prev"
   (cd "$root/web" && npx wrangler rollback "$prev" --name zetteldraw-web --yes -m "smoke failed")

@@ -8,7 +8,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { encodeCompact, indexOfSliceId, PAGE_WIDTH_PX, replayZdl, strokesForSlice } from "../../shared/zdl/dist/zdl.js";
+import { mkdtempSync, writeFileSync, readFileSync as readBytes } from "node:fs";
+import { tmpdir } from "node:os";
 
 const OWNER = "staging-throwaway-gate0-20261213";
 const OTHER = "107887656487385459243";
@@ -51,30 +52,36 @@ async function inkBytes(notebookId, rev) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-function strokeCount(bytes, pageId) {
-  const paper = replayZdl(bytes);
-  const index = indexOfSliceId(paper, pageId);
-  return index < 0 ? 0 : strokesForSlice(paper, index).length;
+const paperDir = mkdtempSync(join(tmpdir(), "zd-paper-"));
+const paperClasses = join(dirname(fileURLToPath(import.meta.url)), "../../app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes");
+const onyxBase = process.env.ZD_ONYX_BASE_JAR || "/tmp/onyx-base.jar";
+
+execFileSync("javac", ["-cp", `${paperClasses}:${onyxBase}`, "-d", paperDir, join(dirname(fileURLToPath(import.meta.url)), "PaperCli.java")]);
+
+function paper(args) {
+  return execFileSync("java", ["-cp", `${paperDir}:${paperClasses}:${onyxBase}`, "com.zetteldraw.penpoc.PaperCli", ...args], { encoding: "utf8" }).trim();
 }
 
-async function putStrokeLog(notebookId, pageIds, sliceHeight) {
-  const stroke = {
-    id: "smoke-stroke",
-    points: [
-      { x: 40, y: 80, pressure: 0.5, size: 1, tiltX: 0, tiltY: 0, t: 1 },
-      { x: 180, y: 120, pressure: 0.7, size: 1, tiltX: 0, tiltY: 0, t: 2 },
-    ],
-    widths: [5.91, 5.91],
-    color: 0xff000000,
-    bounds: { left: 36, top: 76, right: 184, bottom: 124 },
-    maxWidth: 5.91,
-  };
-  const bytes = encodeCompact({
-    pageWidth: PAGE_WIDTH_PX,
-    sliceHeight,
-    slices: pageIds.map((id) => ({ id, height: sliceHeight })),
-    strokes: [stroke],
-  });
+function pageIds(bytes) {
+  const file = join(paperDir, "in.zdl");
+  writeFileSync(file, bytes);
+  const text = paper(["ids", file]);
+  return text ? text.split("\n") : [];
+}
+
+function strokeCount(bytes, pageId) {
+  const file = join(paperDir, "in.zdl");
+  writeFileSync(file, bytes);
+  return Number(paper(["strokes", file, pageId]));
+}
+
+async function putStrokeLog(notebookId) {
+  const current = await inkBytes(notebookId);
+  const input = join(paperDir, "seed-in.zdl");
+  const output = join(paperDir, "seed-out.zdl");
+  writeFileSync(input, current);
+  paper(["seed", input, output]);
+  const bytes = new Uint8Array(readBytes(output));
   const hash = createHash("sha256").update(bytes).digest("hex");
   const put = await fetch(`${inkEnv.INK_WORKER_URL.replace(/\/$/, "")}/ink/${hash}`, {
     method: "PUT",
@@ -89,6 +96,82 @@ async function putStrokeLog(notebookId, pageIds, sliceHeight) {
 
 function restoreLog(notebookId, hash, bytes, rev) {
   sql(`update notebook_logs l set ink_hash='${hash}', ink_bytes=${bytes}, rev=nextval('sync_rev'), updated_at=${Date.now()} from row_owners o where o.table_name='notebooks' and o.row_id=l.notebook_id and o.user_id='${OWNER}' and l.notebook_id='${notebookId}' and l.deleted_at is null`);
+}
+
+async function meta(notebookId) {
+  return call(`notebooks/${notebookId}/pages`);
+}
+
+async function commit(notebookId, bytes, base, undoPage) {
+  const res = await fetch(`${origin}/api/zd/notebooks/${notebookId}/log`, {
+    method: "POST",
+    headers: {
+      cookie: `zd_token=${token}`,
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/octet-stream",
+      "x-base-hash": base.ink_hash,
+      "x-base-rev": String(base.rev),
+      ...(undoPage ? { "x-undo-page": undoPage } : {}),
+    },
+    body: bytes,
+  });
+  if (!res.ok) throw new Error(`log ${notebookId} ${res.status}: ${(await res.text()).slice(0, 180)}`);
+}
+
+async function rewrite(notebookId, args, undoPage) {
+  const base = await meta(notebookId);
+  const input = join(paperDir, "rewrite-in.zdl");
+  const output = join(paperDir, "rewrite-out.zdl");
+  writeFileSync(input, await inkBytes(notebookId, base.rev));
+  paper([args[0], input, ...args.slice(1), output]);
+  await commit(notebookId, new Uint8Array(readBytes(output)), base, undoPage);
+}
+
+async function movePage(sourceId, destId, pageId) {
+  const source = await meta(sourceId);
+  const dest = await meta(destId);
+  const sourceFile = join(paperDir, "move-src.zdl");
+  const destFile = join(paperDir, "move-dest.zdl");
+  writeFileSync(sourceFile, await inkBytes(sourceId, source.rev));
+  writeFileSync(destFile, await inkBytes(destId, dest.rev));
+  const sourceOut = join(paperDir, "move-src-out.zdl");
+  const destOut = join(paperDir, "move-dest-out.zdl");
+  paper(["move", sourceFile, destFile, pageId, sourceOut, destOut]);
+  const destBytes = new Uint8Array(readBytes(destOut));
+  const sourceBytes = new Uint8Array(readBytes(sourceOut));
+  const body = new Uint8Array(destBytes.byteLength + sourceBytes.byteLength);
+  body.set(destBytes, 0);
+  body.set(sourceBytes, destBytes.byteLength);
+  const res = await fetch(`${origin}/api/zd/notebooks/${sourceId}/move`, {
+    method: "POST",
+    headers: {
+      cookie: `zd_token=${token}`,
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/octet-stream",
+      "x-base-hash": source.ink_hash,
+      "x-base-rev": String(source.rev),
+      "x-dest-notebook": destId,
+      "x-dest-hash": dest.ink_hash,
+      "x-dest-rev": String(dest.rev),
+      "x-dest-bytes": String(destBytes.byteLength),
+    },
+    body,
+  });
+  if (!res.ok) throw new Error(`move ${res.status}: ${(await res.text()).slice(0, 180)}`);
+}
+
+async function createBody(title) {
+  const scratch = await inkBytes("scratchpad").catch(() => null);
+  let width = 1264;
+  let height = 1420;
+  if (scratch) {
+    const file = join(paperDir, "scratch.zdl");
+    writeFileSync(file, scratch);
+    [width, height] = paper(["size", file]).split(" ").map(Number);
+  }
+  const out = join(paperDir, "empty.zdl");
+  paper(["empty", out, String(width), String(height)]);
+  return { title, parent_id: null, slice_height: height, log_b64: Buffer.from(readBytes(out)).toString("base64") };
 }
 
 async function call(path, body) {
@@ -133,12 +216,14 @@ async function seed() {
   rows = await list();
   for (const row of rows) {
     if (row.id === kept.id || /^smoke-\d\d$/.test(row.title)) continue;
-    await call(`notebooks/${row.id}/delete`, {});
+    const log = await meta(row.id);
+    for (const pageId of pageIds(await inkBytes(row.id, log.rev))) await movePage(row.id, "scratchpad", pageId);
+    await call(`notebooks/${row.id}/delete`, { ink_hash: (await meta(row.id)).ink_hash });
   }
   rows = await list();
   const have = new Set(rows.map((row) => row.title));
   for (let i = 0; i < shape.rows.length; i++) {
-    if (!have.has(title(i))) await call("notebooks", { title: title(i), parent_id: null });
+    if (!have.has(title(i))) await call("notebooks", await createBody(title(i)));
   }
   rows = await list();
   const byTitle = new Map(rows.map((row) => [row.title, row]));
@@ -187,7 +272,7 @@ async function main() {
   assertShape(rows);
   const host = rows.find((row) => row.title === title(0));
   const dest = rows.find((row) => row.title === title(1));
-  const pages = (await call(`notebooks/${host.id}/pages`)).pages;
+  const pages = pageIds(await inkBytes(host.id)).map((id) => ({ id }));
   if (pages.length < 1) throw new Error("page notebook is empty");
   const page = pages[0];
   const failures = [];
@@ -208,52 +293,50 @@ async function main() {
     await call(`notebooks/${dest.id}/archive`, { archived: shape.rows[1].archived });
   });
   await step("move", async () => {
-    const moved = await call(`pages/${page.id}/move`, { notebook_id: dest.id, before_id: null, source_notebook_id: host.id });
-    if (moved.notebook_id !== dest.id) throw new Error("move did not land");
-    await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: dest.id });
+    await movePage(host.id, dest.id, page.id);
+    if (!pageIds(await inkBytes(dest.id)).includes(page.id)) throw new Error("move did not land");
+    await movePage(dest.id, host.id, page.id);
   });
   await step("reorder", async () => {
-    const order = (await call(`notebooks/${host.id}/pages`)).pages.map((row) => row.id);
-    if (order.length > 1) await call(`pages/${order[0]}/reorder`, { after_id: order[order.length - 1], notebook_id: host.id });
+    const order = pageIds(await inkBytes(host.id));
+    if (order.length > 1) await rewrite(host.id, ["reorder", order[0], ""]);
   });
   await step("delete and undo", async () => {
-    await call(`pages/${page.id}/delete`, { notebook_id: host.id });
+    await rewrite(host.id, ["delete", page.id], page.id);
     await call(`pages/${page.id}/undo`, {});
   });
   await step("create", async () => {
-    const created = await call("notebooks", { title: "smoke-created", parent_id: null });
+    const created = await call("notebooks", await createBody("smoke-created"));
     const listed = await list();
     if (!listed.some((row) => row.id === created.notebook_id)) throw new Error("created notebook missing from the list");
-    await call(`notebooks/${created.notebook_id}/delete`, {});
+    await call(`notebooks/${created.notebook_id}/delete`, { ink_hash: (await meta(created.notebook_id)).ink_hash });
   });
   await step("create move ink", async () => {
     const log = sql(`select l.ink_hash||' '||l.ink_bytes||' '||l.rev||' '||l.slice_height from notebook_logs l join row_owners o on o.table_name='notebooks' and o.row_id=l.notebook_id where o.user_id='${OWNER}' and l.notebook_id='${host.id}' and l.deleted_at is null`);
     const [hash, bytes, rev, sliceHeight] = log.split(" ");
     if (!hash) throw new Error("throwaway notebook log missing");
     try {
-      await putStrokeLog(host.id, pages.map((row) => row.id), Number(sliceHeight));
+      await putStrokeLog(host.id);
       if (strokeCount(await inkBytes(host.id), page.id) < 1) throw new Error("seeded page has no strokes");
-      const created = await call("notebooks", { title: "smoke-ink-dest", parent_id: null });
+      const created = await call("notebooks", await createBody("smoke-ink-dest"));
       const empty = await inkBytes(created.notebook_id);
       if (strokeCount(empty, page.id) !== 0) throw new Error("new notebook already has the page");
-      const moved = await call(`pages/${page.id}/move`, { notebook_id: created.notebook_id, before_id: null, source_notebook_id: host.id });
-      if (moved.notebook_id !== created.notebook_id) throw new Error("ink move did not land");
-      const destPages = (await call(`notebooks/${created.notebook_id}/pages`)).pages;
-      const destRev = destPages.find((row) => row.id === page.id)?.rev;
-      if (destRev == null) throw new Error("moved page missing from the new notebook");
-      if (strokeCount(await inkBytes(created.notebook_id, destRev), page.id) < 1) throw new Error("moved page ink has no strokes");
-      await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: created.notebook_id });
-      await call(`notebooks/${created.notebook_id}/delete`, {});
+      await movePage(host.id, created.notebook_id, page.id);
+      const destLog = await call(`notebooks/${created.notebook_id}/pages`);
+      if (!pageIds(await inkBytes(created.notebook_id, destLog.rev)).includes(page.id)) throw new Error("moved page missing from the new notebook");
+      if (strokeCount(await inkBytes(created.notebook_id, destLog.rev), page.id) < 1) throw new Error("moved page ink has no strokes");
+      await movePage(created.notebook_id, host.id, page.id);
+      await call(`notebooks/${created.notebook_id}/delete`, { ink_hash: (await meta(created.notebook_id)).ink_hash });
     } finally {
       restoreLog(host.id, hash, bytes, rev);
     }
   });
-  await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: dest.id }).catch(() => {});
+  await movePage(dest.id, host.id, page.id).catch(() => {});
   await call(`pages/${page.id}/undo`, {}).catch(() => {});
   await call(`notebooks/${dest.id}/rename`, { title: title(1) }).catch(() => {});
   await seed();
   assertShape(await list());
-  const restored = (await call(`notebooks/${host.id}/pages`)).pages.map((row) => row.id);
+  const restored = pageIds(await inkBytes(host.id));
   if (!restored.includes(page.id)) failures.push("moved page was not restored");
   const otherAfter = sql(`select count(*) from notebooks n join row_owners o on o.table_name='notebooks' and o.row_id=n.id where o.user_id='${OTHER}' and n.deleted_at is null`);
   if (otherAfter !== otherBefore) failures.push("other library notebook count changed");

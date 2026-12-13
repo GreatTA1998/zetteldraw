@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, notebookInkUrl, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
-import { acceptPush, movePage, openEngine, pageSlice, type PageInk } from "@/lib/engine";
+import { acceptPush, movePage, openEngine, pageSlice, rewriteLog, type PageInk } from "@/lib/engine";
 
 const EXPECTED = "9bf7914f591ee3306a2e5e194f0c6914f17d04ae536f12f74d29244fe491721a";
 
@@ -133,7 +133,14 @@ export default function EnginePage() {
       return;
     }
     try {
-      await api.reorderPage(pageId, index === 0 ? null : order[index - 1], SCRATCHPAD);
+      const pages = await fetch(`/api/zd/notebooks/${SCRATCHPAD}/pages`, { cache: "no-store" });
+      if (!pages.ok) throw new Error("Could not read the Scratchpad log.");
+      const log = (await pages.json()) as { ink_hash: string; rev: number };
+      const ink = await fetch(notebookInkUrl(SCRATCHPAD, log.rev), { cache: "no-store" });
+      if (!ink.ok) throw new Error("Could not read Scratchpad ink.");
+      const before = index === 0 ? null : order[index - 1] ?? null;
+      const next = await rewriteLog(new Uint8Array(await ink.arrayBuffer()), "reorder", pageId, before);
+      await api.commitLog(SCRATCHPAD, next.bytes, log.ink_hash, log.rev);
       setPushNote("Pushed the page order with the loaded rev.");
     } catch (err) {
       setPushNote(err instanceof Error ? err.message : "Push failed.");

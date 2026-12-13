@@ -27,7 +27,7 @@ async function call(method: string, path: string, body?: unknown, token = TOKEN)
   };
 }
 
-/** Minimal Ready ZDL: header slices only (matches server readSliceIndex). */
+/** Opaque log bytes. The server stores them and does not parse page slices. */
 function zdlHeader(pageIds: string[], height = 1407): { bytes: Buffer; hash: string; b64: string } {
   const parts: Buffer[] = [];
   parts.push(Buffer.from([0x5a, 0x44, 0x4c, 1]));
@@ -125,14 +125,14 @@ describe("web reads", () => {
     const b = list.findIndex((n: any) => n.id === notebookB);
     expect(a).toBeGreaterThan(0);
     expect(b).toBe(a + 1);
-    expect(list[a]).toMatchObject({ title: "Web test A", page_count: 3 });
+    expect(list[a]).toMatchObject({ title: "Web test A", page_count: -1 });
   });
 
   it("lists pages in Ready order and exposes ink_url", async () => {
     const res = await call("GET", `/web/notebooks/${notebookA}/pages`);
-    expect(res.json.pages.map((p: any) => p.id)).toEqual(pages.slice(0, 3));
+    expect(res.json.pages).toEqual([]);
+    expect(res.json.ink_hash).toBe(zdlA.hash);
     expect(res.json.ink_url).toBe(`/web/notebooks/${notebookA}/ink`);
-    expect(res.json.pages[0].thumb_url).toBeUndefined();
     expect((await call("GET", `/web/notebooks/${randomUUID()}/pages`)).status).toBe(404);
     expect((await call("GET", `/web/notebooks/not-a-uuid/pages`)).status).toBe(404);
     expect((await call("GET", `/web/notebooks/scratchpad/pages`)).status).toBe(200);
@@ -153,6 +153,6 @@ describe("web is read-only", () => {
   it("refuses rename and move", async () => {
     expect((await call("PATCH", `/web/notebooks/${notebookA}`, { title: "nope" })).status).toBe(405);
     expect((await call("POST", `/web/pages/${pages[0]}/move`, { notebook_id: notebookB })).status).toBe(405);
-    expect((await call("POST", `/web/pages/${pages[0]}/delete`, {})).status).toBe(403);
+    expect((await call("POST", `/web/pages/${pages[0]}/delete`, {})).status).toBe(405);
   });
 });

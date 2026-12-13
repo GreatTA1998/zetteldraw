@@ -10,8 +10,36 @@ type WorkerReply = {
   heights?: Int32Array;
   strokeAt?: Int32Array;
   pageIds?: string[];
+  pageWidth?: number;
+  sliceHeight?: number;
+  bytes?: Uint8Array;
+  dest?: Uint8Array;
   worker_ms?: number;
 };
+
+function runWorker(message: unknown, transfer: Transferable[]): Promise<WorkerReply> {
+  const worker = new Worker("/engine/worker.js");
+  return new Promise<WorkerReply>((resolve, reject) => {
+    worker.onmessage = (event) => {
+      worker.terminate();
+      resolve(event.data as WorkerReply);
+    };
+    worker.onerror = (event) => {
+      worker.terminate();
+      reject(new Error(event.message));
+    };
+    worker.postMessage(message, transfer);
+  });
+}
+
+function transferable(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+    return bytes.buffer;
+  }
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  return copy;
+}
 
 export class TeaVmEngine implements PaperEngine {
   readonly runtime = "teavm" as const;
@@ -19,16 +47,8 @@ export class TeaVmEngine implements PaperEngine {
 
   async open(bytes: Uint8Array): Promise<PageInk> {
     this.close();
-    const worker = new Worker("/engine/worker.js");
-    this.worker = worker;
-    const reply = await new Promise<WorkerReply>((resolve, reject) => {
-      worker.onmessage = (event) => resolve(event.data as WorkerReply);
-      worker.onerror = (event) => reject(new Error(event.message));
-      const payload = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      worker.postMessage({ bytes: payload }, [payload]);
-    });
+    const payload = transferable(bytes);
+    const reply = await runWorker({ bytes: payload }, [payload]);
     if (!reply.ok || !reply.digest || !reply.xy || !reply.counts || !reply.widths || !reply.heights || !reply.strokeAt) {
       throw new Error(reply.error || "engine replay failed");
     }
@@ -41,6 +61,8 @@ export class TeaVmEngine implements PaperEngine {
       heights: reply.heights,
       strokeAt: reply.strokeAt,
       pageIds: reply.pageIds ?? [],
+      pageWidth: reply.pageWidth ?? 1264,
+      sliceHeight: reply.sliceHeight ?? 1420,
       replayMs: reply.worker_ms ?? -1,
     };
   }
@@ -49,4 +71,27 @@ export class TeaVmEngine implements PaperEngine {
     this.worker?.terminate();
     this.worker = null;
   }
+}
+
+export async function rewriteLog(
+  bytes: Uint8Array,
+  op: "delete" | "reorder" | "move",
+  pageId: string,
+  beforeId: string | null,
+  dest?: Uint8Array,
+): Promise<{ bytes: Uint8Array; dest?: Uint8Array }> {
+  const payload = transferable(bytes);
+  const destPayload = dest ? transferable(dest) : undefined;
+  const reply = await runWorker(
+    { bytes: payload, dest: destPayload, op, pageId, beforeId },
+    destPayload ? [payload, destPayload] : [payload],
+  );
+  if (!reply.ok || !reply.bytes) throw new Error(reply.error || "engine rewrite failed");
+  return { bytes: reply.bytes, dest: reply.dest };
+}
+
+export async function emptyLog(pageWidth: number, sliceHeight: number): Promise<Uint8Array> {
+  const reply = await runWorker({ op: "empty", pageWidth, sliceHeight }, []);
+  if (!reply.ok || !reply.bytes) throw new Error(reply.error || "empty log failed");
+  return reply.bytes;
 }

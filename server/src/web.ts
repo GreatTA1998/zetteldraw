@@ -1,29 +1,26 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import {
-  backupStatus as sharedBackupStatus,
-  listNotebooks as sharedListNotebooks,
-  listPages as sharedListPages,
-  notebookInkHash as sharedNotebookInkHash,
-  placeOfPage as sharedPlaceOfPage,
   applyNotebookWrite,
-  placesOf as sharedPlacesOf,
+  backupStatus as sharedBackupStatus,
+  commitLog,
+  commitMove,
+  listNotebooks as sharedListNotebooks,
+  notebookInkHash as sharedNotebookInkHash,
+  notebookLog,
+  undoDelete,
   type BackupMissing,
   type BackupStatus,
-  type PagePlace,
   type SqlClient,
   type WebNotebook,
-  type WebPage,
-  type WebPageLink,
 } from "@zetteldraw/sync";
 import { pgSqlRunner } from "./db.js";
 import type { SyncScope } from "./sync.js";
 import { asSharedBlobStore, MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
-import { deletePage, movePage, reorderPage, undoDelete } from "./structure.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 
-export type { BackupMissing, BackupStatus, PagePlace, WebNotebook, WebPage, WebPageLink };
+export type { BackupMissing, BackupStatus, WebNotebook };
 export { SCRATCHPAD } from "@zetteldraw/sync";
 
 export class NotFound extends Error {}
@@ -38,43 +35,28 @@ function sqlOf(db: pg.Pool | pg.PoolClient): SqlClient {
   };
 }
 
-function blobs(storage?: InkStorage) {
-  return storage ? asSharedBlobStore(storage) : undefined;
-}
-
-export function placesOf(
-  pool: pg.Pool | pg.PoolClient,
-  pageIds: string[],
-  scope: SyncScope,
-  storage?: InkStorage,
-) {
-  return sharedPlacesOf(sqlOf(pool), pageIds, scope, blobs(storage));
-}
-
-export function listNotebooks(pool: pg.Pool, scope: SyncScope, storage?: InkStorage) {
-  return sharedListNotebooks(sqlOf(pool), scope, blobs(storage));
-}
-
-export function listPages(
-  pool: pg.Pool,
-  rawNotebookId: string,
-  scope: SyncScope,
-  storage?: InkStorage,
-  includeLinks = true,
-) {
-  return sharedListPages(sqlOf(pool), rawNotebookId, scope, blobs(storage), includeLinks);
-}
-
-export function placeOfPage(pool: pg.Pool, pageId: string, scope: SyncScope, storage?: InkStorage) {
-  return sharedPlaceOfPage(sqlOf(pool), pageId, scope, blobs(storage));
+export function listNotebooks(pool: pg.Pool, scope: SyncScope) {
+  return sharedListNotebooks(sqlOf(pool), scope);
 }
 
 export function backupStatus(pool: pg.Pool, storage: InkStorage, scope: SyncScope): Promise<BackupStatus> {
   return sharedBackupStatus(pgSqlRunner(pool), asSharedBlobStore(storage), scope);
 }
 
-function notebookInkHash(pool: pg.Pool, rawNotebookId: string, scope: SyncScope) {
-  return sharedNotebookInkHash(sqlOf(pool), rawNotebookId, scope);
+function header(req: { headers: Record<string, unknown> }, name: string): string {
+  const value = req.headers[name];
+  return typeof value === "string" ? value : "";
+}
+
+function writeFrom(req: { headers: Record<string, unknown>; body: unknown }) {
+  const baseHash = header(req, "x-base-hash");
+  const baseRev = Number(header(req, "x-base-rev"));
+  if (!/^[0-9a-f]{64}$/.test(baseHash) || !Number.isSafeInteger(baseRev)) {
+    throw new BadRequest("x-base-hash and x-base-rev are required");
+  }
+  if (!Buffer.isBuffer(req.body)) throw new BadRequest("expected application/octet-stream body");
+  const undo = header(req, "x-undo-page");
+  return { baseHash, baseRev, bytes: new Uint8Array(req.body), undoPage: undo || null };
 }
 
 export function registerWebRoutes(
@@ -84,18 +66,13 @@ export function registerWebRoutes(
   storage?: InkStorage,
 ): void {
   app.get("/web/notebooks", async (req) => ({
-    notebooks: await listNotebooks(pool, scopeOf(req), storage),
+    notebooks: await listNotebooks(pool, scopeOf(req)),
   }));
 
-  app.get<{ Params: { id: string }; Querystring: { links?: string } }>("/web/notebooks/:id/pages", async (req) => ({
-    notebook_id: req.params.id,
-    pages: await listPages(pool, req.params.id, scopeOf(req), storage, req.query.links !== "0"),
-    ink_url: `/web/notebooks/${req.params.id}/ink`,
-  }));
-
-  app.get<{ Params: { id: string } }>("/web/pages/:id/place", async (req) =>
-    placeOfPage(pool, req.params.id, scopeOf(req), storage),
-  );
+  app.get<{ Params: { id: string } }>("/web/notebooks/:id/pages", async (req) => {
+    const log = await notebookLog(sqlOf(pool), req.params.id, scopeOf(req));
+    return { ...log, pages: [], ink_url: `/web/notebooks/${req.params.id}/ink` };
+  });
 
   if (storage) {
     const sendInk = async (
@@ -106,14 +83,12 @@ export function registerWebRoutes(
         send: (b?: unknown) => unknown;
       },
     ) => {
-      const hash = await notebookInkHash(pool, req.params.id, scopeOf(req as never));
+      const hash = await sharedNotebookInkHash(sqlOf(pool), req.params.id, scopeOf(req as never));
       const etag = `"${hash}"`;
       reply.header("content-type", "application/octet-stream");
       reply.header("cache-control", "private, max-age=60");
       reply.header("etag", etag);
-      if (req.headers["if-none-match"] === etag) {
-        return reply.code(304).send();
-      }
+      if (req.headers["if-none-match"] === etag) return reply.code(304).send();
       try {
         if (req.method === "HEAD") {
           const bytes = storage.size ? await storage.size(hash) : (await storage.get(hash)).length;
@@ -131,21 +106,42 @@ export function registerWebRoutes(
     app.get<{ Params: { id: string } }>("/web/notebooks/:id/ink", { exposeHeadRoute: false }, sendInk as never);
     app.head<{ Params: { id: string } }>("/web/notebooks/:id/ink", sendInk as never);
 
+    app.post<{ Params: { id: string } }>("/web/notebooks/:id/log", async (req) => {
+      return commitLog(pgSqlRunner(pool), asSharedBlobStore(storage), scopeOf(req), req.params.id, writeFrom(req));
+    });
+
+    app.post<{ Params: { id: string } }>("/web/notebooks/:id/move", async (req) => {
+      const dest = header(req, "x-dest-notebook");
+      const destBytes = Number(header(req, "x-dest-bytes"));
+      if (!dest) throw new BadRequest("x-dest-notebook is required");
+      if (!Buffer.isBuffer(req.body) || !Number.isSafeInteger(destBytes) || destBytes <= 0 || destBytes >= req.body.length) {
+        throw new BadRequest("move body must be destination bytes followed by source bytes");
+      }
+      const destHash = header(req, "x-dest-hash");
+      const destRev = Number(header(req, "x-dest-rev"));
+      const source = writeFrom(req);
+      return commitMove(
+        pgSqlRunner(pool),
+        asSharedBlobStore(storage),
+        scopeOf(req),
+        req.params.id,
+        dest,
+        { ...source, bytes: new Uint8Array(req.body.subarray(destBytes)) },
+        { baseHash: destHash, baseRev: destRev, bytes: new Uint8Array(req.body.subarray(0, destBytes)) },
+      );
+    });
+
     app.get("/web/backup-status", async (req) => backupStatus(pool, storage, scopeOf(req)));
 
     app.get("/web/writer", async (req) => {
       const scope = scopeOf(req);
-      if (scope.kind !== "user") {
-        throw new Forbidden("Google sign-in required");
-      }
+      if (scope.kind !== "user") throw new Forbidden("Google sign-in required");
       return getWriterStatus(pool, scope.userId);
     });
 
     app.post<{ Body?: { target?: unknown } }>("/web/writer/hand-off", async (req) => {
       const scope = scopeOf(req);
-      if (scope.kind !== "user") {
-        throw new Forbidden("Google sign-in required");
-      }
+      if (scope.kind !== "user") throw new Forbidden("Google sign-in required");
       const target = req.body?.target === "device" ? "device" : "cloud";
       const backup = await backupStatus(pool, storage, scope);
       try {
@@ -157,9 +153,7 @@ export function registerWebRoutes(
 
     app.post("/web/writer/lost-device", async (req) => {
       const scope = scopeOf(req);
-      if (scope.kind !== "user") {
-        throw new Forbidden("Google sign-in required");
-      }
+      if (scope.kind !== "user") throw new Forbidden("Google sign-in required");
       const backup = await backupStatus(pool, storage, scope);
       try {
         return await ackLostDevice(pool, scope.userId, backup.ready_for_device_restore);
@@ -170,9 +164,7 @@ export function registerWebRoutes(
 
     app.post("/web/writer/cancel", async (req) => {
       const scope = scopeOf(req);
-      if (scope.kind !== "user") {
-        throw new Forbidden("Google sign-in required");
-      }
+      if (scope.kind !== "user") throw new Forbidden("Google sign-in required");
       try {
         return await cancelHandOff(pool, scope.userId, true);
       } catch (err) {
@@ -182,85 +174,18 @@ export function registerWebRoutes(
 
     app.post("/web/writer/hand-back", async (req) => {
       const scope = scopeOf(req);
-      if (scope.kind !== "user") {
-        throw new Forbidden("Google sign-in required");
-      }
+      if (scope.kind !== "user") throw new Forbidden("Google sign-in required");
       try {
         return await handBack(pool, scope.userId, true);
       } catch (err) {
         throw new BadRequest(err instanceof Error ? err.message : "Hand back failed");
       }
     });
+
+    app.post<{ Params: { id: string } }>("/web/pages/:id/undo", async (req) => {
+      return undoDelete(pgSqlRunner(pool), asSharedBlobStore(storage), scopeOf(req), req.params.id);
+    });
   }
-
-  app.post<{ Params: { id: string }; Body: { notebook_id?: unknown } }>("/web/pages/:id/delete", async (req) => {
-    if (!storage) throw new BadRequest("ink storage is required");
-    const notebook = req.body?.notebook_id;
-    if (typeof notebook !== "string") throw new BadRequest("notebook_id is required");
-    try {
-      return await deletePage(pool, storage, scopeOf(req), req.params.id, notebook);
-    } catch (err) {
-      if (err instanceof Error && (err.name === "NotFound" || err.name === "Busy")) {
-        if (err.name === "NotFound") throw new NotFound(err.message);
-        throw err;
-      }
-      if (err instanceof Error && err.name === "NotLiveWriter") throw err;
-      throw new BadRequest(err instanceof Error ? err.message : "Delete failed");
-    }
-  });
-
-  app.post<{ Params: { id: string } }>("/web/pages/:id/undo", async (req) => {
-    if (!storage) throw new BadRequest("ink storage is required");
-    try {
-      return await undoDelete(pool, storage, scopeOf(req), req.params.id);
-    } catch (err) {
-      if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
-      throw new BadRequest(err instanceof Error ? err.message : "Undo failed");
-    }
-  });
-
-  app.post<{ Params: { id: string }; Body: { after_id?: unknown; notebook_id?: unknown } }>(
-    "/web/pages/:id/reorder",
-    async (req) => {
-      if (!storage) throw new BadRequest("ink storage is required");
-      const after = req.body?.after_id;
-      const notebook = req.body?.notebook_id;
-      if (typeof notebook !== "string") throw new BadRequest("notebook_id is required");
-      if (after !== null && after !== undefined && typeof after !== "string") {
-        throw new BadRequest("after_id must be a page id or null");
-      }
-      try {
-        return await reorderPage(pool, storage, scopeOf(req), req.params.id, after ?? null, notebook);
-      } catch (err) {
-        if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
-        throw new BadRequest(err instanceof Error ? err.message : "Reorder failed");
-      }
-    },
-  );
-
-  app.post<{
-    Params: { id: string };
-    Body: { notebook_id?: unknown; before_id?: unknown; source_notebook_id?: unknown };
-  }>("/web/pages/:id/move", async (req) => {
-    if (!storage) throw new BadRequest("ink storage is required");
-    const dest = req.body?.notebook_id;
-    const before = req.body?.before_id;
-    const source = req.body?.source_notebook_id;
-    if (typeof dest !== "string") throw new BadRequest("notebook_id is required");
-    if (typeof source !== "string") throw new BadRequest("source_notebook_id is required");
-    if (before !== null && before !== undefined && typeof before !== "string") {
-      throw new BadRequest("before_id must be a page id or null");
-    }
-    try {
-      return await movePage(pool, storage, scopeOf(req), req.params.id, dest, before ?? null, source);
-    } catch (err) {
-      if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-      if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
-      throw new BadRequest(err instanceof Error ? err.message : "Move failed");
-    }
-  });
 
   const notebookWrite = (scope: SyncScope, action: string, id: string | null, body: unknown) => {
     if (!storage) throw new BadRequest("ink storage is required");

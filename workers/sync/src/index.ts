@@ -7,28 +7,26 @@ import {
   BadRequest,
   cancelHandOff,
   claimWriter,
-  deletePage,
+  commitLog,
+  commitMove,
   getWriterStatus,
   handBack,
   handOff,
   insertSyncDiag,
   logHeads,
   MissingBlobsError,
-  movePage,
   NotFound,
   NotLiveWriter,
+  notebookLog,
   parseHeldLogs,
   parseSyncDiagBody,
   prepareSeal,
   pull,
   push,
-  reorderPage,
   SCHEMA_VERSION,
   SYNC_DIAG_MAX_BYTES,
   listNotebooks,
-  listPages,
   notebookInkHash,
-  placeOfPage,
   undoDelete,
   type PushBody,
   type SqlClient,
@@ -334,7 +332,7 @@ export default {
 
       if (request.method === "GET" && path === "/web/notebooks") {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(json({ notebooks: await listNotebooks(db, scope, ink) }));
+        return finish(json({ notebooks: await listNotebooks(db, scope) }));
       }
 
       const pagesMatch = path.match(/^\/web\/notebooks\/([^/]+)\/pages$/);
@@ -342,8 +340,8 @@ export default {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         return finish(
           json({
-            notebook_id: pagesMatch[1],
-            pages: await listPages(db, pagesMatch[1], scope, ink, url.searchParams.get("links") !== "0"),
+            ...(await notebookLog(db, pagesMatch[1], scope)),
+            pages: [],
             ink_url: `/web/notebooks/${pagesMatch[1]}/ink`,
           }),
         );
@@ -372,10 +370,35 @@ export default {
         return finish(new Response(opened.body, { status: 200, headers }));
       }
 
-      const placeMatch = path.match(/^\/web\/pages\/([^/]+)\/place$/);
-      if (request.method === "GET" && placeMatch) {
+      const logWrite = path.match(/^\/web\/notebooks\/([^/]+)\/(log|move)$/);
+      if (request.method === "POST" && logWrite) {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(json(await placeOfPage(db, placeMatch[1], scope, ink)));
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        const baseHash = request.headers.get("x-base-hash") || "";
+        const baseRev = Number(request.headers.get("x-base-rev"));
+        if (logWrite[2] === "log") {
+          return finish(json(await commitLog(db, ink, scope, logWrite[1], {
+            baseHash,
+            baseRev,
+            bytes,
+            undoPage: request.headers.get("x-undo-page"),
+          })));
+        }
+        const destBytes = Number(request.headers.get("x-dest-bytes"));
+        const dest = request.headers.get("x-dest-notebook") || "";
+        return finish(json(await commitMove(
+          db,
+          ink,
+          scope,
+          logWrite[1],
+          dest,
+          { baseHash, baseRev, bytes: bytes.subarray(destBytes) },
+          {
+            baseHash: request.headers.get("x-dest-hash") || "",
+            baseRev: Number(request.headers.get("x-dest-rev")),
+            bytes: bytes.subarray(0, destBytes),
+          },
+        )));
       }
 
       if (request.method === "GET" && path === "/web/backup-status") {
@@ -412,56 +435,10 @@ export default {
         return finish(json(await handBack(db, uid, true)));
       }
 
-      const pageWrite = path.match(/^\/web\/pages\/([^/]+)\/(delete|undo|reorder|move)$/);
-      if (request.method === "POST" && pageWrite) {
+      const undoWrite = path.match(/^\/web\/pages\/([^/]+)\/undo$/);
+      if (request.method === "POST" && undoWrite) {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const [, pageId, action] = pageWrite;
-        if (action === "delete") {
-          const body = (await request.json().catch(() => ({}))) as { notebook_id?: unknown };
-          if (typeof body.notebook_id !== "string") {
-            return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
-          }
-          return finish(json(await deletePage(db, ink, scope, pageId, Date.now(), body.notebook_id)));
-        }
-        if (action === "undo") return finish(json(await undoDelete(db, ink, scope, pageId)));
-        if (action === "move") {
-          const body = (await request.json().catch(() => ({}))) as {
-            notebook_id?: unknown;
-            before_id?: unknown;
-            source_notebook_id?: unknown;
-          };
-          if (typeof body.notebook_id !== "string") {
-            return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
-          }
-          if (typeof body.source_notebook_id !== "string") {
-            return finish(json({ error: "bad_request", message: "source_notebook_id is required" }, 400));
-          }
-          if (body.before_id !== null && body.before_id !== undefined && typeof body.before_id !== "string") {
-            return finish(json({ error: "bad_request", message: "before_id must be a page id or null" }, 400));
-          }
-          return finish(
-            json(
-              await movePage(
-                db,
-                ink,
-                scope,
-                pageId,
-                body.notebook_id,
-                body.before_id ?? null,
-                Date.now(),
-                body.source_notebook_id,
-              ),
-            ),
-          );
-        }
-        const body = (await request.json().catch(() => ({}))) as { after_id?: unknown; notebook_id?: unknown };
-        if (typeof body.notebook_id !== "string") {
-          return finish(json({ error: "bad_request", message: "notebook_id is required" }, 400));
-        }
-        if (body.after_id !== null && body.after_id !== undefined && typeof body.after_id !== "string") {
-          return finish(json({ error: "bad_request", message: "after_id must be a page id or null" }, 400));
-        }
-        return finish(json(await reorderPage(db, ink, scope, pageId, body.after_id ?? null, Date.now(), body.notebook_id)));
+        return finish(json(await undoDelete(db, ink, scope, undoWrite[1])));
       }
 
       const nbWrite = path === "/web/notebooks" ? ["", "", "create"] : path.match(/^\/web\/notebooks\/([^/]+)\/(place|rename|archive|delete)$/);

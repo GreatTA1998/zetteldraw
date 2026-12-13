@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanNotebookTitle, notebookMenuRows, subtreeIds } from "../../../shared/sync/src/tree";
+import { cleanNotebookTitle, notebookMenuRows, subtreeIds } from "./notebook-tree";
 
 const notebooks = [
   { id: "scratchpad", kind: "scratchpad" as const, title: "Scratchpad", parent_id: null },

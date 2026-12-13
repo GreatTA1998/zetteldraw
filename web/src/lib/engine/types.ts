@@ -9,6 +9,8 @@ export interface PageInk {
   heights: Int32Array;
   strokeAt: Int32Array;
   pageIds: string[];
+  pageWidth: number;
+  sliceHeight: number;
   replayMs: number;
 }
 

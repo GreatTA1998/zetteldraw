@@ -19,7 +19,9 @@ import {
   type View,
   type WriteOp,
 } from "@/lib/write-queue";
-import { prefetchPaper } from "@/components/page-ink-canvas";
+import { loadPaper, prefetchPaper } from "@/components/page-ink-canvas";
+import { emptyLog, rewriteLog } from "@/lib/engine";
+import { loadPages } from "@/lib/pages";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -43,7 +45,7 @@ const MAX_COLUMNS = 16;
 const REFRESH_MS = 30_000;
 
 type NotebooksResponse = { notebooks: Notebook[] };
-type PagesResponse = { notebook_id: string; pages: Page[] };
+type PagesResponse = { notebook_id: string; rev: number; ink_hash: string; pages: Page[] };
 
 function usePersistent<T>(key: string, initial: T): [T, (v: T) => void] {
   const [value, setValue] = useState<T>(() => {
@@ -157,8 +159,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     pagesKey,
     async (key: string) => {
       const started = writeGen.current;
-      const data = await fetcher<PagesResponse>(key);
-      return started === writeGen.current ? data : fetcher<PagesResponse>(key);
+      const data = await loadPages(selected!.id, false);
+      return started === writeGen.current ? data : loadPages(selected!.id, false);
     },
     {
     refreshInterval: refreshMs,
@@ -178,7 +180,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         return;
       }
       enrichingLinks.current = true;
-      void fetcher<PagesResponse>(api.pagesKey(selected.id))
+      void loadPages(selected.id, true)
         .then((full) => {
           if (writing.current) {
             enrichingLinks.current = false;
@@ -302,7 +304,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           : op.kind === "undo"
             ? (synced.current.undo?.pages[0]?.rev ?? -1)
             : (synced.current.pages[notebookId]?.find((page) => page.id === op.pageId)?.rev ?? -1);
-    const now = await fetcher<PagesResponse>(`${api.pagesKey(notebookId)}?links=0`);
+    const now = await loadPages(notebookId, false);
     const decision = acceptPush({
       lease: writer.state === "cloud_live" ? "cloud" : "device",
       baseRev,
@@ -311,21 +313,36 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     if (!decision.ok) throw new ApiError(409, decision.reason);
     if (op.kind === "move") {
       const destBase = synced.current.pages[op.to]?.[0]?.rev;
-      const destNow = await fetcher<PagesResponse>(`${api.pagesKey(op.to)}?links=0`);
+      const destNow = await loadPages(op.to, false);
       const destRev = destNow.pages[0]?.rev;
       if (destBase != null && destRev != null && destBase !== destRev) {
         throw new ApiError(409, "Stale base_rev. Reload before pushing.");
       }
     }
-    if (op.kind === "delete") await api.deletePage(op.page.id, op.notebookId);
-    else if (op.kind === "undo") await api.undoDeletePage(op.pageId);
-    else if (op.kind === "move") {
+    const ink = async (id: string, rev: number) => {
+      const res = await fetch(notebookInkUrl(id, rev), { cache: "no-store" });
+      if (!res.ok) throw new ApiError(res.status, "Ink fetch failed");
+      return new Uint8Array(await res.arrayBuffer());
+    };
+    if (op.kind === "undo") await api.undoDeletePage(op.pageId);
+    else if (op.kind === "delete") {
+      const source = await ink(op.notebookId, now.rev);
+      const next = await rewriteLog(source, "delete", op.page.id, null);
+      await api.commitLog(op.notebookId, next.bytes, now.ink_hash, now.rev, op.page.id);
+    } else if (op.kind === "move") {
       const from = notebookOf(synced.current, op.pageId);
       if (!from) throw new ApiError(404, "That page was moved.");
-      if (from !== op.to) await api.movePage(op.pageId, op.to, from);
+      if (from !== op.to) {
+        const destNow = await loadPages(op.to, false);
+        const moved = await rewriteLog(await ink(from, now.rev), "move", op.pageId, null, await ink(op.to, destNow.rev));
+        if (!moved.dest) throw new ApiError(500, "Move did not rewrite the destination.");
+        await api.commitMove(from, op.to, moved.bytes, moved.dest, now.ink_hash, now.rev, destNow.ink_hash, destNow.rev);
+      }
     } else {
       const i = op.pages.findIndex((page) => page.id === op.pageId);
-      await api.reorderPage(op.pageId, i <= 0 ? null : op.pages[i - 1].id, op.notebookId);
+      const before = i < 0 || i === op.pages.length - 1 ? null : op.pages[i + 1]?.id ?? null;
+      const next = await rewriteLog(await ink(op.notebookId, now.rev), "reorder", op.pageId, before);
+      await api.commitLog(op.notebookId, next.bytes, now.ink_hash, now.rev);
     }
   }
 
@@ -614,7 +631,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           }
           void (async () => {
             try {
-              const created = await api.createNotebook(title, parentId);
+              const scratch = await loadPaper(notebookInkUrl(SCRATCHPAD)).catch(() => null);
+              const height = scratch?.sliceHeight ?? 1420;
+              const log = await emptyLog(scratch?.pageWidth ?? 1264, height);
+              const created = await api.createNotebook(title, parentId, log, height);
               await notebooksRes.mutate();
               toast(`Created ${created.title}`);
               setCreatedId(created.notebook_id);
@@ -641,7 +661,23 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         }
         onDelete={(notebookId) =>
           notebookWrite(async () => {
-            const deleted = await api.deleteNotebook(notebookId);
+            const doomed = await loadPages(notebookId, false);
+            for (const page of doomed.pages) {
+              const from = await loadPages(notebookId, false);
+              const scratch = await loadPages(SCRATCHPAD, false);
+              const moved = await rewriteLog(
+                new Uint8Array(await (await fetch(notebookInkUrl(notebookId, from.rev))).arrayBuffer()),
+                "move",
+                page.id,
+                null,
+                new Uint8Array(await (await fetch(notebookInkUrl(SCRATCHPAD, scratch.rev))).arrayBuffer()),
+              );
+              if (!moved.dest) throw new ApiError(500, "Delete did not return the page to Scratchpad.");
+              await api.commitMove(notebookId, SCRATCHPAD, moved.bytes, moved.dest, from.ink_hash, from.rev, scratch.ink_hash, scratch.rev);
+            }
+            const left = await loadPages(notebookId, false);
+            if (left.pages.length > 0) throw new ApiError(409, "Delete refused: pages were not returned to Scratchpad.");
+            const deleted = await api.deleteNotebook(notebookId, left.ink_hash);
             if (selectedId === notebookId) select(SCRATCHPAD);
             else void pagesRes.mutate();
             toast(deleted.moved ? `Notebook deleted. ${deleted.moved} page${deleted.moved === 1 ? "" : "s"} moved to Scratchpad` : "Notebook deleted");

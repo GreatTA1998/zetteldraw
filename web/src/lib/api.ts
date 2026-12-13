@@ -85,7 +85,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     res = await fetch(path, {
       ...init,
       signal,
-      headers: init?.body ? { "content-type": "application/json" } : undefined,
+      headers: init?.body
+        ? { "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) }
+        : init?.headers,
       cache: "no-store",
     });
   } catch {
@@ -126,42 +128,69 @@ export const api = {
   signOut: () => request<{ authenticated: boolean }>("/api/session", { method: "DELETE" }),
   notebooksKey: "/api/zd/notebooks",
   pagesKey: (notebookId: string) => `/api/zd/notebooks/${notebookId}/pages`,
-  placeKey: (pageId: string) => `/api/zd/pages/${pageId}/place`,
   backupStatusKey: "/api/zd/backup-status",
   writerKey: "/api/zd/writer",
   handOffWriter: () => request<WriterStatus>("/api/writer/hand-off", { method: "POST", body: "{}" }),
   cancelHandOff: () => request<WriterStatus>("/api/writer/cancel", { method: "POST", body: "{}" }),
   ackLostDevice: () => request<WriterStatus>("/api/writer/lost-device", { method: "POST", body: "{}" }),
   handBackWriter: () => request<WriterStatus>("/api/writer/hand-back", { method: "POST", body: "{}" }),
-  deletePage: (pageId: string, notebookId: string) =>
-    request<{ ok: true; deleted: boolean; page_id: string }>(`/api/zd/pages/${pageId}/delete`, {
+  commitLog: (notebookId: string, bytes: Uint8Array, baseHash: string, baseRev: number, undoPage?: string) =>
+    request<{ ok: true; rev: number; ink_hash: string }>(`/api/zd/notebooks/${notebookId}/log`, {
       method: "POST",
-      body: JSON.stringify({ notebook_id: notebookId }),
+      body: bytes as BodyInit,
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-base-hash": baseHash,
+        "x-base-rev": String(baseRev),
+        ...(undoPage ? { "x-undo-page": undoPage } : {}),
+      },
     }),
+  commitMove: (
+    sourceId: string,
+    destId: string,
+    source: Uint8Array,
+    dest: Uint8Array,
+    sourceHash: string,
+    sourceRev: number,
+    destHash: string,
+    destRev: number,
+  ) => {
+    const body = new Uint8Array(dest.byteLength + source.byteLength);
+    body.set(dest, 0);
+    body.set(source, dest.byteLength);
+    return request<{ ok: true; source_rev: number; dest_rev: number }>(`/api/zd/notebooks/${sourceId}/move`, {
+      method: "POST",
+      body: body as BodyInit,
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-base-hash": sourceHash,
+        "x-base-rev": String(sourceRev),
+        "x-dest-notebook": destId,
+        "x-dest-hash": destHash,
+        "x-dest-rev": String(destRev),
+        "x-dest-bytes": String(dest.byteLength),
+      },
+    });
+  },
   undoDeletePage: (pageId: string) =>
     request<{ ok: true; restored: boolean; page_id: string }>(`/api/zd/pages/${pageId}/undo`, {
       method: "POST",
       body: "{}",
-    }),
-  reorderPage: (pageId: string, afterId: string | null, notebookId: string) =>
-    request<{ ok: true; order: string[] }>(`/api/zd/pages/${pageId}/reorder`, {
-      method: "POST",
-      body: JSON.stringify({ after_id: afterId, notebook_id: notebookId }),
-    }),
-  movePage: (pageId: string, notebookId: string, sourceNotebookId: string) =>
-    request<{ ok: true; page_id: string; notebook_id: string }>(`/api/zd/pages/${pageId}/move`, {
-      method: "POST",
-      body: JSON.stringify({ notebook_id: notebookId, before_id: null, source_notebook_id: sourceNotebookId }),
     }),
   placeNotebook: (notebookId: string, parentId: string | null, beforeId: string | null) =>
     request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {
       method: "POST",
       body: JSON.stringify({ parent_id: parentId, before_id: beforeId }),
     }),
-  createNotebook: (title: string, parentId: string | null) =>
+  createNotebook: (title: string, parentId: string | null, log: Uint8Array, sliceHeight: number) =>
     request<{ ok: true; notebook_id: string; title: string }>("/api/zd/notebooks", {
       method: "POST",
-      body: JSON.stringify({ title, parent_id: parentId }),
+      body: JSON.stringify({
+        title,
+        parent_id: parentId,
+        slice_height: sliceHeight,
+        log_b64: btoa(String.fromCharCode(...log)),
+      }),
     }),
   renameNotebook: (notebookId: string, title: string) =>
     request<{ ok: true; notebook_id: string; title: string }>(`/api/zd/notebooks/${notebookId}/rename`, {
@@ -173,10 +202,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ archived }),
     }),
-  deleteNotebook: (notebookId: string) =>
+  deleteNotebook: (notebookId: string, inkHash: string) =>
     request<{ ok: true; notebook_id: string; moved: number }>(`/api/zd/notebooks/${notebookId}/delete`, {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ ink_hash: inkHash }),
     }),
 };
 

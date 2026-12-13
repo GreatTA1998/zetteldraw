@@ -6,7 +6,6 @@ on:
     paths:
       - "workers/sync/**"
       - "shared/sync/**"
-      - "shared/zdl/**"
       - ".github/workflows/deploy-sync-worker.yml"
 jobs:
   deploy:
@@ -18,7 +17,6 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: workers/sync/package-lock.json
-      - run: npm --prefix shared/zdl ci && npm --prefix shared/zdl run build
       - run: npm --prefix shared/sync ci && npm --prefix shared/sync run build
       - run: npm --prefix workers/sync ci
       - run: npm --prefix workers/sync run deploy

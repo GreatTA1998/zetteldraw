@@ -4,7 +4,6 @@
  * and exact R2 operation counters.
  */
 
-import { encodeCompact, PAGE_WIDTH_PX, type PaperStroke, type ZdlPaper } from "@zetteldraw/zdl";
 import {
   sha256Hex,
   type BlobStore,
@@ -110,36 +109,12 @@ export class MemoryR2Store implements BlobStore {
   }
 }
 
-/** Build a valid compact ZDL v2 binary blob for the given page UUIDs and deterministic stroke seed. */
+/** Opaque log bytes. The server stores them and does not read the page ids. */
 export async function makeZdlBlob(pageIds: string[], strokeSeed: number, extraStrokes = 1): Promise<{
   bytes: Uint8Array;
   hash: string;
 }> {
-  const sliceHeight = 1420;
-  const slices = pageIds.map((id) => ({ id, height: sliceHeight }));
-  const strokes: PaperStroke[] = [];
-  for (let idx = 0; idx < pageIds.length; idx++) {
-    const yBase = idx * sliceHeight + 40;
-    for (let s = 0; s < extraStrokes; s++) {
-      const x0 = 20 + ((strokeSeed + idx * 7 + s * 13) % 100);
-      const y0 = yBase + s * 12;
-      const x1 = x0 + 60;
-      const y1 = y0 + 8;
-      strokes.push({
-        id: `s-${strokeSeed}-${idx}-${s}`,
-        points: [
-          { x: x0, y: y0, pressure: 0.5, size: 1, tiltX: 0, tiltY: 0, t: 1000 + s * 10 },
-          { x: x1, y: y1, pressure: 0.7, size: 1, tiltX: 0, tiltY: 0, t: 1005 + s * 10 },
-        ],
-        widths: [5.91, 5.91],
-        color: 0xff000000,
-        bounds: { left: x0 - 4, top: y0 - 4, right: x1 + 4, bottom: y1 + 4 },
-        maxWidth: 5.91,
-      });
-    }
-  }
-  const paper: ZdlPaper = { pageWidth: PAGE_WIDTH_PX, sliceHeight, slices, strokes };
-  const bytes = encodeCompact(paper);
+  const bytes = new TextEncoder().encode(`log:${pageIds.join(",")}:${strokeSeed}:${extraStrokes}`);
   const hash = await sha256Hex(bytes);
   return { bytes, hash };
 }
@@ -613,6 +588,10 @@ export class FakePostgres implements SqlRunner {
         if (nb.deleted_at === null && this.isOwned(st, "notebooks", nb.id, uid)) n++;
       }
       return { rows: [{ n }] };
+    }
+
+    if (sql.startsWith("SELECT k.id, k.source_id, k.target_id FROM page_links k")) {
+      return { rows: [] };
     }
 
     if (sql.startsWith("SELECT b.id, b.ink_hash FROM boards b")) {

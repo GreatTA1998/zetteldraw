@@ -8,21 +8,20 @@
     "node": ">=22"
   },
   "scripts": {
-    "prebuild": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
+    "prebuild": "tsc -p ../shared/sync/tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "predev": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
+    "predev": "tsc -p ../shared/sync/tsconfig.json",
     "dev": "tsx watch src/index.ts",
-    "pretypecheck": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
+    "pretypecheck": "tsc -p ../shared/sync/tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pretest": "tsc -p ../shared/zdl/tsconfig.json && tsc -p ../shared/sync/tsconfig.json",
+    "pretest": "tsc -p ../shared/sync/tsconfig.json",
     "test": "vitest run test/unit",
     "test:integration": "bash scripts/integration.sh",
     "smoke:prod": "bash scripts/smoke-sync-prod.sh"
   },
   "dependencies": {
     "@zetteldraw/sync": "file:../shared/sync",
-    "@zetteldraw/zdl": "file:../shared/zdl",
     "fastify": "^5.12.5",
     "fractional-indexing": "^4.0.0",
     "google-auth-library": "^10.9.1",

@@ -3,15 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "precheck": "tsc -p ../../shared/zdl/tsconfig.json && tsc -p ../../shared/sync/tsconfig.json",
+    "precheck": "tsc -p ../../shared/sync/tsconfig.json",
     "check": "tsc --noEmit",
     "test": "node --experimental-strip-types src/blob-stream.test.ts",
-    "predeploy": "tsc -p ../../shared/zdl/tsconfig.json && tsc -p ../../shared/sync/tsconfig.json",
+    "predeploy": "tsc -p ../../shared/sync/tsconfig.json",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
     "@zetteldraw/sync": "file:../../shared/sync",
-    "@zetteldraw/zdl": "file:../../shared/zdl",
     "jose": "^5.9.6",
     "postgres": "^3.4.5"
   },

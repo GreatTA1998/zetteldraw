@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SCRATCHPAD, type Notebook } from "@/lib/api";
-import { notebookMenuRows, subtreeIds } from "../../../shared/sync/src/tree";
+import { notebookMenuRows, subtreeIds } from "@/lib/notebook-tree";
 
 export type MenuMode =
   | { kind: "browse" }
