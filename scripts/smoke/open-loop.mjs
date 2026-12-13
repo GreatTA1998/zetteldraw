@@ -30,7 +30,7 @@ async function openLog(name) {
     const timer = setTimeout(() => { worker.terminate(); reject(new Error("timeout " + name)); }, 90000);
     worker.onmessage = (event) => { clearTimeout(timer); worker.terminate(); resolve(event.data); };
     worker.onerror = (event) => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message)); };
-    worker.postMessage({ bytes }, [bytes]);
+    worker.postMessage({ op: "open", id: name, bytes }, [bytes]);
   });
   if (!reply.ok) throw new Error(name + " " + (reply.error || "replay failed"));
   const line = String(reply.digest || "").split("\\n").find((item) => item.startsWith("page1_sha256="));

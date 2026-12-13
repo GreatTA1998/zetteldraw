@@ -78,11 +78,12 @@ try {
         const timer = setTimeout(() => { worker.terminate(); resolve({ ok: false }); }, 90000);
         worker.onmessage = (event) => { clearTimeout(timer); worker.terminate(); resolve(event.data); };
         worker.onerror = () => { clearTimeout(timer); worker.terminate(); resolve({ ok: false }); };
-        worker.postMessage({ bytes }, [bytes]);
+        worker.postMessage({ op: "open", id: notebook.id, bytes }, [bytes]);
       });
       if (!reply.ok) continue;
-      const digest = String(reply.digest || "").split("\\n").find((line) => line.startsWith("page1_sha256="));
-      const row = { id: notebook.id, title: notebook.title, pages: (reply.pageIds || []).length, digest: digest ? digest.slice("page1_sha256=".length) : "" };
+      const text = String(reply.digest || "");
+      const digest = text.split("\\n").find((line) => line.startsWith("page1_sha256="));
+      const row = { id: notebook.id, title: notebook.title, pages: (reply.pageIds || []).length, digest: digest ? digest.slice("page1_sha256=".length) : text };
       if (row.pages > 0 && filled.length < 2) filled.push(row);
       else if (row.pages === 0 && !empty) empty = row;
       if (filled.length === 2 && empty) break;
@@ -101,13 +102,14 @@ try {
             const worker = new Worker("/engine/worker.js");
             worker.onmessage = (event) => { worker.terminate(); resolve(event.data); };
             worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
-            worker.postMessage({ bytes }, [bytes]);
+            worker.postMessage({ op: "open", id, bytes }, [bytes]);
           });
           if (!reply.ok) throw new Error("replay failed for " + id);
-          const digest = String(reply.digest || "").split("\\n").find((line) => line.startsWith("page1_sha256="));
+          const text = String(reply.digest || "");
+          const digest = text.split("\\n").find((line) => line.startsWith("page1_sha256="));
           const listed = await fetch("/api/zd/notebooks").then((res) => res.json());
           const title = (listed.notebooks || []).find((row) => row.id === id)?.title || id;
-          rows.push({ id, title, pages: (reply.pageIds || []).length, digest: digest ? digest.slice("page1_sha256=".length) : "" });
+          rows.push({ id, title, pages: (reply.pageIds || []).length, digest: digest ? digest.slice("page1_sha256=".length) : text });
         }
         return rows;
       })()`)
