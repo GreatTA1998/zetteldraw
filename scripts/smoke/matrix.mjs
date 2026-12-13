@@ -227,8 +227,12 @@ try {
     throw new Error("edit did not finish syncing: " + (await evalJs(`document.body ? document.body.innerText.slice(0, 220) : ""`)));
   }
   async function clickText(text) {
-    const ok = await evalJs(`(() => { const el = [...document.querySelectorAll("button")].find((node) => node.textContent.trim() === ${JSON.stringify(text)}); el?.click(); return !!el; })()`);
-    if (!ok) throw new Error("missing button " + text);
+    for (let i = 0; i < 20; i++) {
+      const ok = await evalJs(`(() => { const el = [...document.querySelectorAll("button")].find((node) => node.textContent.trim() === ${JSON.stringify(text)}); el?.click(); return !!el; })()`);
+      if (ok) return;
+      await sleep(100);
+    }
+    throw new Error("missing button " + text);
   }
 
   await send("Page.navigate", { url: origin + "/" });

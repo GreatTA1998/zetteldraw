@@ -364,6 +364,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           await showResident(op.notebookId);
           holdDelete.current = window.setTimeout(() => void drain(), 5000);
           return;
+          return;
         }
         if (op.kind === "move") {
           const fromLog = await loadPages(selected?.id ?? "", false, false);
