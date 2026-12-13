@@ -20,6 +20,9 @@ public interface ZettelDao {
     @Query("SELECT MAX(position) FROM notebooks")
     String lastNotebookPosition();
 
+    @Query("SELECT position FROM notebooks")
+    List<String> notebookPositions();
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void upsertNotebook(NotebookEntity notebook);
 

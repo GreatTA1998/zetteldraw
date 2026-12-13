@@ -7,7 +7,7 @@
 
 import { encodeCompact, movePageLogs, PAGE_WIDTH_PX, pageDeleteTear, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
-import { positionBetween } from "./order.js";
+import { lastOrderKey, orderNeighbor, positionBetween } from "./order.js";
 import { cleanNotebookTitle, isAbove, shownParent } from "./tree.js";
 import { listPages } from "./web-reads.js";
 import { insertOwnedRow, recordLogVersionTx } from "./sync-core.js";
@@ -475,8 +475,9 @@ export async function placeNotebook(
       .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : 1));
     const at = before == null ? siblings.length : siblings.findIndex((r) => r.id === before);
     if (before && at < 0) throw new NotFound("before notebook not found");
-    const left = at > 0 ? siblings[at - 1].position : null;
-    const right = at < siblings.length ? siblings[at].position : null;
+    const positions = siblings.map((r) => r.position);
+    const left = at > 0 ? orderNeighbor(positions, at - 1, -1) : null;
+    const right = at < siblings.length ? orderNeighbor(positions, at, 1) : null;
     if (left != null && right != null && left >= right) {
       throw new BadRequest("No position between those notebooks.");
     }
@@ -586,7 +587,7 @@ export async function createNotebook(
       [scope.userId],
     );
     if (parent && !all.rows.some((r) => r.id === parent)) throw new NotFound("parent notebook not found");
-    const last = all.rows.reduce<string | null>((pos, row) => (pos == null || row.position > pos ? row.position : pos), null);
+    const last = lastOrderKey(all.rows.map((row) => row.position));
     const id = crypto.randomUUID();
     const position = positionBetween(last, null);
     await insertOwnedRow(tx, "notebooks", { id, title: clean, position, parent_id: parent, created_at: now, updated_at: now, deleted_at: null, archived: false }, scope);

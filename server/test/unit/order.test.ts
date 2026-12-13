@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { positionBetween } from "../../src/order.js";
+import { BadRequest } from "@zetteldraw/sync";
+import { isOrderKey, positionBetween } from "../../src/order.js";
 
 describe("positionBetween", () => {
   it("matches the keys the app's Positions.java produces", () => {
@@ -20,5 +21,13 @@ describe("positionBetween", () => {
       if (i % 2) lo = mid;
       else hi = mid;
     }
+  });
+
+  it("rejects the stress notebook keys as a bad request", () => {
+    expect(isOrderKey("zzzz-stress-a")).toBe(false);
+    expect(isOrderKey("zzzz-stress-b")).toBe(false);
+    expect(isOrderKey("a0")).toBe(true);
+    expect(() => positionBetween("zzzz-stress-b", null)).toThrow(BadRequest);
+    expect(() => positionBetween("zzzz-stress-b", null)).toThrow("invalid order key: zzzz-stress-b");
   });
 });

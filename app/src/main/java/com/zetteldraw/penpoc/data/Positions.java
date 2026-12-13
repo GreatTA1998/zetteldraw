@@ -121,6 +121,19 @@ public final class Positions {
         return key.substring(0, len);
     }
 
+    /** True when {@code key} is a base-62 fractional position. Stored junk is false and is not rewritten. */
+    static boolean isOrderKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        try {
+            validate(key);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     static void validate(String key) {
         if (key.isEmpty() || key.equals(SMALLEST_INTEGER)) {
             throw new IllegalArgumentException("invalid position: " + key);

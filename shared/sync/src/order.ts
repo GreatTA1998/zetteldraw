@@ -3,6 +3,8 @@
  * with app/Positions.java and the `fractional-indexing` package (COLLATE "C").
  */
 
+import { BadRequest } from "./types.js";
+
 const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const ZERO = DIGITS[0];
 const LAST = DIGITS[DIGITS.length - 1];
@@ -86,8 +88,46 @@ function decrementInteger(x: string): string | null {
   return h + (h < "Z" ? rest + LAST : rest.slice(0, -1));
 }
 
+/** True when `key` is a base-62 fractional position. Stored junk such as `zzzz-stress-b` is false. */
+export function isOrderKey(key: string | null | undefined): key is string {
+  if (key == null) return false;
+  try {
+    validateOrderKey(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Last valid position in `positions`, or null when none of them is an order key. */
+export function lastOrderKey(positions: Iterable<string | null | undefined>): string | null {
+  let last: string | null = null;
+  for (const position of positions) {
+    if (!isOrderKey(position)) continue;
+    if (last == null || position > last) last = position;
+  }
+  return last;
+}
+
+/** Nearest valid order key at `from`, walking by `dir`. Invalid siblings are skipped. */
+export function orderNeighbor(positions: readonly (string | null | undefined)[], from: number, dir: -1 | 1): string | null {
+  for (let i = from; i >= 0 && i < positions.length; i += dir) {
+    const position = positions[i];
+    if (isOrderKey(position)) return position;
+  }
+  return null;
+}
+
 /** Generate a base-62 key strictly between `a` and `b`; either end may be null. */
 export function positionBetween(a: string | null, b: string | null): string {
+  try {
+    return positionBetweenOrThrow(a, b);
+  } catch (err) {
+    throw new BadRequest(err instanceof Error ? err.message : "invalid order key");
+  }
+}
+
+function positionBetweenOrThrow(a: string | null, b: string | null): string {
   if (a != null) validateOrderKey(a);
   if (b != null) validateOrderKey(b);
   if (a != null && b != null && a >= b) throw new Error(`${a} >= ${b}`);

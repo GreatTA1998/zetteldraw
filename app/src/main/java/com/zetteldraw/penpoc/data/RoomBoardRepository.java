@@ -739,7 +739,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             row.id = UUID.randomUUID().toString();
             row.title = clean;
             row.parentId = parentId;
-            row.position = Positions.after(dao.lastNotebookPosition());
+            row.position = nextNotebookPosition();
             row.createdAt = now;
             row.updatedAt = now;
             saveNotebookQueued(row);
@@ -1569,6 +1569,30 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     /** Live rows by id in list order (position, id): the one read the tree rules below walk. */
+    /** Next append key. Invalid stored positions, including {@code zzzz-stress-b}, are skipped. */
+    private String nextNotebookPosition() {
+        String last = null;
+        for (String position : dao.notebookPositions()) {
+            if (!Positions.isOrderKey(position)) {
+                continue;
+            }
+            if (last == null || position.compareTo(last) > 0) {
+                last = position;
+            }
+        }
+        return Positions.after(last);
+    }
+
+    private static String orderNeighbor(List<NotebookEntity> siblings, int from, int dir) {
+        for (int i = from; i >= 0 && i < siblings.size(); i += dir) {
+            String position = siblings.get(i).position;
+            if (Positions.isOrderKey(position)) {
+                return position;
+            }
+        }
+        return null;
+    }
+
     private LinkedHashMap<String, NotebookEntity> liveById() {
         LinkedHashMap<String, NotebookEntity> live = new LinkedHashMap<>();
         for (NotebookEntity row : dao.liveNotebooks()) {
@@ -1629,8 +1653,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             if (at < 0) {
                 return false;
             }
-            String left = at > 0 ? siblings.get(at - 1).position : null;
-            String right = at < siblings.size() ? siblings.get(at).position : null;
+            String left = at > 0 ? orderNeighbor(siblings, at - 1, -1) : null;
+            String right = at < siblings.size() ? orderNeighbor(siblings, at, 1) : null;
             if (left != null && right != null && left.compareTo(right) >= 0) {
                 return false;
             }
@@ -1684,7 +1708,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             NotebookEntity row = new NotebookEntity();
             row.id = notebook.uuid;
             row.title = notebook.label;
-            row.position = Positions.after(dao.lastNotebookPosition());
+            row.position = nextNotebookPosition();
             row.createdAt = now;
             // Seeds lose every LWW comparison, so a rename or delete from another
             // device is never undone by a fresh install re-seeding the same id.

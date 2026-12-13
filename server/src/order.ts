@@ -1,1 +1,1 @@
-export { positionBetween } from "@zetteldraw/sync";
+export { isOrderKey, positionBetween } from "@zetteldraw/sync";

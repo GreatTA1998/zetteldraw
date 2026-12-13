@@ -341,6 +341,32 @@ public class NotebookManagementTest {
      * and placeNotebook agree on that tree, and any drop repairs the pointer.
      */
     @Test
+    public void createAndPlaceIgnoreNonOrderKeyPositions() {
+        NotebookEntity stressA = device.db.dao().notebook(repo.createNotebook("seed").id()).copy();
+        stressA.id = "a1111111-1111-4111-8111-111111111111";
+        stressA.title = "stress 32mb";
+        stressA.position = "zzzz-stress-a";
+        device.db.dao().upsertNotebook(stressA);
+        NotebookEntity stressB = stressA.copy();
+        stressB.id = "a3333333-3333-4333-8333-333333333333";
+        stressB.title = "stress dest";
+        stressB.position = "zzzz-stress-b";
+        device.db.dao().upsertNotebook(stressB);
+
+        BoardRepository.NotebookInfo created = repo.createNotebook("after junk");
+        assertNotNull(created);
+        assertTrue(Positions.isOrderKey(device.db.dao().notebook(created.id()).position));
+        assertEquals("zzzz-stress-a", device.db.dao().notebook(stressA.id).position);
+        assertEquals("zzzz-stress-b", device.db.dao().notebook(stressB.id).position);
+
+        assertTrue(repo.placeNotebook(created.id(), null, stressB.id));
+        assertTrue(Positions.isOrderKey(device.db.dao().notebook(created.id()).position));
+        assertEquals("zzzz-stress-a", device.db.dao().notebook(stressA.id).position);
+        assertEquals("zzzz-stress-b", device.db.dao().notebook(stressB.id).position);
+        assertEquals("stress dest", device.db.dao().notebook(stressB.id).title);
+    }
+
+    @Test
     public void danglingAndLoopingParentsShowAtTopLevelAndAnyDropRepairsThem() {
         BoardRepository.NotebookInfo shelf = repo.createNotebook("shelf");
         BoardRepository.NotebookInfo ringA = repo.createNotebook("ringA");

@@ -23,8 +23,10 @@ import {
   handOff,
   MissingBlobsError,
   movePage,
+  BadRequest,
   NotLiveWriter,
   placeNotebook,
+  isOrderKey,
   positionBetween,
   prepareSeal,
   pull,
@@ -1011,5 +1013,60 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(db.state.notebooks.get(created.notebook_id)!.deleted_at).toBe(1_600);
     expect((await listPages(db, "scratchpad", USER, r2, false)).map((p) => p.id)).toEqual([PAGE_1]);
     expect(await listPages(db, created.notebook_id, USER, r2, false).catch((err: Error) => err.message)).toBe("notebook not found");
+  });
+
+  it("creates and places notebooks when live rows use non-order-key positions", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const STRESS_A = "a1111111-1111-4111-8111-111111111111";
+    const STRESS_B = "a3333333-3333-4333-8333-333333333333";
+    const NORMAL = "aaaa1111-1111-4111-8111-111111111111";
+    const scratch = await makeZdlBlob([], 41, 0);
+    await r2.put(scratch.hash, scratch.bytes);
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [
+          { id: NORMAL, title: "Normal", position: "a0", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: STRESS_A, title: "stress 32mb", position: "zzzz-stress-a", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: STRESS_B, title: "stress dest", position: "zzzz-stress-b", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        logs: [
+          { id: LOG_1, notebook_id: null, ink_hash: scratch.hash, ink_bytes: scratch.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: scratch.hash }], 1_100);
+    await handOff(db, USER.userId, true, { target: "cloud", now: 1_200 });
+
+    expect(isOrderKey("zzzz-stress-a")).toBe(false);
+    expect(isOrderKey("zzzz-stress-b")).toBe(false);
+    expect(() => positionBetween("zzzz-stress-b", null)).toThrow(BadRequest);
+    expect(() => positionBetween("zzzz-stress-b", null)).toThrow(/invalid order key: zzzz-stress-b/);
+
+    const created = await createNotebook(db, r2, USER, "After junk", null, 1_300);
+    const createdPos = db.state.notebooks.get(created.notebook_id)!.position;
+    expect(isOrderKey(createdPos)).toBe(true);
+    expect(createdPos > "a0").toBe(true);
+    expect(db.state.notebooks.get(STRESS_A)!.position).toBe("zzzz-stress-a");
+    expect(db.state.notebooks.get(STRESS_B)!.position).toBe("zzzz-stress-b");
+
+    const placed = await placeNotebook(db, USER, NORMAL, null, STRESS_B, 1_400);
+    expect(isOrderKey(placed.position)).toBe(true);
+    expect(db.state.notebooks.get(STRESS_A)!.position).toBe("zzzz-stress-a");
+    expect(db.state.notebooks.get(STRESS_B)!.position).toBe("zzzz-stress-b");
+
+    const listed = await listNotebooks(db, USER, r2);
+    expect(listed.find((n) => n.id === STRESS_A)?.position).toBe("zzzz-stress-a");
+    expect(listed.find((n) => n.id === STRESS_B)?.position).toBe("zzzz-stress-b");
+    expect(listed.find((n) => n.id === created.notebook_id)?.title).toBe("After junk");
   });
 });

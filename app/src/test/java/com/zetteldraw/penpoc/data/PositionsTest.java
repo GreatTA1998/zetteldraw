@@ -1,6 +1,7 @@
 package com.zetteldraw.penpoc.data;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -80,5 +81,13 @@ public class PositionsTest {
         assertThrows(IllegalArgumentException.class, () -> Positions.between("a0", "a0"));
         assertThrows(IllegalArgumentException.class, () -> Positions.between("a00", null));
         assertThrows(IllegalArgumentException.class, () -> Positions.between("", null));
+        assertThrows(IllegalArgumentException.class, () -> Positions.between("zzzz-stress-b", null));
+    }
+
+    @Test
+    public void stressKeysAreNotOrderKeys() {
+        assertFalse(Positions.isOrderKey("zzzz-stress-a"));
+        assertFalse(Positions.isOrderKey("zzzz-stress-b"));
+        assertTrue(Positions.isOrderKey("a0"));
     }
 }
