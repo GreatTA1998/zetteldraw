@@ -36,17 +36,6 @@ export function acceptPush(request: PushRequest): { ok: true } | { ok: false; re
   return { ok: true };
 }
 
-/** Page order is the paper's slice order. A move keeps every id once. */
-export function movePage(ids: string[], pageId: string, toIndex: number): string[] {
-  const from = ids.indexOf(pageId);
-  if (from < 0 || toIndex < 0 || toIndex >= ids.length) {
-    throw new Error("page is not on this paper");
-  }
-  const next = ids.filter((id) => id !== pageId);
-  next.splice(toIndex, 0, pageId);
-  return next;
-}
-
 /** Stroke range for one slice. The paper order is the page order. */
 export function pageSlice(ink: PageInk, pageId: string): { height: number; origin: number; from: number; to: number; pointAt: number } | null {
   const index = ink.pageIds.indexOf(pageId);

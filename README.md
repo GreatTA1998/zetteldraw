@@ -183,7 +183,7 @@ Play App Bundle (unsigned unless `keystore.properties` or `ZETTELDRAW_STORE_*` i
 ./gradlew :app:bundleRelease
 ```
 
-The hosted sync URL is the one in `render.yaml`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
+The hosted sync URL is `https://zetteldraw-sync.eltonlin1998.workers.dev`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
 
 APK:
 

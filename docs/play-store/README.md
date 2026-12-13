@@ -81,7 +81,7 @@ Notes are not sold and are not used for advertising. Privacy policy: https://zet
 
 ## Privacy policy
 
-In the app, Settings → Privacy policy opens `https://zetteldraw.com/privacy` (`CanvasActivity`). That path is `web/src/app/privacy/page.tsx`, served by the `zetteldraw-web` service on zetteldraw.com (`render.yaml`). Use that URL in Play Console.
+In the app, Settings → Privacy policy opens `https://zetteldraw.com/privacy` (`CanvasActivity`). That path is `web/src/app/privacy/page.tsx`, served on zetteldraw.com. Use that URL in Play Console.
 
 The page describes Google account id and email, notebook and ink data, the random device id, the device model, the diagnostic launch timeline the app sends, and that sign-out does not delete server notes. It links to the account-deletion page. There is no in-app or server endpoint that deletes an account. You have to answer email requests. Play’s data-deletion URL is `https://zetteldraw.com/delete-account` (`web/src/app/delete-account/page.tsx`). The privacy URL stays `https://zetteldraw.com/privacy`.
 
