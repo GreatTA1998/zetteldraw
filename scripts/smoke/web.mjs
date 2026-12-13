@@ -45,11 +45,25 @@ function sql(query) {
 }
 
 async function inkBytes(notebookId, rev) {
-  const res = await fetch(`${origin}/api/zd/notebooks/${notebookId}/ink${rev == null ? "" : `?v=${rev}`}`, {
+  const res = await fetch(`${origin}/web/notebooks/${notebookId}/ink${rev == null ? "" : `?v=${rev}`}`, {
     headers: { cookie: `zd_token=${token}` },
   });
   if (!res.ok) throw new Error(`ink ${notebookId} ${res.status}`);
-  return new Uint8Array(await res.arrayBuffer());
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const pages = await meta(notebookId);
+  if (bytes.byteLength !== pages.ink_bytes) throw new Error(`ink ${notebookId} short ${bytes.byteLength} of ${pages.ink_bytes}`);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  if (hash !== pages.ink_hash) throw new Error(`ink ${notebookId} hash mismatch`);
+  return bytes;
+}
+
+async function hit(path, cookie) {
+  const res = await fetch(origin + path, { headers: cookie ? { cookie } : {}, redirect: "manual" });
+  const body = await res.arrayBuffer();
+  if (res.status === 500 || body.byteLength === 0 && res.status === 200 && path === "/") {
+    throw new Error(`${path} ${cookie ? "signed-in" : "cookie-less"} ${res.status} bytes ${body.byteLength}`);
+  }
+  return res.status;
 }
 
 const paperDir = mkdtempSync(join(tmpdir(), "zd-paper-"));
@@ -263,6 +277,31 @@ function assertShape(rows) {
   }
 }
 
+async function checkLive() {
+  for (let i = 0; i < 24; i++) {
+    const anon = await hit("/", "");
+    if (anon !== 200) throw new Error(`cookie-less homepage ${anon}`);
+    const signed = await hit("/", `zd_token=${token}`);
+    if (signed !== 200) throw new Error(`signed-in homepage ${signed}`);
+    const listAnon = await hit("/api/zd/notebooks", "");
+    if (listAnon === 500) throw new Error("cookie-less library list 500");
+    const list = await hit("/api/zd/notebooks", `zd_token=${token}`);
+    if (list !== 200) throw new Error(`signed-in library list ${list}`);
+  }
+  const otherPayload = Buffer.from(JSON.stringify({ sub: OTHER, email: null, exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url");
+  const other = `zd1.${otherPayload}.${Buffer.from(createHmac("sha256", secret).update(otherPayload).digest()).toString("base64url")}`;
+  const pages = await fetch(`${origin}/api/zd/notebooks/scratchpad/pages`, { headers: { cookie: `zd_token=${other}` } });
+  if (!pages.ok) throw new Error(`scratchpad pages ${pages.status}`);
+  const log = await pages.json();
+  const ink = await fetch(`${origin}/web/notebooks/scratchpad/ink?v=${log.rev}`, { headers: { cookie: `zd_token=${other}` } });
+  const bytes = new Uint8Array(await ink.arrayBuffer());
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  if (!ink.ok || bytes.byteLength !== log.ink_bytes || hash !== log.ink_hash) {
+    throw new Error(`scratchpad ink ${ink.status} ${bytes.byteLength} of ${log.ink_bytes}`);
+  }
+  console.log(`live ok: homepage and library 24 times, scratchpad ${bytes.byteLength} bytes`);
+}
+
 async function main() {
   const session = await fetch(`${origin.replace(/\/$/, "")}/api/session`, { headers: { cookie: `zd_token=${token}` } });
   if (!session.ok) throw new Error(`session ${session.status}`);
@@ -279,6 +318,7 @@ async function main() {
   const step = async (name, fn) => {
     try { await fn(); } catch (err) { failures.push(`${name}: ${err.message || err}`); }
   };
+  await step("live homepage", checkLive);
   await step("rename", async () => {
     await call(`notebooks/${dest.id}/rename`, { title: "smoke-renamed" });
     await call(`notebooks/${dest.id}/rename`, { title: title(1) });
@@ -359,6 +399,23 @@ async function main() {
       if (ids.length < 4) throw new Error(`seeded ${ids.length} pages`);
       if (strokeCount(readBytes(output), ids[ids.length - 1]) < 1) throw new Error("last page has no strokes");
       await commit(host.id, new Uint8Array(readBytes(output)), base);
+      const switched = await call("notebooks", await createBody("smoke-switch"));
+      await movePage(host.id, switched.notebook_id, ids[0]);
+      try {
+        execFileSync("node", [join(dirname(fileURLToPath(import.meta.url)), "switch.mjs")], {
+          stdio: "inherit",
+          env: {
+            ...process.env,
+            ZD_SMOKE_ORIGIN: origin,
+            ZD_SMOKE_COOKIE: `zd_token=${token}`,
+            ZD_SMOKE_NOTEBOOK: host.id,
+            ZD_SMOKE_OTHER: switched.notebook_id,
+          },
+        });
+      } finally {
+        await movePage(switched.notebook_id, host.id, ids[0]).catch(() => {});
+        await call(`notebooks/${switched.notebook_id}/delete`, { ink_hash: (await meta(switched.notebook_id)).ink_hash }).catch(() => {});
+      }
       execFileSync("node", [join(dirname(fileURLToPath(import.meta.url)), "pages.mjs")], {
         stdio: "inherit",
         env: {

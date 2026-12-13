@@ -1,25 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { api, notebookInkUrl, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
+import { api, notebookInkUrl, readInk, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
 import { acceptPush, movePage, openEngine, pageSlice, rewriteLog, type PageInk } from "@/lib/engine";
 
 const EXPECTED = "9bf7914f591ee3306a2e5e194f0c6914f17d04ae536f12f74d29244fe491721a";
 
 async function loadScratchpad(): Promise<{ bytes: Uint8Array; source: string; rev: number | null }> {
   try {
-    const cloud = await fetch(notebookInkUrl(SCRATCHPAD), { cache: "no-store" });
-    if (cloud.ok) {
-      const notebooks = await api.session().then((session) =>
-        session.authenticated ? fetch("/api/zd/notebooks", { cache: "no-store" }) : null,
-      );
-      let rev: number | null = null;
-      if (notebooks?.ok) {
-        const body = (await notebooks.json()) as { notebooks?: Notebook[] } | Notebook[];
-        const list = Array.isArray(body) ? body : body.notebooks ?? [];
-        rev = list.find((item) => item.id === SCRATCHPAD || item.kind === "scratchpad")?.rev ?? null;
-      }
-      return { bytes: new Uint8Array(await cloud.arrayBuffer()), source: "cloud", rev };
+    const pages = await fetch(`/api/zd/notebooks/${SCRATCHPAD}/pages`, { cache: "no-store" });
+    if (pages.ok) {
+      const log = (await pages.json()) as { ink_hash: string; ink_bytes: number; rev: number };
+      const bytes = await readInk(notebookInkUrl(SCRATCHPAD, log.rev), log.ink_bytes, log.ink_hash);
+      return { bytes, source: "cloud", rev: log.rev };
     }
   } catch {
     // Cloud is first. The read-only copy is the fallback when the session or server is absent.
@@ -135,11 +128,9 @@ export default function EnginePage() {
     try {
       const pages = await fetch(`/api/zd/notebooks/${SCRATCHPAD}/pages`, { cache: "no-store" });
       if (!pages.ok) throw new Error("Could not read the Scratchpad log.");
-      const log = (await pages.json()) as { ink_hash: string; rev: number };
-      const ink = await fetch(notebookInkUrl(SCRATCHPAD, log.rev), { cache: "no-store" });
-      if (!ink.ok) throw new Error("Could not read Scratchpad ink.");
+      const log = (await pages.json()) as { ink_hash: string; ink_bytes: number; rev: number };
       const before = index === 0 ? null : order[index - 1] ?? null;
-      const next = await rewriteLog(new Uint8Array(await ink.arrayBuffer()), "reorder", pageId, before);
+      const next = await rewriteLog(await readInk(notebookInkUrl(SCRATCHPAD, log.rev), log.ink_bytes, log.ink_hash), "reorder", pageId, before);
       await api.commitLog(SCRATCHPAD, next.bytes, log.ink_hash, log.rev);
       setPushNote("Pushed the page order with the loaded rev.");
     } catch (err) {

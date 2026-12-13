@@ -63,6 +63,15 @@ function splitCsv(s: string): string[] {
   return s.split(",").map((x) => x.trim()).filter(Boolean);
 }
 
+/** Bearer header, or the same-origin zd_token cookie the web shell sets. */
+function requestBearer(request: Request): string | undefined {
+  const header = request.headers.get("authorization");
+  if (header) return header;
+  const cookie = request.headers.get("cookie") || "";
+  const match = /(?:^|;\s*)zd_token=([^;]+)/.exec(cookie);
+  return match ? `Bearer ${match[1]}` : undefined;
+}
+
 function sqlClient(env: Env) {
   return postgres(env.HYPERDRIVE.connectionString, {
     prepare: false,
@@ -169,7 +178,7 @@ export default {
       let principal: Principal | undefined;
       if (needsAuth) {
         const claimedBy = await getLibraryClaimer(db);
-        const p = await resolveBearer(request.headers.get("authorization") ?? undefined, {
+        const p = await resolveBearer(requestBearer(request), {
           sessionSecret: env.SESSION_SECRET,
           deviceTokens,
           googleClientIds,

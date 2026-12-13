@@ -2,34 +2,46 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PAGE_ASPECT } from "@/components/page-grid";
-import { openEngine, pageSlice, type PageInk } from "@/lib/engine";
+import { readInk } from "@/lib/api";
+import { cancelOpen, openEngine, pageSlice, type PageInk } from "@/lib/engine";
 
 const PAGE_WIDTH_PX = 1264;
 const paperCache = new Map<string, Promise<PageInk>>();
+const inkExpect = new Map<string, { bytes: number; hash: string }>();
+let paperUrl = "";
+let paperGen = 0;
 
-async function fetchInk(inkUrl: string): Promise<ArrayBuffer> {
-  const timeout = AbortSignal.timeout(90_000);
-  let res: Response;
-  try {
-    res = await fetch(inkUrl, { cache: "no-cache", signal: timeout });
-  } catch {
-    throw new Error(timeout.aborted ? "Ink did not load in time" : "Ink fetch failed");
-  }
-  if (!res.ok) {
-    throw new Error(res.status === 404 ? "Ink log missing" : `Ink fetch failed (${res.status})`);
-  }
-  return res.arrayBuffer();
+/** Record the advertised length and hash before a replay. */
+export function expectInk(inkUrl: string, bytes: number, hash: string): void {
+  inkExpect.set(inkUrl, { bytes, hash });
 }
 
-/** One engine replay per notebook ink URL. Cards share the result. */
+/** Start a new notebook open. A late load of the previous notebook cannot cancel this one. */
+export function beginPaper(): void {
+  paperGen += 1;
+  paperUrl = "";
+  cancelOpen();
+}
+
+/** Drop a failed or cancelled replay so the next open starts clean. */
+export function forgetPaper(inkUrl: string): void {
+  paperCache.delete(inkUrl);
+}
+
+/** One engine replay per notebook ink URL. A stale URL does not cancel the current open. */
 export function loadPaper(inkUrl: string): Promise<PageInk> {
+  const gen = paperGen;
+  if (paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
+  paperUrl = inkUrl;
   let job = paperCache.get(inkUrl);
   if (!job) {
-    job = fetchInk(inkUrl)
+    const expect = inkExpect.get(inkUrl);
+    job = (expect ? readInk(inkUrl, expect.bytes, expect.hash) : Promise.reject(new Error("Ink log incomplete")))
       .then(async (bytes) => {
+        if (gen !== paperGen || paperUrl !== inkUrl) throw new Error("Notebook open cancelled");
         const engine = openEngine("teavm");
         try {
-          return await engine.open(new Uint8Array(bytes));
+          return await engine.open(bytes);
         } finally {
           engine.close();
         }

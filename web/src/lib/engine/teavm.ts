@@ -17,17 +17,44 @@ type WorkerReply = {
   worker_ms?: number;
 };
 
-function runWorker(message: unknown, transfer: Transferable[]): Promise<WorkerReply> {
+const OPEN_MS = 90_000;
+let openWorker: Worker | null = null;
+let openReject: ((error: Error) => void) | null = null;
+
+/** Stop the in-flight notebook replay. The next open starts a new worker. */
+export function cancelOpen(): void {
+  const reject = openReject;
+  openReject = null;
+  openWorker?.terminate();
+  openWorker = null;
+  reject?.(new Error("Notebook open cancelled"));
+}
+
+function runWorker(message: unknown, transfer: Transferable[], trackOpen = false): Promise<WorkerReply> {
   const worker = new Worker("/engine/worker.js");
+  if (trackOpen) {
+    openWorker?.terminate();
+    openWorker = worker;
+  }
   return new Promise<WorkerReply>((resolve, reject) => {
-    worker.onmessage = (event) => {
+    const timer = window.setTimeout(() => {
       worker.terminate();
-      resolve(event.data as WorkerReply);
-    };
-    worker.onerror = (event) => {
+      if (openWorker === worker) openWorker = null;
+      reject(new Error("Ink did not load in time"));
+    }, OPEN_MS);
+    const finish = (reply: WorkerReply | null, error?: Error) => {
+      window.clearTimeout(timer);
+      if (openWorker === worker) {
+        openWorker = null;
+        openReject = null;
+      }
       worker.terminate();
-      reject(new Error(event.message));
+      if (error) reject(error);
+      else resolve(reply as WorkerReply);
     };
+    if (trackOpen) openReject = (error) => finish(null, error);
+    worker.onmessage = (event) => finish(event.data as WorkerReply);
+    worker.onerror = (event) => finish(null, new Error(event.message || "engine worker failed"));
     worker.postMessage(message, transfer);
   });
 }
@@ -48,7 +75,7 @@ export class TeaVmEngine implements PaperEngine {
   async open(bytes: Uint8Array): Promise<PageInk> {
     this.close();
     const payload = transferable(bytes);
-    const reply = await runWorker({ bytes: payload }, [payload]);
+    const reply = await runWorker({ bytes: payload }, [payload], true);
     if (!reply.ok || !reply.digest || !reply.xy || !reply.counts || !reply.widths || !reply.heights || !reply.strokeAt) {
       throw new Error(reply.error || "engine replay failed");
     }

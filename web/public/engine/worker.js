@@ -97,6 +97,26 @@ onmessage = async (event) => {
       worker_ms: performance.now() - t0,
     }, buffers);
   } catch (err) {
-    postMessage({ ok: false, error: String(err && err.stack || err) });
+    const text = String(err && err.stack || err);
+    if (text.includes("log has no pages")) {
+      const empty = () => new Float32Array(0);
+      const ints = () => new Int32Array(0);
+      const xy = empty();
+      const widths = empty();
+      const counts = ints();
+      const heights = ints();
+      const strokeAt = ints();
+      postMessage({
+        ok: true,
+        digest: "page1_sha256=empty",
+        xy, widths, counts, heights, strokeAt,
+        pageIds: [],
+        pageWidth: 1264,
+        sliceHeight: 1420,
+        worker_ms: performance.now() - t0,
+      }, [xy.buffer, widths.buffer, counts.buffer, heights.buffer, strokeAt.buffer]);
+      return;
+    }
+    postMessage({ ok: false, error: text });
   }
 };

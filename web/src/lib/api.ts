@@ -60,10 +60,22 @@ export function proxied(serverPath: string | null): string | null {
   return serverPath ? serverPath.replace(/^\/web\//, "/api/zd/") : null;
 }
 
-/** Ready .zdl bytes for a notebook (client canvas replay). `rev` busts the session paper cache after a move. */
+/** Ready .zdl bytes, streamed by the sync worker on this origin. `rev` busts the paper cache after a move. */
 export function notebookInkUrl(notebookId: string, rev?: number | null): string {
-  const url = proxied(`/web/notebooks/${notebookId}/ink`)!;
+  const url = `/web/notebooks/${notebookId}/ink`;
   return rev == null ? url : `${url}?v=${rev}`;
+}
+
+/** Download a notebook log and refuse a short or altered body. */
+export async function readInk(url: string, bytes: number, hash: string): Promise<Uint8Array> {
+  const res = await fetch(url, { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(90_000) });
+  if (!res.ok) throw new Error(res.status === 404 ? "Ink log missing" : `Ink fetch failed (${res.status})`);
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength !== bytes) throw new Error("Ink log incomplete");
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== hash) throw new Error("Ink log incomplete");
+  return new Uint8Array(buf);
 }
 
 const REQUEST_TIMEOUT_MS = 90_000;
