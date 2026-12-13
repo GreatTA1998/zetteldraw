@@ -6,17 +6,17 @@ Usage: scripts/pr-loc.py [base] [--check]
   Production: app/src/main, server/src, web/src, shared/*/src, workers/*/src.
   Tests: app/src/test, app/src/androidTest, and test/testdata/fixture paths,
   plus *.test.* and *.spec.*. Lockfiles and generated trees are excluded.
-  --check exits 1 when production net is greater than 5 and the PR body has
-  no loc-ok label and no "LOC waiver" line.
+  --check exits 1 when production net is greater than 5 and no commit in
+  base..HEAD has a trailer line "LOC-OK: reason".
 """
-import json, os, re, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 
 LANG = "Java,Kotlin,TypeScript,JavaScript,CSS"
 SKIP_DIR = "node_modules,dist,build,generated,coverage,.next"
 TEST_PART = {"test", "tests", "__tests__", "testdata", "fixtures", "androidTest"}
 PROD = ("app/src/main", "server/src", "web/src")
 LOCK = re.compile(r"(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|.*\.lock)$")
-WAIVER = re.compile(r"(?im)^\s*(loc-ok|loc waiver)\b")
+WAIVER = re.compile(r"(?im)^LOC-OK:[ \t]+(\S.*)$")
 
 
 def git(*args):
@@ -105,16 +105,9 @@ def measure(base):
     return merge, report
 
 
-def waived():
-    labels = os.environ.get("NETLOC_LABELS", "")
-    body = os.environ.get("NETLOC_BODY", "")
-    ev = os.environ.get("GITHUB_EVENT_PATH")
-    if ev and os.path.isfile(ev):
-        pr = json.load(open(ev, encoding="utf-8")).get("pull_request") or {}
-        labels += "," + ",".join(lb.get("name", "") for lb in pr.get("labels") or [])
-        body = pr.get("body") or body
-    names = {x.strip() for x in labels.split(",") if x.strip()}
-    return "loc-ok" in names or bool(WAIVER.search(body or ""))
+def waived(merge):
+    found = WAIVER.search(git("log", "--format=%B", f"{merge}..HEAD"))
+    return found.group(1).strip() if found else ""
 
 
 def render(base, merge, report):
@@ -144,11 +137,12 @@ def main():
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         open(summary, "a", encoding="utf-8").write("## Net LOC\n\n```\n" + text + "```\n")
-    if check and prod > 5 and not waived():
-        sys.stderr.write(f"production net {prod:+d} is above +5 and the PR has no loc-ok label or LOC waiver\n")
+    reason = waived(merge) if check else ""
+    if check and prod > 5 and not reason:
+        sys.stderr.write(f"production net {prod:+d} is above +5; add commit trailer LOC-OK: reason\n")
         return 1
     if check and prod > 5:
-        print("check: production net above +5, waived")
+        print(f"waiver: LOC-OK: {reason}")
     return 0
 
 
