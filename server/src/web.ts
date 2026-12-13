@@ -6,6 +6,7 @@ import {
   listPages as sharedListPages,
   notebookInkHash as sharedNotebookInkHash,
   placeOfPage as sharedPlaceOfPage,
+  applyNotebookWrite,
   placesOf as sharedPlacesOf,
   type BackupMissing,
   type BackupStatus,
@@ -19,7 +20,7 @@ import { pgSqlRunner } from "./db.js";
 import type { SyncScope } from "./sync.js";
 import { asSharedBlobStore, MissingBlobError, type InkStorage } from "./storage.js";
 import { BadRequest } from "./validate.js";
-import { deletePage, movePage, placeNotebook, reorderPage, undoDelete } from "./structure.js";
+import { deletePage, movePage, reorderPage, undoDelete } from "./structure.js";
 import { ackLostDevice, cancelHandOff, getWriterStatus, handBack, handOff } from "./writer.js";
 
 export type { BackupMissing, BackupStatus, PagePlace, WebNotebook, WebPage, WebPageLink };
@@ -261,28 +262,28 @@ export function registerWebRoutes(
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { parent_id?: unknown; before_id?: unknown } }>(
-    "/web/notebooks/:id/place",
-    async (req) => {
-      const parent = req.body?.parent_id;
-      const before = req.body?.before_id;
-      if (parent !== null && parent !== undefined && typeof parent !== "string") {
-        throw new BadRequest("parent_id must be a notebook id or null");
-      }
-      if (before !== null && before !== undefined && typeof before !== "string") {
-        throw new BadRequest("before_id must be a notebook id or null");
-      }
-      try {
-        return await placeNotebook(pool, scopeOf(req), req.params.id, parent ?? null, before ?? null);
-      } catch (err) {
-        if (err instanceof Error && err.name === "NotFound") throw new NotFound(err.message);
-        if (err instanceof Error && (err.name === "NotLiveWriter" || err.name === "Busy")) throw err;
-        throw new BadRequest(err instanceof Error ? err.message : "Place failed");
-      }
-    },
+  const notebookWrite = (scope: SyncScope, action: string, id: string | null, body: unknown) => {
+    if (!storage) throw new BadRequest("ink storage is required");
+    return applyNotebookWrite(
+      pgSqlRunner(pool),
+      asSharedBlobStore(storage),
+      scope,
+      action,
+      id,
+      body && typeof body === "object" ? (body as Record<string, unknown>) : {},
+    );
+  };
+
+  app.post<{ Body: Record<string, unknown> }>("/web/notebooks", async (req) =>
+    notebookWrite(scopeOf(req), "create", null, req.body),
+  );
+
+  app.post<{ Params: { id: string; action: string }; Body: Record<string, unknown> }>(
+    "/web/notebooks/:id/:action",
+    async (req) => notebookWrite(scopeOf(req), req.params.action, req.params.id, req.body),
   );
 
   app.patch("/web/notebooks/:id", async (_req, reply) =>
-    reply.code(405).send({ error: "read_only", message: "The web companion cannot rename notebooks." }),
+    reply.code(405).send({ error: "read_only", message: "Use the notebook write actions." }),
   );
 }

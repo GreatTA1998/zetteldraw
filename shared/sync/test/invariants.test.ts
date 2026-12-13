@@ -10,8 +10,14 @@ import {
   backupStatus,
   cancelHandOff,
   claimWriter,
+  createNotebook,
+  deleteNotebook,
   deletePage,
   getWriterStatus,
+  listNotebooks,
+  listPages,
+  renameNotebook,
+  setNotebookArchived,
   HANDOFF_MS,
   handBack,
   handOff,
@@ -947,5 +953,63 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(positionBetween(null, null)).toBe("a0");
     expect(positionBetween("a0", "a1")).toBe("a0V");
     expect(positionBetween(null, "a0")).toBe("Zz");
+  });
+
+  it("creates, renames, archives, and deletes a notebook without losing its pages", async () => {
+    const db = new FakePostgres();
+    const r2 = new MemoryR2Store();
+    const PARENT = "aaaa1111-1111-4111-8111-111111111111";
+    const scratch = await makeZdlBlob([], 41, 0);
+    const parentLog = await makeZdlBlob([], 42, 0);
+    await r2.put(scratch.hash, scratch.bytes);
+    await r2.put(parentLog.hash, parentLog.bytes);
+    await claimWriter(db, USER.userId, DEV_A, "GoColor7_2", { now: 1_000 });
+    await push(
+      db,
+      r2,
+      {
+        schema_version: SCHEMA_VERSION,
+        device_id: DEV_A,
+        notebooks: [
+          { id: PARENT, title: "Parent", position: "a0", parent_id: null, archived: false, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        logs: [
+          { id: LOG_1, notebook_id: null, ink_hash: scratch.hash, ink_bytes: scratch.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+          { id: LOG_2, notebook_id: PARENT, ink_hash: parentLog.hash, ink_bytes: parentLog.bytes.byteLength, slice_height: 1420, conflict_of: null, created_at: 1000, updated_at: 1000, deleted_at: null, base_rev: 0 },
+        ],
+        links: [],
+        blobs: {},
+      },
+      USER,
+      1_000,
+    );
+    await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [
+      { id: LOG_1, ink_hash: scratch.hash },
+      { id: LOG_2, ink_hash: parentLog.hash },
+    ], 1_100);
+    await handOff(db, USER.userId, true, { target: "cloud", now: 1_200 });
+
+    await expect(createNotebook(db, r2, USER, "   ", null, 1_250)).rejects.toThrow(/name is required/i);
+    const created = await createNotebook(db, r2, USER, "  Field   notes ", PARENT, 1_300);
+    expect(created.title).toBe("Field notes");
+    expect(created.parent_id).toBe(PARENT);
+    expect(await listPages(db, created.notebook_id, USER, r2, false)).toEqual([]);
+
+    const page = await makeZdlBlob([PAGE_1], 43, 1);
+    await r2.put(page.hash, page.bytes);
+    const childLog = [...db.state.notebook_logs.values()].find((l) => l.notebook_id === created.notebook_id)!;
+    childLog.ink_hash = page.hash;
+    childLog.ink_bytes = page.bytes.byteLength;
+
+    await renameNotebook(db, USER, created.notebook_id, "Field notes 2", 1_400);
+    await setNotebookArchived(db, USER, created.notebook_id, true, 1_500);
+    const listed = await listNotebooks(db, USER, r2);
+    expect(listed.find((n) => n.id === created.notebook_id)).toMatchObject({ title: "Field notes 2", archived: true, parent_id: PARENT });
+
+    const deleted = await deleteNotebook(db, r2, USER, created.notebook_id, 1_600);
+    expect(deleted.moved).toBe(1);
+    expect(db.state.notebooks.get(created.notebook_id)!.deleted_at).toBe(1_600);
+    expect((await listPages(db, "scratchpad", USER, r2, false)).map((p) => p.id)).toEqual([PAGE_1]);
+    expect(await listPages(db, created.notebook_id, USER, r2, false).catch((err: Error) => err.message)).toBe("notebook not found");
   });
 });

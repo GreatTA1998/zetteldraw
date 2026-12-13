@@ -17,6 +17,7 @@ export interface WebNotebook {
   title: string;
   position: string | null;
   parent_id: string | null;
+  archived: boolean;
   page_count: number;
   last_edited_at: number | null;
   updated_at: number | null;
@@ -66,6 +67,7 @@ type NotebookRow = {
   title: string;
   position: string | null;
   parent_id: string | null;
+  archived: boolean;
   updated_at: number;
   rev: number;
 };
@@ -259,6 +261,7 @@ export async function listNotebooks(
       title: "Scratchpad",
       position: null,
       parent_id: null,
+      archived: false,
       page_count: scratch.page_count,
       last_edited_at: scratch.last_edited_at,
       updated_at: null,
@@ -272,6 +275,7 @@ export async function listNotebooks(
         title: n.title,
         position: n.position,
         parent_id: shownParent(tree, n.id),
+        archived: Boolean(n.archived),
         page_count: row.page_count,
         last_edited_at: row.last_edited_at,
         updated_at: Number(n.updated_at),

@@ -522,6 +522,47 @@ export class FakePostgres implements SqlRunner {
       return { rows: [] };
     }
 
+    if (sql.startsWith("UPDATE notebooks SET title = $2")) {
+      const row = st.notebooks.get(String(params[0]));
+      if (row) {
+        row.title = String(params[1]);
+        row.updated_at = Number(params[2]);
+        row.rev = ++st.seq;
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("UPDATE notebooks SET archived = $2")) {
+      const row = st.notebooks.get(String(params[0]));
+      if (row) {
+        row.archived = Boolean(params[1]);
+        row.updated_at = Number(params[2]);
+        row.rev = ++st.seq;
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("UPDATE notebooks SET deleted_at = $2")) {
+      const row = st.notebooks.get(String(params[0]));
+      if (row) {
+        row.deleted_at = Number(params[1]);
+        row.updated_at = Number(params[1]);
+        row.rev = ++st.seq;
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith("UPDATE notebooks SET parent_id = $2, updated_at = $3")) {
+      for (const row of st.notebooks.values()) {
+        if (row.parent_id === String(params[0]) && row.deleted_at === null) {
+          row.parent_id = params[1] == null ? null : String(params[1]);
+          row.updated_at = Number(params[2]);
+          row.rev = ++st.seq;
+        }
+      }
+      return { rows: [] };
+    }
+
     if (sql.startsWith("UPDATE notebooks SET parent_id = $2, position = $3")) {
       const row = st.notebooks.get(String(params[0]));
       if (row) {
@@ -531,6 +572,29 @@ export class FakePostgres implements SqlRunner {
         row.rev = ++st.seq;
       }
       return { rows: [] };
+    }
+
+    if (sql.startsWith("SELECT n.* FROM notebooks n")) {
+      const uid = String(params[0]);
+      const rows = [...st.notebooks.values()]
+        .filter((n) => n.deleted_at === null && this.isOwned(st, "notebooks", n.id, uid))
+        .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id.localeCompare(b.id)))
+        .map((n) => ({ ...n }));
+      return { rows };
+    }
+
+    if (sql.startsWith("SELECT n.id FROM notebooks n WHERE n.id = $2")) {
+      const row = st.notebooks.get(String(params[1]));
+      const uid = String(params[0]);
+      const ok = row && row.deleted_at === null && this.isOwned(st, "notebooks", row.id, uid);
+      return { rows: ok ? [{ id: row.id }] : [] };
+    }
+
+    if (sql.startsWith("SELECT n.id, n.title FROM notebooks n") || sql.startsWith("SELECT n.id, n.archived FROM notebooks n") || sql.startsWith("SELECT n.id, n.parent_id FROM notebooks n")) {
+      const row = st.notebooks.get(String(params[1]));
+      const uid = String(params[0]);
+      if (!row || row.deleted_at !== null || !this.isOwned(st, "notebooks", row.id, uid)) return { rows: [] };
+      return { rows: [{ id: row.id, title: row.title, archived: row.archived, parent_id: row.parent_id ?? null }] };
     }
 
     if (sql.startsWith("SELECT n.id, n.parent_id, n.position FROM notebooks n")) {
@@ -570,6 +634,28 @@ export class FakePostgres implements SqlRunner {
         )
         .map((b) => ({ id: b.id, ink_hash: b.ink_hash! }));
       return { rows };
+    }
+
+    if (sql.startsWith("SELECT DISTINCT ON (l.notebook_id) l.*") || sql.startsWith("SELECT l.* FROM notebook_logs l")) {
+      const uid = String(params[0]);
+      const filterNullNb = sql.includes("l.notebook_id IS NULL");
+      const filterNbId = sql.includes("l.notebook_id = $2") ? String(params[1]) : undefined;
+      const rows = [...st.notebook_logs.values()]
+        .filter(
+          (l) =>
+            l.deleted_at === null &&
+            l.conflict_of === null &&
+            this.isOwned(st, "notebook_logs", l.id, uid) &&
+            (!filterNullNb || l.notebook_id === null) &&
+            (filterNbId === undefined || l.notebook_id === filterNbId),
+        )
+        .sort((a, b) => (b.updated_at - a.updated_at) || (b.rev - a.rev) || a.id.localeCompare(b.id))
+        .map((l) => ({ ...l }));
+      if (sql.startsWith("SELECT DISTINCT ON")) {
+        const seen = new Set<string | null>();
+        return { rows: rows.filter((l) => (seen.has(l.notebook_id) ? false : (seen.add(l.notebook_id), true))) };
+      }
+      return { rows: sql.includes("LIMIT 1") ? rows.slice(0, 1) : rows };
     }
 
     if (sql.startsWith("SELECT l.id, l.ink_hash FROM notebook_logs l") ||
