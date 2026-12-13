@@ -7,7 +7,7 @@ CMD = re.compile(r"(^|[\s;&|])(git\s+push|gh\s+pr\s+create|origin\s+pr\s+create)
 
 
 def report():
-    proc = subprocess.run(["sh", "scripts/pre-pr-loc.sh"], text=True, capture_output=True)
+    proc = subprocess.run(["scripts/pre-pr-loc.sh"], text=True, capture_output=True)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
@@ -22,7 +22,7 @@ def main():
     if EVENT == "stop":
         code, text = report()
         if data.get("status") == "completed" and code:
-            json.dump({"followup_message": "Net LOC check failed. Push stays blocked until the production net is within +5 or a commit has trailer LOC-OK: reason.\n\n" + text}, sys.stdout)
+            json.dump({"followup_message": text}, sys.stdout)
         else:
             json.dump({}, sys.stdout)
         return

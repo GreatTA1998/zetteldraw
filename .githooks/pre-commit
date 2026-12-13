@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+base=""
+up=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+cur=$(git rev-parse --abbrev-ref HEAD)
+if [ -n "$up" ] && [ "${up#origin/}" != "$cur" ]; then
+  base=$up
+fi
+exec "$root/scripts/pre-pr-loc.sh" "$base" --index

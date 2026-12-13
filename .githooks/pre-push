@@ -1,7 +1,22 @@
 #!/bin/sh
 # Installed into .git/hooks/pre-push by scripts/install-loc-hooks.sh.
-# Cursor's hooksPath dispatcher calls that file when pre-push is linked there.
 set -eu
-cat >/dev/null
 root=$(git rev-parse --show-toplevel)
-exec "$root/scripts/pre-pr-loc.sh"
+status=0
+saw=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  saw=1
+  case "$local_sha" in
+    0000000000000000000000000000000000000000) continue ;;
+  esac
+  base=""
+  case "$remote_sha" in
+    0000000000000000000000000000000000000000) ;;
+    *) base=$remote_sha ;;
+  esac
+  "$root/scripts/pre-pr-loc.sh" "$base" "$local_sha" || status=1
+done
+if [ "$saw" -eq 0 ]; then
+  "$root/scripts/pre-pr-loc.sh" || status=1
+fi
+exit "$status"
