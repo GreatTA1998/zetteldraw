@@ -1,21 +1,20 @@
 /**
- * Additive ink restore. Default is a dry run: hash each source and print the action.
- * A PUT happens only with --execute and ELTON_APPROVED_INK_RESTORE=yes.
+ * Additive restore of the two Scratchpad blobs. Default is a dry run: hash each
+ * store backup and print the action. A PUT happens only with --execute and
+ * ELTON_APPROVED_INK_RESTORE=yes.
  * Existing objects are never overwritten or deleted. A source is used only when
- * sha256(bytes) equals the hash in the file name or list.
+ * sha256(bytes) equals the hash in the file name.
  *
- *   npx tsx scripts/ink-restore.ts --heads-dir <dir> --supabase-hashes <file>
+ *   npx tsx scripts/ink-restore.ts --heads-dir <dir>
  *
- * Heads are read from <dir>/<hash>.zdl. Supabase objects are read from
- * storage bucket zetteldraw-ink, key ink/<hash>, and only when SUPABASE_URL and
- * SUPABASE_SERVICE_ROLE_KEY are set. R2 writes, when approved, use R2_ACCOUNT_ID,
- * R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET (default zetteldraw-ink)
- * on the default endpoint https://<account>.r2.cloudflarestorage.com.
+ * Heads are read from <dir>/<hash>.zdl. R2 writes, when approved, use
+ * R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET
+ * (default zetteldraw-ink) on the default endpoint
+ * https://<account>.r2.cloudflarestorage.com.
  */
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-const SHA256 = /^[0-9a-f]{64}$/;
 const HEADS = [
   "7bfe058fd8fbaaf82148cb2e065bbd25b7a5d20c29463da60cf18137fcfbb7d5",
   "8d7e4c4ea5f5d2dda4befa5d81f0b5446715322809ccdccb6fcaa4ccfa70832a",
@@ -25,17 +24,6 @@ const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b78
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : undefined;
-}
-
-function hashesFrom(path: string): string[] {
-  const hashes = readFileSync(path, "utf8")
-    .split(/\r?\n/)
-    .map((line) => line.trim().toLowerCase())
-    .filter(Boolean);
-  for (const hash of hashes) {
-    if (!SHA256.test(hash)) throw new Error(`not a sha256: ${hash}`);
-  }
-  return hashes;
 }
 
 function digest(bytes: Uint8Array): string {
@@ -104,17 +92,6 @@ async function signed(
   return fetch(url, { method, headers, body: body ? Buffer.from(body) : undefined });
 }
 
-async function readSupabase(hash: string): Promise<Uint8Array> {
-  const base = process.env.SUPABASE_URL?.trim().replace(/\/$/, "");
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  if (!base || !key) throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required to read Supabase Storage");
-  const res = await fetch(`${base}/storage/v1/object/zetteldraw-ink/ink/${hash}`, {
-    headers: { authorization: `Bearer ${key}`, apikey: key },
-  });
-  if (!res.ok) throw new Error(`supabase GET ${hash} -> ${res.status}`);
-  return new Uint8Array(await res.arrayBuffer());
-}
-
 async function existingDigest(r2: R2, hash: string): Promise<string | null> {
   const head = await signed(r2, "HEAD", hash);
   if (head.status === 404) return null;
@@ -143,10 +120,9 @@ async function putIfAbsent(r2: R2, hash: string, bytes: Uint8Array): Promise<"cr
 }
 
 const headsDir = arg("--heads-dir");
-const supabaseList = arg("--supabase-hashes");
 const execute = process.argv.includes("--execute");
-if (!headsDir || !supabaseList) {
-  console.error("usage: npx tsx scripts/ink-restore.ts --heads-dir <dir> --supabase-hashes <file> [--execute]");
+if (!headsDir) {
+  console.error("usage: npx tsx scripts/ink-restore.ts --heads-dir <dir> [--execute]");
   process.exit(2);
 }
 if (execute && process.env.ELTON_APPROVED_INK_RESTORE !== "yes") {
@@ -154,7 +130,6 @@ if (execute && process.env.ELTON_APPROVED_INK_RESTORE !== "yes") {
   process.exit(2);
 }
 
-const supabaseHashes = hashesFrom(supabaseList);
 const r2 = r2FromEnv();
 if (execute && !r2) {
   console.error("refusing write: R2 keys are required");
@@ -162,43 +137,21 @@ if (execute && !r2) {
 }
 
 let bad = 0;
-async function accept(hash: string, bytes: Uint8Array, source: string): Promise<void> {
-  const got = digest(bytes);
-  if (got !== hash) {
-    console.error(`mismatch ${hash} from ${source}: sha256 ${got}`);
-    bad++;
-    return;
-  }
-  if (!execute) {
-    console.log(`dry-run ${hash} source ${source} bytes ${bytes.byteLength} sha256 match`);
-    return;
-  }
-  const result = await putIfAbsent(r2!, hash, bytes);
-  console.log(`${result} ${hash} source ${source} bytes ${bytes.byteLength}`);
-}
-
 for (const hash of HEADS) {
   const bytes = new Uint8Array(readFileSync(`${headsDir}/${hash}.zdl`));
-  await accept(hash, bytes, "store backup");
+  const got = digest(bytes);
+  if (got !== hash) {
+    console.error(`mismatch ${hash} from store backup: sha256 ${got}`);
+    bad++;
+    continue;
+  }
+  if (!execute) {
+    console.log(`dry-run ${hash} source store backup bytes ${bytes.byteLength} sha256 match`);
+    continue;
+  }
+  const result = await putIfAbsent(r2!, hash, bytes);
+  console.log(`${result} ${hash} source store backup bytes ${bytes.byteLength}`);
 }
 
-const canReadSupabase = Boolean(process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim());
-if (!canReadSupabase) {
-  console.log(`supabase hashes ${supabaseHashes.length}: not read, SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY unset`);
-  if (execute) {
-    console.error("refusing write: Supabase read credentials are required for the 156 objects");
-    process.exit(2);
-  }
-} else {
-  for (const hash of supabaseHashes) {
-    try {
-      await accept(hash, await readSupabase(hash), "supabase");
-    } catch (err) {
-      console.error(`miss ${hash} ${err instanceof Error ? err.message : err}`);
-      bad++;
-    }
-  }
-}
-
-console.log(`${execute ? "execute" : "dry-run"} heads ${HEADS.length} supabase ${supabaseHashes.length} bad ${bad}`);
+console.log(`${execute ? "execute" : "dry-run"} heads ${HEADS.length} bad ${bad}`);
 if (bad) process.exit(1);

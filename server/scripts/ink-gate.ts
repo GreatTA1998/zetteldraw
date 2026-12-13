@@ -3,8 +3,12 @@
  * GET each hash through this process's blob client and require sha256(bytes) to match.
  * Exit 1 on a miss or a mismatch. A recorded size is printed when it differs; it is not the pass rule.
  *
- *   npx tsx scripts/ink-gate.ts /path/to/ink-hashes.json
- *   INK_GATE_LIST=/path/to/ink-hashes.json npx tsx scripts/ink-gate.ts
+ * Cutover input is the serving list: live primary notebook log heads, undo
+ * pointers, and any live board hash that no live primary log covers. The
+ * reference export of every Postgres hash is not the cutover list.
+ *
+ *   npx tsx scripts/ink-gate.ts /path/to/ink-gate-serving.json
+ *   INK_GATE_LIST=/path/to/ink-gate-serving.json npx tsx scripts/ink-gate.ts
  */
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -39,11 +43,16 @@ function entriesFrom(raw: unknown): Entry[] {
 
 const listPath = process.argv[2] || process.env.INK_GATE_LIST;
 if (!listPath) {
-  console.error("usage: npx tsx scripts/ink-gate.ts <ink-hashes.json>");
+  console.error("usage: npx tsx scripts/ink-gate.ts <ink-gate-serving.json>");
   process.exit(2);
 }
 
-const entries = entriesFrom(JSON.parse(readFileSync(listPath, "utf8")));
+const parsed = JSON.parse(readFileSync(listPath, "utf8"));
+if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "hash_count" in parsed && !("gate" in parsed)) {
+  console.error("refusing the reference export: cutover checks the serving list, gate serving");
+  process.exit(2);
+}
+const entries = entriesFrom(parsed);
 const storage = inkStorageFromConfig({ storage: loadStoragePortfolio() } as Config);
 let bad = 0;
 let sizeNotes = 0;

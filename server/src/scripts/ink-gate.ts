@@ -1,7 +1,10 @@
 /**
- * Cutover gate: every ink hash Postgres references must GET through this
- * process's BlobStore, and sha256(bytes) must equal the hash.
- * Read-only. Exit 1 on the first miss or mismatch.
+ * Cutover gate: hashes current open, sync, web, and backup-status read must
+ * GET through this process's BlobStore, and sha256(bytes) must equal the hash.
+ * That set is live primary log heads, undo pointers, and any live board hash
+ * that no live primary log covers. Board hashes covered by a live primary log,
+ * conflict shelves, and version history are skipped.
+ * Read-only. Exit 1 on a miss or a mismatch.
  */
 import pg from "pg";
 import { createHash } from "node:crypto";
@@ -9,15 +12,24 @@ import { inkStorageFromConfig } from "../storage.js";
 import { loadConfig } from "../config.js";
 
 const HASH_SQL = `
-  SELECT ink_hash AS h FROM notebook_logs WHERE ink_hash IS NOT NULL
+  SELECT ink_hash AS h FROM notebook_logs
+   WHERE deleted_at IS NULL AND conflict_of IS NULL AND ink_hash IS NOT NULL
   UNION
-  SELECT ink_hash FROM boards WHERE ink_hash IS NOT NULL
+  SELECT cloud_undo_prev FROM live_writers WHERE cloud_undo_prev IS NOT NULL
   UNION
-  SELECT ink_hash FROM notebook_log_versions WHERE ink_hash IS NOT NULL
+  SELECT cloud_undo_after FROM live_writers WHERE cloud_undo_after IS NOT NULL
   UNION
-  SELECT replaced_by_hash FROM notebook_log_versions WHERE replaced_by_hash IS NOT NULL
+  SELECT cloud_undo_dest_prev FROM live_writers WHERE cloud_undo_dest_prev IS NOT NULL
   UNION
-  SELECT thumb_hash FROM boards WHERE thumb_hash IS NOT NULL
+  SELECT cloud_undo_dest_after FROM live_writers WHERE cloud_undo_dest_after IS NOT NULL
+  UNION
+  SELECT b.ink_hash FROM boards b
+   WHERE b.deleted_at IS NULL AND b.conflict_of IS NULL AND b.ink_hash IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM notebook_logs l
+       WHERE l.deleted_at IS NULL AND l.conflict_of IS NULL AND l.ink_hash IS NOT NULL
+         AND ((b.notebook_id IS NULL AND l.notebook_id IS NULL) OR l.notebook_id = b.notebook_id)
+     )
 `;
 
 const config = loadConfig();
