@@ -5,6 +5,7 @@ export interface Notebook {
   position: string | null;
   /** Shown parent. A missing or looping stored parent is returned as null. */
   parent_id?: string | null;
+  archived?: boolean;
   /** -1 when the notebook has a Ready log whose page count is not cached yet. */
   page_count: number;
   last_edited_at: number | null;
@@ -156,6 +157,26 @@ export const api = {
     request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {
       method: "POST",
       body: JSON.stringify({ parent_id: parentId, before_id: beforeId }),
+    }),
+  createNotebook: (title: string, parentId: string | null) =>
+    request<{ ok: true; notebook_id: string; title: string }>("/api/zd/notebooks", {
+      method: "POST",
+      body: JSON.stringify({ title, parent_id: parentId }),
+    }),
+  renameNotebook: (notebookId: string, title: string) =>
+    request<{ ok: true; notebook_id: string; title: string }>(`/api/zd/notebooks/${notebookId}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
+  archiveNotebook: (notebookId: string, archived: boolean) =>
+    request<{ ok: true; notebook_id: string; archived: boolean }>(`/api/zd/notebooks/${notebookId}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ archived }),
+    }),
+  deleteNotebook: (notebookId: string) =>
+    request<{ ok: true; notebook_id: string; moved: number }>(`/api/zd/notebooks/${notebookId}/delete`, {
+      method: "POST",
+      body: "{}",
     }),
 };
 

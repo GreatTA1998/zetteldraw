@@ -3,7 +3,6 @@ import {
   deletePage as sharedDeletePage,
   movePage as sharedMovePage,
   NotFound,
-  placeNotebook as sharedPlaceNotebook,
   reorderPage as sharedReorderPage,
   undoDelete as sharedUndoDelete,
   type SyncScope,
@@ -60,15 +59,4 @@ export function movePage(
     now,
     sourceNotebook,
   );
-}
-
-export function placeNotebook(
-  pool: pg.Pool,
-  scope: SyncScope,
-  raw: string,
-  parentId: string | null,
-  beforeId: string | null,
-  now = Date.now(),
-) {
-  return sharedPlaceNotebook(pgSqlRunner(pool), scope, raw, parentId, beforeId, now);
 }

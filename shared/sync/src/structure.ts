@@ -5,11 +5,12 @@
  * to avoid buffering large blobs in Worker isolate RAM.
  */
 
-import { movePageLogs, pageDeleteTear, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
+import { encodeCompact, movePageLogs, PAGE_WIDTH_PX, pageDeleteTear, readSliceIndex, reorderPageLog } from "../../zdl/dist/zdl.js";
 import { requireCloudWriterTx, withUserTryLock } from "./lease.js";
 import { positionBetween } from "./order.js";
-import { isAbove, shownParent } from "./tree.js";
-import { recordLogVersionTx } from "./sync-core.js";
+import { cleanNotebookTitle, isAbove, shownParent } from "./tree.js";
+import { listPages } from "./web-reads.js";
+import { insertOwnedRow, recordLogVersionTx } from "./sync-core.js";
 import {
   BadRequest,
   NotFound,
@@ -505,5 +506,207 @@ export async function placeNotebook(
     );
     await audit(tx, scope.userId, "place_notebook", id, { parent_id: parent, before_id: before }, now);
     return { ok: true, notebook_id: id, parent_id: parent, position };
+  });
+}
+
+function paperSize(bytes: Uint8Array): { pageWidth: number; sliceHeight: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.byteLength < 12) return { pageWidth: PAGE_WIDTH_PX, sliceHeight: 1420 };
+  if (view.getUint8(3) === 2) return { pageWidth: view.getInt32(4), sliceHeight: view.getInt32(8) };
+  return { pageWidth: PAGE_WIDTH_PX, sliceHeight: view.getInt32(4) };
+}
+
+async function bumpWriter(tx: SqlClient, userId: string) {
+  await tx.query(`UPDATE live_writers SET cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1`, [userId]);
+}
+
+/** One notebook write for the web doors. Place stays the existing tree op. */
+export async function applyNotebookWrite(
+  db: SqlRunner,
+  storage: BlobStore,
+  scope: SyncScope,
+  action: string,
+  id: string | null,
+  body: Record<string, unknown>,
+) {
+  if (action === "create") {
+    if (typeof body.title !== "string") throw new BadRequest("title is required");
+    if (body.parent_id != null && typeof body.parent_id !== "string") {
+      throw new BadRequest("parent_id must be a notebook id or null");
+    }
+    return createNotebook(db, storage, scope, body.title, typeof body.parent_id === "string" ? body.parent_id : null);
+  }
+  if (!id) throw new NotFound("notebook not found");
+  if (action === "place") {
+    if (body.parent_id != null && typeof body.parent_id !== "string") {
+      throw new BadRequest("parent_id must be a notebook id or null");
+    }
+    if (body.before_id != null && typeof body.before_id !== "string") {
+      throw new BadRequest("before_id must be a notebook id or null");
+    }
+    return placeNotebook(
+      db,
+      scope,
+      id,
+      typeof body.parent_id === "string" ? body.parent_id : null,
+      typeof body.before_id === "string" ? body.before_id : null,
+    );
+  }
+  if (action === "rename") {
+    if (typeof body.title !== "string") throw new BadRequest("title is required");
+    return renameNotebook(db, scope, id, body.title);
+  }
+  if (action === "archive") {
+    if (typeof body.archived !== "boolean") throw new BadRequest("archived must be true or false");
+    return setNotebookArchived(db, scope, id, body.archived);
+  }
+  if (action === "delete") return deleteNotebook(db, storage, scope, id);
+  throw new NotFound("notebook write not found");
+}
+
+/** Create a notebook and an empty Ready log so the web can list it and move pages into it. */
+export async function createNotebook(
+  db: SqlRunner,
+  storage: BlobStore,
+  scope: SyncScope,
+  title: string,
+  parentId: string | null,
+  now = Date.now(),
+): Promise<{ ok: true; notebook_id: string; title: string; parent_id: string | null }> {
+  if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
+  const clean = cleanNotebookTitle(title);
+  if (!clean) throw new BadRequest("Notebook name is required.");
+  const parent = parentId && UUID.test(parentId) ? parentId.toLowerCase() : null;
+  if (parentId && !parent) throw new BadRequest("parent_id must be a notebook id or null");
+  return withUserTryLock(db, scope, async (tx) => {
+    await requireCloudWriterTx(tx, scope.userId, now);
+    const own = ownedByUserSql("notebooks", "n", 1);
+    const all = await tx.query<{ id: string; parent_id: string | null; position: string }>(
+      `SELECT n.id, n.parent_id, n.position FROM notebooks n WHERE n.deleted_at IS NULL AND ${own} ORDER BY n.position, n.id`,
+      [scope.userId],
+    );
+    if (parent && !all.rows.some((r) => r.id === parent)) throw new NotFound("parent notebook not found");
+    const last = all.rows.reduce<string | null>((pos, row) => (pos == null || row.position > pos ? row.position : pos), null);
+    const id = crypto.randomUUID();
+    const position = positionBetween(last, null);
+    await insertOwnedRow(tx, "notebooks", { id, title: clean, position, parent_id: parent, created_at: now, updated_at: now, deleted_at: null, archived: false }, scope);
+    let size = { pageWidth: PAGE_WIDTH_PX, sliceHeight: 1420 };
+    try {
+      size = paperSize((await logForNotebook(tx, storage, scope.userId, null)).log);
+    } catch (err) {
+      if (!(err instanceof NotFound)) throw err;
+    }
+    const bytes = encodeCompact({ pageWidth: size.pageWidth, sliceHeight: size.sliceHeight, slices: [], strokes: [] });
+    const hash = await sha256Hex(bytes);
+    await storage.put(hash, bytes);
+    const logId = crypto.randomUUID();
+    await insertOwnedRow(tx, "notebook_logs", { id: logId, notebook_id: id, ink_hash: hash, ink_bytes: bytes.byteLength, slice_height: size.sliceHeight, conflict_of: null, created_at: now, updated_at: now, deleted_at: null }, scope);
+    await bumpWriter(tx, scope.userId);
+    await audit(tx, scope.userId, "create_notebook", id, { title: clean, parent_id: parent }, now);
+    return { ok: true, notebook_id: id, title: clean, parent_id: parent };
+  });
+}
+
+export async function renameNotebook(
+  db: SqlRunner,
+  scope: SyncScope,
+  rawNotebookId: string,
+  title: string,
+  now = Date.now(),
+): Promise<{ ok: true; notebook_id: string; title: string }> {
+  if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
+  const id = parseUuid(rawNotebookId, "notebook");
+  const clean = cleanNotebookTitle(title);
+  if (!clean) throw new BadRequest("Notebook name is required.");
+  return withUserTryLock(db, scope, async (tx) => {
+    await requireCloudWriterTx(tx, scope.userId, now);
+    const own = ownedByUserSql("notebooks", "n", 1);
+    const row = (
+      await tx.query<{ id: string; title: string }>(
+        `SELECT n.id, n.title FROM notebooks n WHERE n.id = $2 AND n.deleted_at IS NULL AND ${own}`,
+        [scope.userId, id],
+      )
+    ).rows[0];
+    if (!row) throw new NotFound("notebook not found");
+    if (row.title !== clean) {
+      await tx.query(
+        `UPDATE notebooks SET title = $2, updated_at = $3, rev = nextval('sync_rev') WHERE id = $1`,
+        [id, clean, now],
+      );
+      await bumpWriter(tx, scope.userId);
+      await audit(tx, scope.userId, "rename_notebook", id, { title: clean }, now);
+    }
+    return { ok: true, notebook_id: id, title: clean };
+  });
+}
+
+export async function setNotebookArchived(
+  db: SqlRunner,
+  scope: SyncScope,
+  rawNotebookId: string,
+  archived: boolean,
+  now = Date.now(),
+): Promise<{ ok: true; notebook_id: string; archived: boolean }> {
+  if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
+  const id = parseUuid(rawNotebookId, "notebook");
+  return withUserTryLock(db, scope, async (tx) => {
+    await requireCloudWriterTx(tx, scope.userId, now);
+    const own = ownedByUserSql("notebooks", "n", 1);
+    const row = (
+      await tx.query<{ id: string; archived: boolean }>(
+        `SELECT n.id, n.archived FROM notebooks n WHERE n.id = $2 AND n.deleted_at IS NULL AND ${own}`,
+        [scope.userId, id],
+      )
+    ).rows[0];
+    if (!row) throw new NotFound("notebook not found");
+    if (Boolean(row.archived) !== archived) {
+      await tx.query(
+        `UPDATE notebooks SET archived = $2, updated_at = $3, rev = nextval('sync_rev') WHERE id = $1`,
+        [id, archived, now],
+      );
+      await bumpWriter(tx, scope.userId);
+      await audit(tx, scope.userId, archived ? "archive_notebook" : "unarchive_notebook", id, { archived }, now);
+    }
+    return { ok: true, notebook_id: id, archived };
+  });
+}
+
+/** Return every Ready page to Scratchpad, then tombstone. Refuse the tombstone if any page is still here. */
+export async function deleteNotebook(
+  db: SqlRunner,
+  storage: BlobStore,
+  scope: SyncScope,
+  rawNotebookId: string,
+  now = Date.now(),
+): Promise<{ ok: true; notebook_id: string; moved: number }> {
+  if (scope.kind !== "user") throw new NotLiveWriter("Google sign-in required");
+  const id = parseUuid(rawNotebookId, "notebook");
+  const pages = await listPages(db, id, scope, storage, false);
+  for (const page of pages) {
+    await movePage(db, storage, scope, page.id, "scratchpad", null, now, id);
+  }
+  const left = await listPages(db, id, scope, storage, false);
+  if (left.length > 0) throw new BadRequest("Delete refused: pages were not returned to Scratchpad.");
+  return withUserTryLock(db, scope, async (tx) => {
+    await requireCloudWriterTx(tx, scope.userId, now);
+    const own = ownedByUserSql("notebooks", "n", 1);
+    const row = (
+      await tx.query<{ id: string; parent_id: string | null }>(
+        `SELECT n.id, n.parent_id FROM notebooks n WHERE n.id = $2 AND n.deleted_at IS NULL AND ${own}`,
+        [scope.userId, id],
+      )
+    ).rows[0];
+    if (!row) throw new NotFound("notebook not found");
+    await tx.query(
+      `UPDATE notebooks SET deleted_at = $2, updated_at = $2, rev = nextval('sync_rev') WHERE id = $1`,
+      [id, now],
+    );
+    await tx.query(
+      `UPDATE notebooks SET parent_id = $2, updated_at = $3, rev = nextval('sync_rev') WHERE parent_id = $1 AND deleted_at IS NULL`,
+      [id, row.parent_id, now],
+    );
+    await bumpWriter(tx, scope.userId);
+    await audit(tx, scope.userId, "delete_notebook", id, { moved: pages.length }, now);
+    return { ok: true, notebook_id: id, moved: pages.length };
   });
 }

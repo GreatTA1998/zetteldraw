@@ -3,6 +3,7 @@
 import { AlertCircle, Grid2x2, Grid3x3, Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
+import { NotebookMenu, type MenuMode } from "@/components/notebook-menu";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
@@ -22,7 +23,6 @@ import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Slider } from "@/components/ui/slider";
 import {
   api,
@@ -120,6 +120,15 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
 function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void; canSignOut?: boolean }) {
   const [selectedId, setSelectedId] = usePersistent<string>("zd.notebook", SCRATCHPAD);
   const [columns, setColumns] = usePersistent<number>("zd.columns", 8);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 639px)");
+    const sync = () => setNarrow(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  const shownColumns = narrow ? Math.min(columns, 2) : columns;
   /** Open by index in the current notebook, or by page id while a notebook switch settles. */
   const [viewerTarget, setViewerTarget] = useState<
     { kind: "index"; index: number } | { kind: "page"; pageId: string } | null
@@ -199,7 +208,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   });
   const dragId = useRef<string | null>(null);
   const cloudWriter = writerRes.data?.state === "cloud_live";
-  const [dialog, setDialog] = useState<{ kind: "move"; pageId: string } | { kind: "place" } | null>(null);
+  const [menu, setMenu] = useState<MenuMode | null>(null);
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -326,6 +335,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       if (moved > 0 && movedTo) {
         toast(movedPagesToast(moved, notebooks?.find((n) => n.id === movedTo)?.title ?? "notebook"));
         void mutate((key) => typeof key === "string" && key.includes("/pages"));
+        void notebooksRes.mutate();
       }
     } finally {
       writeGen.current += 1;
@@ -354,23 +364,12 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     return () => window.removeEventListener("beforeunload", onLeave);
   }, []);
 
-  function moveSelected(notebookId: string) {
-    if (dialog?.kind !== "move" || !selected) return;
-    const pageId = dialog.pageId;
-    setDialog(null);
-    enqueue({ kind: "move", pageId, to: notebookId });
-  }
-
-  function placeSelected(parentId: string | null) {
-    if (!selected || selected.kind !== "notebook" || !beginWrite()) return;
-    setDialog(null);
-    void api
-      .placeNotebook(selected.id, parentId, null)
-      .then(() => {
-        void notebooksRes.mutate();
-        toast("Notebook placed");
-      })
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"))
+  function notebookWrite(run: () => Promise<void>, fail: string) {
+    if (!beginWrite()) return;
+    setMenu(null);
+    void run()
+      .then(() => notebooksRes.mutate())
+      .catch((err) => toast.error(err instanceof Error ? err.message : fail))
       .finally(endWrite);
   }
 
@@ -403,7 +402,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     [pages, selected?.id, setSelectedId],
   );
 
-  const libraryEmpty = notebooks !== undefined && notebooks.every((n) => n.page_count === 0);
+  const libraryEmpty = !(pages && pages.length > 0) && notebooks !== undefined && notebooks.every((n) => n.page_count === 0);
   const refreshing = notebooksRes.isValidating || pagesRes.isValidating;
 
   return (
@@ -412,25 +411,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         notebooks={notebooks}
         loadFailed={Boolean(notebooksRes.error && !notebooks)}
         selectedId={selected?.id}
-        onSelect={select}
         onSignOut={canSignOut ? signOut : undefined}
-        onPlace={
-          cloudWriter
-            ? (notebookId, beforeId) => {
-                const moving = notebooks?.find((n) => n.id === notebookId);
-                if (!moving || moving.kind !== "notebook") return;
-                const target = notebooks?.find((n) => n.id === beforeId);
-                void api
-                  .placeNotebook(notebookId, target?.parent_id ?? null, beforeId)
-                  .then(() => {
-                    notebooksRes.mutate();
-                    writerRes.mutate();
-                    toast("Notebook moved");
-                  })
-                  .catch((err) => toast.error(err instanceof Error ? err.message : "Place failed"));
-              }
-            : undefined
-        }
+        onMenu={() => setMenu({ kind: "browse" })}
       />
 
       <div className="flex min-h-0 flex-1 flex-col">
@@ -446,11 +428,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   ? "Source of truth: Hand off open"
                   : "Source of truth: none"}
           </p>
-          {cloudWriter && selected && selected.kind === "notebook" ? (
-            <Button variant="ghost" size="sm" onClick={() => setDialog({ kind: "place" })}>
-              Place under
-            </Button>
-          ) : null}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -505,23 +482,23 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           ) : pagesRes.error && !unauthorized ? (
             <LoadError error={pagesRes.error} onRetry={() => pagesRes.mutate()} />
           ) : !pages ? (
-            <PageGridSkeleton columns={columns} />
+            <PageGridSkeleton columns={shownColumns} />
           ) : libraryEmpty ? (
             <EmptyLibrary />
           ) : pages.length === 0 ? (
             <EmptyNotebook title={selected?.title ?? "this notebook"} />
           ) : (
-            <div className="grid" style={gridStyle(columns)}>
+            <div className="grid" style={gridStyle(shownColumns)}>
               {pages.map((page, i) => (
                 <PageCard
                   key={page.id}
                   page={page}
                   index={i}
                   total={pages.length}
-                  compact={columns >= 10}
+                  compact={shownColumns >= 10}
                   inkUrl={selected ? `/api/zd/notebooks/${selected.id}/ink` : null}
                   onOpen={openAt}
-                  onMove={cloudWriter ? () => setDialog({ kind: "move", pageId: page.id }) : undefined}
+                  onMove={cloudWriter ? () => setMenu({ kind: "move", pageId: page.id }) : undefined}
                   onDelete={
                     cloudWriter
                       ? () => {
@@ -567,40 +544,57 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         </div>
       </div>
 
-      <Dialog
-        open={dialog !== null}
-        onOpenChange={(open) => {
-          if (!open) setDialog(null);
+      <NotebookMenu
+        mode={menu}
+        notebooks={notebooks ?? []}
+        selectedId={selected?.id}
+        writable={cloudWriter}
+        onClose={() => setMenu(null)}
+        onMode={setMenu}
+        onSelect={(id) => {
+          select(id);
+          setMenu(null);
         }}
-      >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{dialog?.kind === "place" ? "Place notebook under" : "Move page to notebook"}</DialogTitle>
-          </DialogHeader>
-          <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
-            {dialog?.kind === "place" ? (
-              <button
-                type="button"
-                className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
-                onClick={() => placeSelected(null)}
-              >
-                Top level
-              </button>
-            ) : null}
-            {pickerRows(notebooks ?? [], selected?.id, dialog?.kind === "move").map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                className="rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
-                style={{ paddingLeft: 8 + n.depth * 16 }}
-                onClick={() => (dialog?.kind === "move" ? moveSelected(n.id) : placeSelected(n.id))}
-              >
-                {n.title}
-              </button>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
+        onMove={(_pageId, notebookId) => {
+          setMenu(null);
+          enqueue({ kind: "move", pageId: _pageId, to: notebookId });
+        }}
+        onPlace={(notebookId, parentId, beforeId) =>
+          notebookWrite(async () => {
+            await api.placeNotebook(notebookId, parentId, beforeId);
+            toast(parentId ? "Notebook placed" : "Notebook moved to top level");
+          }, "Place failed")
+        }
+        onCreate={(title, parentId, movePageId) =>
+          notebookWrite(async () => {
+            const created = await api.createNotebook(title, parentId);
+            toast(`Created ${created.title}`);
+            if (movePageId) enqueue({ kind: "move", pageId: movePageId, to: created.notebook_id });
+            else select(created.notebook_id);
+          }, "Create failed")
+        }
+        onRename={(notebookId, title) =>
+          notebookWrite(async () => {
+            const renamed = await api.renameNotebook(notebookId, title);
+            toast(`Renamed to ${renamed.title}`);
+          }, "Rename failed")
+        }
+        onArchive={(notebookId, archived) =>
+          notebookWrite(async () => {
+            await api.archiveNotebook(notebookId, archived);
+            if (archived && selectedId === notebookId) select(SCRATCHPAD);
+            toast(archived ? "Notebook archived" : "Notebook unarchived");
+          }, "Archive failed")
+        }
+        onDelete={(notebookId) =>
+          notebookWrite(async () => {
+            const deleted = await api.deleteNotebook(notebookId);
+            if (selectedId === notebookId) select(SCRATCHPAD);
+            else void pagesRes.mutate();
+            toast(deleted.moved ? `Notebook deleted. ${deleted.moved} page${deleted.moved === 1 ? "" : "s"} moved to Scratchpad` : "Notebook deleted");
+          }, "Delete failed")
+        }
+      />
 
       <PageViewer
         pages={pages ?? []}
@@ -612,33 +606,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       />
     </div>
   );
-}
-
-function pickerRows(notebooks: Notebook[], currentId: string | undefined, forMove: boolean) {
-  const skip = new Set<string>();
-  if (currentId && forMove) skip.add(currentId);
-  if (currentId && !forMove) {
-    const stack = [currentId];
-    while (stack.length) {
-      const id = stack.pop()!;
-      skip.add(id);
-      for (const n of notebooks) if ((n.parent_id ?? null) === id) stack.push(n.id);
-    }
-  }
-  const rows: { id: string; title: string; depth: number }[] = [];
-  if (forMove) {
-    const scratch = notebooks.find((n) => n.kind === "scratchpad");
-    if (scratch && scratch.id !== currentId) rows.push({ id: scratch.id, title: scratch.title, depth: 0 });
-  }
-  const walk = (parent: string | null, depth: number) => {
-    for (const n of notebooks) {
-      if (n.kind !== "notebook" || (n.parent_id ?? null) !== parent || skip.has(n.id)) continue;
-      rows.push({ id: n.id, title: n.title, depth });
-      walk(n.id, depth + 1);
-    }
-  };
-  walk(null, 0);
-  return rows;
 }
 
 function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
