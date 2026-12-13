@@ -8,6 +8,13 @@ function copyNumbers(value) {
   return out;
 }
 
+function copyInts(value) {
+  if (!value) return null;
+  const out = new Int32Array(value.length);
+  for (let i = 0; i < value.length; i++) out[i] = value[i];
+  return out;
+}
+
 onmessage = async (event) => {
   const t0 = performance.now();
   try {
@@ -16,7 +23,8 @@ onmessage = async (event) => {
       ? incoming
       : incoming instanceof ArrayBuffer
         ? new Uint8Array(incoming)
-        : new Uint8Array(await (await fetch("/engine/scratchpad.zdl")).arrayBuffer());
+        : null;
+    if (!bytes) throw new Error("ink bytes missing");
     self.__zdl = bytes;
     const teavm = await TeaVM.wasmGC.load("/engine/boox.wasm");
     const entry = teavm.exports.main;
@@ -38,16 +46,23 @@ onmessage = async (event) => {
     const count = teavm.exports.pageCount ? teavm.exports.pageCount() : 0;
     for (let i = 0; i < count; i++) pageIds.push(String(teavm.exports.pageId(i)));
     const xy = copyNumbers(self.__pageXY);
-    const counts = copyNumbers(self.__pageCounts);
+    const widths = copyNumbers(self.__pageWidths);
+    const counts = copyInts(self.__pageCounts);
+    const heights = copyInts(self.__pageHeights);
+    const strokeAt = copyInts(self.__pageStrokeAt);
     self.__zdl = null;
+    const buffers = [xy, widths, counts, heights, strokeAt].filter(Boolean).map((item) => item.buffer);
     postMessage({
       ok: true,
       digest: String(self.__digest),
       xy,
+      widths,
       counts,
+      heights,
+      strokeAt,
       pageIds,
       worker_ms: performance.now() - t0,
-    }, xy && counts ? [xy.buffer, counts.buffer] : []);
+    }, buffers);
   } catch (err) {
     postMessage({ ok: false, error: String(err && err.stack || err) });
   }

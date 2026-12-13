@@ -4,8 +4,6 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // The Docker image runs the self-contained server; `next start` (Render, local) needs the default output.
   output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
-  transpilePackages: ["@zetteldraw/zdl"],
-  // Allows Turbopack to follow the file:../shared/zdl symlink from web/ (including Render rootDir=web).
   turbopack: {
     root: path.resolve(process.cwd(), ".."),
   },

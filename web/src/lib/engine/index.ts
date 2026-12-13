@@ -2,7 +2,7 @@ import { CheerpJEngine } from "./cheerpj";
 import { TeaVmEngine } from "./teavm";
 import type { EngineRuntime, PaperEngine } from "./types";
 
-export { acceptPush, movePage } from "./types";
+export { acceptPush, movePage, pageSlice } from "./types";
 export type { EngineRuntime, PageInk, PaperEngine, PushRequest } from "./types";
 
 export function openEngine(runtime: EngineRuntime = "teavm"): PaperEngine {

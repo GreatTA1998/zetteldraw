@@ -4,7 +4,10 @@ export type EngineRuntime = "teavm" | "cheerpj";
 export interface PageInk {
   digest: string;
   xy: Float32Array;
-  counts: Float32Array;
+  widths: Float32Array;
+  counts: Int32Array;
+  heights: Int32Array;
+  strokeAt: Int32Array;
   pageIds: string[];
   replayMs: number;
 }
@@ -40,4 +43,15 @@ export function movePage(ids: string[], pageId: string, toIndex: number): string
   const next = ids.filter((id) => id !== pageId);
   next.splice(toIndex, 0, pageId);
   return next;
+}
+
+/** Stroke range for one slice. The paper order is the page order. */
+export function pageSlice(ink: PageInk, pageId: string): { height: number; from: number; to: number; pointAt: number } | null {
+  const index = ink.pageIds.indexOf(pageId);
+  if (index < 0) return null;
+  const from = ink.strokeAt[index] ?? 0;
+  const to = ink.strokeAt[index + 1] ?? from;
+  let pointAt = 0;
+  for (let s = 0; s < from; s++) pointAt += ink.counts[s] ?? 0;
+  return { height: ink.heights[index] || 1680, from, to, pointAt };
 }

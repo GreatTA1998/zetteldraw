@@ -8,6 +8,7 @@ import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
 import { reorder } from "@/lib/reorder";
+import { acceptPush } from "@/lib/engine";
 import {
   applyOp,
   busy,
@@ -285,6 +286,37 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }
 
   async function send(op: WriteOp) {
+    const writer = await fetcher<WriterStatus>(api.writerKey);
+    const notebookId =
+      op.kind === "move"
+        ? notebookOf(synced.current, op.pageId)
+        : op.kind === "undo"
+          ? synced.current.undo?.notebookId
+          : op.notebookId;
+    if (!notebookId) throw new ApiError(404, "That page was moved.");
+    const baseRev =
+      op.kind === "delete"
+        ? op.page.rev
+        : op.kind === "reorder"
+          ? (op.pages[0]?.rev ?? -1)
+          : op.kind === "undo"
+            ? (synced.current.undo?.pages[0]?.rev ?? -1)
+            : (synced.current.pages[notebookId]?.find((page) => page.id === op.pageId)?.rev ?? -1);
+    const now = await fetcher<PagesResponse>(`${api.pagesKey(notebookId)}?links=0`);
+    const decision = acceptPush({
+      lease: writer.state === "cloud_live" ? "cloud" : "device",
+      baseRev,
+      currentRev: now.pages[0]?.rev ?? (baseRev < 0 ? baseRev : -2),
+    });
+    if (!decision.ok) throw new ApiError(409, decision.reason);
+    if (op.kind === "move") {
+      const destBase = synced.current.pages[op.to]?.[0]?.rev;
+      const destNow = await fetcher<PagesResponse>(`${api.pagesKey(op.to)}?links=0`);
+      const destRev = destNow.pages[0]?.rev;
+      if (destBase != null && destRev != null && destBase !== destRev) {
+        throw new ApiError(409, "Stale base_rev. Reload before pushing.");
+      }
+    }
     if (op.kind === "delete") await api.deletePage(op.page.id, op.notebookId);
     else if (op.kind === "undo") await api.undoDeletePage(op.pageId);
     else if (op.kind === "move") {

@@ -1,44 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  indexOfSliceId,
-  PAGE_WIDTH_PX,
-  replayZdl,
-  strokesForSlice,
-  type PaperStroke,
-  type ZdlPaper,
-  ZdlFormatError,
-} from "@zetteldraw/zdl";
 import { PAGE_ASPECT } from "@/components/page-grid";
+import { openEngine, pageSlice, type PageInk } from "@/lib/engine";
 
-const paperCache = new Map<string, Promise<ZdlPaper>>();
-
-function replayOffThread(bytes: ArrayBuffer): Promise<ZdlPaper> {
-  if (typeof Worker === "undefined") {
-    return Promise.resolve(replayZdl(bytes));
-  }
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("../lib/zdl-replay.worker.ts", import.meta.url));
-    worker.onmessage = (event: MessageEvent<{ ok: boolean; paper?: ZdlPaper; message?: string }>) => {
-      worker.terminate();
-      if (event.data.ok && event.data.paper) resolve(event.data.paper);
-      else reject(new ZdlFormatError(event.data.message ?? "Unreadable ink log"));
-    };
-    worker.onerror = () => {
-      worker.terminate();
-      try {
-        resolve(replayZdl(bytes));
-      } catch (err) {
-        reject(err);
-      }
-    };
-    worker.postMessage(bytes);
-  });
-}
+const PAGE_WIDTH_PX = 1264;
+const paperCache = new Map<string, Promise<PageInk>>();
 
 async function fetchInk(inkUrl: string): Promise<ArrayBuffer> {
-  // no-cache stores the body and revalidates with the ETag, so an unchanged log is a 304.
   const timeout = AbortSignal.timeout(90_000);
   let res: Response;
   try {
@@ -52,11 +21,19 @@ async function fetchInk(inkUrl: string): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 
-export async function loadPaper(inkUrl: string): Promise<ZdlPaper> {
+/** One engine replay per notebook ink URL. Cards share the result. */
+export function loadPaper(inkUrl: string): Promise<PageInk> {
   let job = paperCache.get(inkUrl);
   if (!job) {
     job = fetchInk(inkUrl)
-      .then((bytes) => replayOffThread(bytes))
+      .then(async (bytes) => {
+        const engine = openEngine("teavm");
+        try {
+          return await engine.open(new Uint8Array(bytes));
+        } finally {
+          engine.close();
+        }
+      })
       .catch((err) => {
         paperCache.delete(inkUrl);
         throw err;
@@ -66,33 +43,41 @@ export async function loadPaper(inkUrl: string): Promise<ZdlPaper> {
   return job;
 }
 
-/** Start the Ready log fetch/decode before cards ask to draw. */
 export function prefetchPaper(inkUrl: string): void {
   void loadPaper(inkUrl).catch(() => {});
 }
 
-function drawStrokes(ctx: CanvasRenderingContext2D, strokes: PaperStroke[], scale: number) {
+function drawPage(ctx: CanvasRenderingContext2D, ink: PageInk, pageId: string, scale: number) {
+  const slice = pageSlice(ink, pageId);
+  if (!slice) return 0;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#111111";
   ctx.fillStyle = "#111111";
   const minWidth = 1.1 / scale;
-  for (const stroke of strokes) {
-    const widths = stroke.widths.map((w) => Math.max(w, minWidth));
-    if (stroke.points.length === 1) {
+  let point = slice.pointAt;
+  let strokes = 0;
+  for (let s = slice.from; s < slice.to; s++) {
+    const n = ink.counts[s] ?? 0;
+    if (n <= 0) continue;
+    strokes += 1;
+    const widthAt = (i: number) => Math.max(ink.widths[point + i] ?? minWidth, minWidth);
+    if (n === 1) {
       ctx.beginPath();
-      ctx.arc(stroke.points[0].x, stroke.points[0].y, widths[0] / 2, 0, Math.PI * 2);
+      ctx.arc(ink.xy[point * 2], ink.xy[point * 2 + 1], widthAt(0) / 2, 0, Math.PI * 2);
       ctx.fill();
-      continue;
+    } else {
+      for (let i = 1; i < n; i++) {
+        ctx.lineWidth = (widthAt(i - 1) + widthAt(i)) / 2;
+        ctx.beginPath();
+        ctx.moveTo(ink.xy[(point + i - 1) * 2], ink.xy[(point + i - 1) * 2 + 1]);
+        ctx.lineTo(ink.xy[(point + i) * 2], ink.xy[(point + i) * 2 + 1]);
+        ctx.stroke();
+      }
     }
-    for (let i = 1; i < stroke.points.length; i++) {
-      ctx.lineWidth = (widths[i - 1] + widths[i]) / 2;
-      ctx.beginPath();
-      ctx.moveTo(stroke.points[i - 1].x, stroke.points[i - 1].y);
-      ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
-      ctx.stroke();
-    }
+    point += n;
   }
+  return strokes;
 }
 
 interface Props {
@@ -100,9 +85,7 @@ interface Props {
   pageId: string;
   pageHeight?: number;
   className?: string;
-  /** When true, draw at lower res (neighbor peeks / grid cards). */
   compact?: boolean;
-  /** Hide Loading / Blank labels (grid cards keep chrome quiet). */
   quiet?: boolean;
 }
 
@@ -121,17 +104,15 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
     setStatus("loading");
     setMessage(null);
     loadPaper(inkUrl)
-      .then((paper) => {
+      .then((ink) => {
         if (cancelled) return;
-        const idx = indexOfSliceId(paper, pageId);
-        if (idx < 0) {
+        const slice = pageSlice(ink, pageId);
+        const canvas = canvasRef.current;
+        if (!slice || !canvas) {
           setStatus("blank");
           return;
         }
-        const height = paper.slices[idx].height;
-        const strokes = strokesForSlice(paper, idx);
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+        const height = slice.height || pageHeight;
         const outWidth = compact ? 480 : PAGE_WIDTH_PX;
         const scale = outWidth / PAGE_WIDTH_PX;
         const outHeight = Math.round(height * scale);
@@ -147,14 +128,14 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
         ctx.fillRect(0, 0, outWidth, outHeight);
         ctx.save();
         ctx.scale(scale, scale);
-        drawStrokes(ctx, strokes, scale);
+        const strokes = drawPage(ctx, ink, pageId, scale);
         ctx.restore();
-        setStatus(strokes.length === 0 ? "blank" : "ready");
+        setStatus(strokes === 0 ? "blank" : "ready");
       })
       .catch((err) => {
         if (cancelled) return;
         setStatus("error");
-        setMessage(err instanceof ZdlFormatError ? "Unreadable ink log" : err instanceof Error ? err.message : "Ink failed");
+        setMessage(err instanceof Error ? err.message : "Ink failed");
       });
     return () => {
       cancelled = true;

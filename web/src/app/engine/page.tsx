@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, notebookInkUrl, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
-import { acceptPush, movePage, openEngine, type PageInk } from "@/lib/engine";
+import { acceptPush, movePage, openEngine, pageSlice, type PageInk } from "@/lib/engine";
 
 const EXPECTED = "9bf7914f591ee3306a2e5e194f0c6914f17d04ae536f12f74d29244fe491721a";
 
@@ -87,15 +87,17 @@ export default function EnginePage() {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = "#1b1b1b";
     ctx.lineWidth = 1.2;
-    let at = 0;
-    for (let s = 0; s < paint.counts.length; s++) {
-      const n = paint.counts[s];
+    const slice = pageSlice(paint, paint.pageIds[0] ?? "");
+    if (!slice) return;
+    let point = slice.pointAt;
+    for (let s = slice.from; s < slice.to; s++) {
+      const n = paint.counts[s] ?? 0;
       if (n <= 0) continue;
       ctx.beginPath();
-      ctx.moveTo(paint.xy[at], paint.xy[at + 1]);
-      for (let i = 1; i < n; i++) ctx.lineTo(paint.xy[at + i * 2], paint.xy[at + i * 2 + 1]);
+      ctx.moveTo(paint.xy[point * 2], paint.xy[point * 2 + 1]);
+      for (let i = 1; i < n; i++) ctx.lineTo(paint.xy[(point + i) * 2], paint.xy[(point + i) * 2 + 1]);
       ctx.stroke();
-      at += n * 2;
+      point += n;
     }
   }, [paint]);
 
