@@ -146,6 +146,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const queue = useRef<WriteOp[]>([]);
   const synced = useRef<View>({ pages: {}, undo: null });
   const draining = useRef(false);
+  const holdDelete = useRef(0);
   const refreshMs = viewerTarget !== null || writeBusy ? 0 : REFRESH_MS;
   const notebooksRes = useSWR<NotebooksResponse>(api.notebooksKey, fetcher, {
     refreshInterval: refreshMs,
@@ -320,13 +321,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         ? op.page.rev
         : op.kind === "reorder"
           ? (op.pages[0]?.rev ?? -1)
-          : op.kind === "undo"
-            ? -1
-            : (synced.current.pages[notebookId]?.find((page) => page.id === op.pageId)?.rev ?? -1);
+          : (synced.current.pages[notebookId]?.find((page) => page.id === op.pageId)?.rev ?? -1);
     const now = await loadPages(notebookId, false, false);
     const decision = acceptPush({
       lease: writer.state === "cloud_live" ? "cloud" : "device",
-      baseRev: op.kind === "undo" ? (now.pages[0]?.rev ?? -1) : baseRev,
+      baseRev,
       currentRev: now.pages[0]?.rev ?? (baseRev < 0 ? baseRev : -2),
     });
     if (!decision.ok) throw new ApiError(409, decision.reason);
@@ -340,7 +339,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     }
     const ink = (id: string, log: { rev: number; ink_bytes: number; ink_hash: string }) =>
       readInk(notebookInkUrl(id, log.rev), log.ink_bytes, log.ink_hash);
-    if (op.kind === "undo") await api.undoDeletePage(op.pageId);
+    if (op.kind === "undo") throw new ApiError(409, "Undo is only available before the delete is saved.");
     else if (op.kind === "delete") {
       const source = await ink(op.notebookId, now);
       const next = await rewriteLog(source, "delete", op.page.id, null);
@@ -360,6 +359,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }
 
   async function drain() {
+    window.clearTimeout(holdDelete.current);
     if (draining.current || writing.current) return;
     draining.current = true;
     writing.current = true;
@@ -410,12 +410,31 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }
 
   function enqueue(op: WriteOp) {
+    const held = queue.current.length === 1 && queue.current[0]?.kind === "delete" && !draining.current;
+    if (op.kind === "undo") {
+      if (!held || queue.current[0]?.kind !== "delete" || queue.current[0].page.id !== op.pageId) return;
+      window.clearTimeout(holdDelete.current);
+      queue.current = [];
+      synced.current = { ...synced.current, undo: null };
+      paint();
+      setWriteBusy(false);
+      return;
+    }
+    if (held) {
+      window.clearTimeout(holdDelete.current);
+      void drain().then(() => enqueue(op));
+      return;
+    }
     if (selected && pages && !synced.current.pages[selected.id] && queue.current.length === 0) {
       synced.current = { ...synced.current, pages: { ...synced.current.pages, [selected.id]: pages } };
     }
     queue.current = [...queue.current, op];
     setWriteBusy(true);
     paint();
+    if (op.kind === "delete") {
+      holdDelete.current = window.setTimeout(() => void drain(), 5000);
+      return;
+    }
     void drain();
   }
 
@@ -425,8 +444,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       event.preventDefault();
       event.returnValue = "";
     };
+    const commitHeld = () => {
+      if (queue.current.length) void drain();
+    };
     window.addEventListener("beforeunload", onLeave);
-    return () => window.removeEventListener("beforeunload", onLeave);
+    window.addEventListener("pagehide", commitHeld);
+    return () => {
+      window.removeEventListener("beforeunload", onLeave);
+      window.removeEventListener("pagehide", commitHeld);
+    };
   }, []);
 
   function notebookWrite(run: () => Promise<void>, fail: string) {

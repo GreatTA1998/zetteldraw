@@ -283,6 +283,7 @@ try {
   if (beforeDelete < 1) throw new Error("delete needs a page left on the source");
   await evalJs(`document.querySelector('button[aria-label="Delete page 1"]')?.click()`);
   await cardsBecome(beforeDelete - 1, "delete pending");
+  same("delete held the log", afterMove.source.digest, (await ink(source.id)).digest);
   await clickText("Undo");
   await cardsBecome(idsOf(afterMove.source.digest).length, "undo restored the page");
   await saved();
