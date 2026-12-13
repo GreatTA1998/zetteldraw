@@ -46,6 +46,11 @@ public final class PageDigest {
         long t0 = System.nanoTime();
         NotebookPaper paper = NotebookPaper.replay(bytes);
         long replayNs = System.nanoTime() - t0;
+        return digestPaper(paper, bytes.length, readNs, replayNs);
+    }
+
+    /** Hash an already replayed paper. Does not replay again. */
+    public static String digestPaper(NotebookPaper paper, int byteCount, long readNs, long replayNs) throws Exception {
         if (paper.sliceCount() < 1) {
             throw new IllegalStateException("log has no pages");
         }
@@ -70,7 +75,7 @@ public final class PageDigest {
             hex.append(Character.forDigit((b >> 4) & 0xf, 16));
             hex.append(Character.forDigit(b & 0xf, 16));
         }
-        return "bytes=" + bytes.length
+        return "bytes=" + byteCount
                 + "\nslices=" + paper.sliceCount()
                 + "\nstrokes=" + paper.strokes().size()
                 + "\npage1_id=" + paper.sliceId(0)

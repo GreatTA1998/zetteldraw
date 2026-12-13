@@ -16,6 +16,8 @@ javac --release 17 -d "$out/classes" \
   "$root/app/src/main/java/com/zetteldraw/penpoc/data/InkFileStore.java" \
   "$root/app/src/main/java/com/zetteldraw/penpoc/InkRenderer.java" \
   "$root/app/src/main/java/com/zetteldraw/penpoc/data/NotebookPaper.java" \
-  "$poc/src/PageDigest.java"
+  "$poc/src/PageDigest.java" \
+  "$poc/src/PagePaint.java" \
+  "$poc/src/HeapProbe.java"
 ( cd "$out/classes" && jar cf "$out/engine.jar" . )
 echo "jar_bytes=$(wc -c < "$out/engine.jar")"

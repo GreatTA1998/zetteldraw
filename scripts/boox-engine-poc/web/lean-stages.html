@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Boox engine lean heap stages</title>
+  <script src="https://cjrtnc.leaningtech.com/5.0/loader.js"></script>
+</head>
+<body>
+<pre id="status">starting</pre>
+<script type="module">
+  const status = document.getElementById("status");
+  const file = new URLSearchParams(location.search).get("file") || "/scripts/boox-engine-poc/local/scratchpad.zdl";
+  const lines = [];
+  const say = (line) => { lines.push(line); status.textContent = lines.join("\n"); };
+  const heap = () => performance.memory ? performance.memory.usedJSHeapSize : -1;
+  let peak = 0;
+  const sample = () => { peak = Math.max(peak, heap()); };
+  const timer = setInterval(sample, 20);
+  const mark = async (name, PagePaint) => {
+    sample();
+    say(name + "_before_gc=" + heap());
+    if (typeof gc === "function") gc();
+    sample();
+    say(name + "_after_gc=" + heap());
+    if (PagePaint) say(name + "_" + String(await PagePaint.javaHeap()).trim());
+  };
+  const t0 = performance.now();
+  try {
+    await mark("blank");
+    await cheerpjInit({ version: 17, status: "none" });
+    await mark("init");
+    const lib = await cheerpjRunLibrary("/app/scripts/boox-engine-poc/build/engine.jar");
+    const PagePaint = await lib.com.zetteldraw.poc.PagePaint;
+    await mark("library", PagePaint);
+    const tRead = performance.now();
+    const n = await PagePaint.read("/app" + file);
+    const readMs = performance.now() - tRead;
+    say("read_bytes=" + n);
+    say("read_ms=" + readMs.toFixed(1));
+    await mark("read", PagePaint);
+    const text = await PagePaint.replayHeld(readMs * 1e6);
+    say(String(text).trim());
+    await mark("replay", PagePaint);
+    await PagePaint.pack();
+    await mark("pack", PagePaint);
+    await PagePaint.dropPaper();
+    await mark("dropped", PagePaint);
+    await mark("dropped_again", PagePaint);
+    await PagePaint.release();
+    await mark("released", PagePaint);
+    clearInterval(timer);
+    say("peak_js_heap=" + peak);
+    say("stage_ms=" + (performance.now() - t0).toFixed(1));
+    say("DONE");
+  } catch (err) {
+    clearInterval(timer);
+    let detail = "fail";
+    try { detail = err && err.toString ? await err.toString() : ""; } catch {}
+    say("FAIL " + detail);
+    say("DONE");
+  }
+</script>
+</body>
+</html>
