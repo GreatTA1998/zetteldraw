@@ -48,12 +48,14 @@ export function movePage(ids: string[], pageId: string, toIndex: number): string
 }
 
 /** Stroke range for one slice. The paper order is the page order. */
-export function pageSlice(ink: PageInk, pageId: string): { height: number; from: number; to: number; pointAt: number } | null {
+export function pageSlice(ink: PageInk, pageId: string): { height: number; origin: number; from: number; to: number; pointAt: number } | null {
   const index = ink.pageIds.indexOf(pageId);
   if (index < 0) return null;
   const from = ink.strokeAt[index] ?? 0;
   const to = ink.strokeAt[index + 1] ?? from;
   let pointAt = 0;
   for (let s = 0; s < from; s++) pointAt += ink.counts[s] ?? 0;
-  return { height: ink.heights[index] || 1680, from, to, pointAt };
+  let origin = 0;
+  for (let i = 0; i < index; i++) origin += ink.heights[i] || 0;
+  return { height: ink.heights[index] || 1680, origin, from, to, pointAt };
 }

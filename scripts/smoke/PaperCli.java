@@ -23,6 +23,18 @@ public final class PaperCli {
             System.out.println(paper.pageWidth + " " + paper.sliceHeight);
             return;
         }
+        if ("pages".equals(op)) {
+            int want = Integer.parseInt(args[2]);
+            while (paper.sliceCount() < want) paper.appendBlankPage();
+            int last = paper.sliceCount() - 1;
+            float y = paper.origin(last) + 80f;
+            ArrayList<TouchPoint> points = new ArrayList<>();
+            points.add(new TouchPoint(40, y, 0.5f, 1f, 0, 0, 1));
+            points.add(new TouchPoint(180, y + 40f, 0.7f, 1f, 0, 0, 2));
+            paper.appendStroke(InkRenderer.strokeWithWidths("smoke-later-page", points, new float[] {5.91f, 5.91f}, 0xff000000));
+            Files.write(Path.of(args[3]), paper.bytes());
+            return;
+        }
         if ("seed".equals(op)) {
             ArrayList<TouchPoint> points = new ArrayList<>();
             points.add(new TouchPoint(40, 80, 0.5f, 1f, 0, 0, 1));

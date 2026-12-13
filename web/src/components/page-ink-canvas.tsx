@@ -54,9 +54,10 @@ function drawPage(ctx: CanvasRenderingContext2D, ink: PageInk, pageId: string, s
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#111111";
   ctx.fillStyle = "#111111";
-  const minWidth = 1.1 / scale;
+    const minWidth = 1.1 / scale;
   let point = slice.pointAt;
   let strokes = 0;
+  const yAt = (i: number) => ink.xy[(point + i) * 2 + 1] - slice.origin;
   for (let s = slice.from; s < slice.to; s++) {
     const n = ink.counts[s] ?? 0;
     if (n <= 0) continue;
@@ -64,14 +65,14 @@ function drawPage(ctx: CanvasRenderingContext2D, ink: PageInk, pageId: string, s
     const widthAt = (i: number) => Math.max(ink.widths[point + i] ?? minWidth, minWidth);
     if (n === 1) {
       ctx.beginPath();
-      ctx.arc(ink.xy[point * 2], ink.xy[point * 2 + 1], widthAt(0) / 2, 0, Math.PI * 2);
+      ctx.arc(ink.xy[point * 2], yAt(0), widthAt(0) / 2, 0, Math.PI * 2);
       ctx.fill();
     } else {
       for (let i = 1; i < n; i++) {
         ctx.lineWidth = (widthAt(i - 1) + widthAt(i)) / 2;
         ctx.beginPath();
-        ctx.moveTo(ink.xy[(point + i - 1) * 2], ink.xy[(point + i - 1) * 2 + 1]);
-        ctx.lineTo(ink.xy[(point + i) * 2], ink.xy[(point + i) * 2 + 1]);
+        ctx.moveTo(ink.xy[(point + i - 1) * 2], yAt(i - 1));
+        ctx.lineTo(ink.xy[(point + i) * 2], yAt(i));
         ctx.stroke();
       }
     }

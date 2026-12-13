@@ -348,6 +348,31 @@ async function main() {
       restoreLog(host.id, hash, bytes, rev);
     }
   });
+  await step("page grid", async () => {
+    const base = await meta(host.id);
+    try {
+      const input = join(paperDir, "pages-in.zdl");
+      const output = join(paperDir, "pages-out.zdl");
+      writeFileSync(input, await inkBytes(host.id, base.rev));
+      paper(["pages", input, "4", output]);
+      const ids = pageIds(readBytes(output));
+      if (ids.length < 4) throw new Error(`seeded ${ids.length} pages`);
+      if (strokeCount(readBytes(output), ids[ids.length - 1]) < 1) throw new Error("last page has no strokes");
+      await commit(host.id, new Uint8Array(readBytes(output)), base);
+      execFileSync("node", [join(dirname(fileURLToPath(import.meta.url)), "pages.mjs")], {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          ZD_SMOKE_ORIGIN: origin,
+          ZD_SMOKE_COOKIE: `zd_token=${token}`,
+          ZD_SMOKE_NOTEBOOK: host.id,
+          ZD_SMOKE_PAGES: String(ids.length),
+        },
+      });
+    } finally {
+      restoreLog(host.id, base.ink_hash, base.ink_bytes, base.rev);
+    }
+  });
   await movePage(dest.id, host.id, page.id).catch(() => {});
   await call(`pages/${page.id}/undo`, {}).catch(() => {});
   await call(`notebooks/${dest.id}/rename`, { title: title(1) }).catch(() => {});

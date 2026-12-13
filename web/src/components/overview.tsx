@@ -472,13 +472,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           <p className="mr-auto truncate text-xs text-muted-foreground">
             {writeBusy ? "Saving" : "Saved"}
             {" · "}
-            {cloudWriter || (writerRes.data?.state === "handoff_open" && writerRes.data.writer_kind === "cloud")
-              ? "Source of truth: Cloud"
-              : writerRes.data?.state === "live"
-                ? `Source of truth: ${writerRes.data.device_label || "Boox"}`
-                : writerRes.data?.state === "handoff_open"
-                  ? "Source of truth: Hand off open"
-                  : "Source of truth: none"}
+            {libraryStatus(writerRes.data, backupRes.data)}
           </p>
           <Button
             variant="ghost"
@@ -505,30 +499,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         </header>
 
         <div className="flex-1 overflow-y-auto bg-muted/40 p-2 sm:p-3">
-          {backupRes.data ? (
-            <Alert
-              variant={backupRes.data.ready_for_device_restore ? "default" : "destructive"}
-              className="mb-3"
-            >
-              <AlertCircle />
-              <AlertTitle>
-                {backupRes.data.ready_for_device_restore
-                  ? "Cloud backup ready for a fresh device restore"
-                  : "Cloud backup incomplete — do not uninstall the Boox"}
-              </AlertTitle>
-              <AlertDescription>
-                {backupRes.data.note}{" "}
-                {backupRes.data.logs_with_ink} notebook log(s),{" "}
-                {backupRes.data.boards_with_ink} uncovered page blob(s)
-                {backupRes.data.missing.length > 0
-                  ? `; ${backupRes.data.missing.length} missing from storage.`
-                  : "."}{" "}
-                Restore contract: cloud seeds the new Boox once, then that device is the live
-                source of truth (offline drawing wins). Seeing page titles alone is not enough
-                for a Play cutover.
-              </AlertDescription>
-            </Alert>
-          ) : null}
           {notebooksRes.error && !unauthorized ? (
             <LoadError error={notebooksRes.error} onRetry={() => refreshAll()} />
           ) : pagesRes.error && !unauthorized ? (
@@ -697,6 +667,23 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   );
 }
 
+function libraryStatus(writer: WriterStatus | undefined, backup: BackupStatus | undefined): string {
+  if (!writer) return "Source of truth: none";
+  const name = writer.device_label || "Boox";
+  if (writer.state === "cloud_live") return "Cloud is the source of truth. Devices stay read-only until Hand back.";
+  if (writer.state === "handoff_open" && writer.writer_kind === "cloud") {
+    return "Hand back is open. Cloud stays the source of truth until a Boox claims.";
+  }
+  if (writer.state === "handoff_open") return "Hand off is open. The Boox stays the source of truth until the cloud claims.";
+  if (writer.transfer_prepared) return `${name} is the source of truth. Transfer is prepared. Hand off to make the cloud the writer.`;
+  if (writer.lost_device_ack) return `${name} is the source of truth. Lost-device ceremony is confirmed. Hand off when the backup is ready.`;
+  if (writer.state === "live") {
+    if (backup && !backup.ready_for_device_restore) return `${name} is the source of truth. Cloud backup is incomplete. Do not uninstall the Boox.`;
+    return `${name} is the source of truth. Cloud is a backup.`;
+  }
+  return "No live writer yet.";
+}
+
 function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   return (
     <Alert variant="destructive" className="mx-auto max-w-lg bg-background">
@@ -721,7 +708,7 @@ function EmptyNotebook({ title }: { title: string }) {
         ))}
       </div>
       <h2 className="font-medium">No pages in {title} yet</h2>
-      <p className="mt-1 text-sm text-muted-foreground">Write in it on the Boox — this site is read-only.</p>
+      <p className="mt-1 text-sm text-muted-foreground">Add pages by writing in it on the Boox.</p>
     </div>
   );
 }

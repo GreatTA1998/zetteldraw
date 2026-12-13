@@ -121,9 +121,9 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
               {footerHint(data)}
             </span>
           )}
-          {(data?.state === "live" || (data?.state === "handoff_open" && data.writer_kind !== "cloud")) && (
+          {((data?.state === "live" && data.can_hand_off) || (data?.state === "handoff_open" && data.writer_kind !== "cloud")) && (
             <Button
-              disabled={(data.state === "live" && !data.can_hand_off) || busy !== null}
+              disabled={busy !== null}
               onClick={() => run("hand-off")}
             >
               {busy === "hand-off"
@@ -285,7 +285,11 @@ function StatusBlock({ status }: { status: WriterStatus }) {
         <p className="mt-1 text-xs text-muted-foreground">
           Last seen {relative(status.last_seen_at)}
           {status.device_id ? ` · ${status.device_id.slice(0, 8)}…` : ""}
-          {status.backup_ready ? " · backup ready" : " · backup not ready"}
+          {status.state === "live" && !status.transfer_prepared && !status.lost_device_ack
+            ? " · cloud is a backup"
+            : status.backup_ready
+              ? " · backup ready"
+              : " · backup not ready"}
           {status.transfer_prepared ? " · prepared" : ""}
           {status.lost_device_ack ? " · lost-device ack" : ""}
         </p>
