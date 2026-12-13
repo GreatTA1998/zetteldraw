@@ -109,15 +109,19 @@ try {
   await openNotebook(sourceId);
   for (let i = 0; i < 40 && (await cards()) < before.source.ids.length; i++) await sleep(250);
   const sourceCards = await cards();
-  await evalJs(`document.querySelector('button[aria-label="Move page 1"]')?.click()`);
-  await sleep(200);
-  const picked = await evalJs(`(() => {
-    const row = document.getElementById(${JSON.stringify("notebook-row-")} + ${JSON.stringify(destId)});
-    if (!row) return "missing";
-    row.click();
-    return "row";
-  })()`);
-  if (picked !== "row") throw new Error("destination row missing");
+  let picked = "missing";
+  for (let i = 0; i < 40 && picked !== "row"; i++) {
+    picked = await evalJs(`(() => {
+      const move = document.querySelector('button[aria-label="Move page 1"]');
+      if (!document.body.innerText.includes("Move page to notebook")) { move?.click(); return "waiting"; }
+      const row = document.getElementById(${JSON.stringify("notebook-row-")} + ${JSON.stringify(destId)});
+      if (!row) return "waiting";
+      row.click();
+      return "row";
+    })()`);
+    if (picked !== "row") await sleep(250);
+  }
+  if (picked !== "row") throw new Error("destination row missing: " + (await evalJs(`document.body.innerText.slice(0, 240)`)));
   await sleep(400);
   const afterMove = await cards();
   if (afterMove !== sourceCards - 1) throw new Error(`source still shows ${afterMove} pages`);
