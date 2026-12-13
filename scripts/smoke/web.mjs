@@ -3,11 +3,12 @@
 // then create, rename, place, archive, page move, reorder, delete, and undo.
 // Exits 1 on any failure. Reads SESSION_SECRET and DATABASE_URL from the
 // environment, or from ZD_SESSION_SECRET_FILE and ZD_DATABASE_URL_FILE.
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { encodeCompact, indexOfSliceId, PAGE_WIDTH_PX, replayZdl, strokesForSlice } from "../../shared/zdl/dist/zdl.js";
 
 const OWNER = "staging-throwaway-gate0-20261213";
 const OTHER = "107887656487385459243";
@@ -27,6 +28,10 @@ function envValue(name, fileName) {
 const secret = envValue("SESSION_SECRET", "ZD_SESSION_SECRET_FILE").replace(/^SESSION_SECRET=/, "");
 const database = process.env.DATABASE_URL_POOLER || process.env.DATABASE_URL || envValue("DATABASE_URL", "ZD_DATABASE_URL_FILE");
 const origin = process.env.ZD_SMOKE_ORIGIN || "https://zetteldraw.com";
+const inkEnv = Object.fromEntries(readFileSync(process.env.ZD_INK_ENV_FILE || "/cursor/stores/self/internal/cloudflare-ink.env", "utf8").split("\n").filter((line) => line.includes("=")).map((line) => {
+  const cut = line.indexOf("=");
+  return [line.slice(0, cut), line.slice(cut + 1).trim()];
+}));
 const payload = Buffer.from(JSON.stringify({ sub: OWNER, email: null, exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
 const token = `zd1.${payload}.${Buffer.from(createHmac("sha256", secret).update(payload).digest()).toString("base64url")}`;
 
@@ -36,6 +41,54 @@ function sql(query) {
   } catch (err) {
     throw new Error(`database query failed: ${String(err.stderr || err.message).replaceAll(database, "database").slice(0, 240)}`);
   }
+}
+
+async function inkBytes(notebookId, rev) {
+  const res = await fetch(`${origin}/api/zd/notebooks/${notebookId}/ink${rev == null ? "" : `?v=${rev}`}`, {
+    headers: { cookie: `zd_token=${token}` },
+  });
+  if (!res.ok) throw new Error(`ink ${notebookId} ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+function strokeCount(bytes, pageId) {
+  const paper = replayZdl(bytes);
+  const index = indexOfSliceId(paper, pageId);
+  return index < 0 ? 0 : strokesForSlice(paper, index).length;
+}
+
+async function putStrokeLog(notebookId, pageIds, sliceHeight) {
+  const stroke = {
+    id: "smoke-stroke",
+    points: [
+      { x: 40, y: 80, pressure: 0.5, size: 1, tiltX: 0, tiltY: 0, t: 1 },
+      { x: 180, y: 120, pressure: 0.7, size: 1, tiltX: 0, tiltY: 0, t: 2 },
+    ],
+    widths: [5.91, 5.91],
+    color: 0xff000000,
+    bounds: { left: 36, top: 76, right: 184, bottom: 124 },
+    maxWidth: 5.91,
+  };
+  const bytes = encodeCompact({
+    pageWidth: PAGE_WIDTH_PX,
+    sliceHeight,
+    slices: pageIds.map((id) => ({ id, height: sliceHeight })),
+    strokes: [stroke],
+  });
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const put = await fetch(`${inkEnv.INK_WORKER_URL.replace(/\/$/, "")}/ink/${hash}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${inkEnv.INK_TOKEN}`, "content-type": "application/octet-stream" },
+    body: bytes,
+  });
+  if (put.status !== 201 && put.status !== 204) throw new Error(`ink put ${put.status}`);
+  const updated = sql(`update notebook_logs l set ink_hash='${hash}', ink_bytes=${bytes.byteLength}, rev=nextval('sync_rev'), updated_at=${Date.now()} from row_owners o where o.table_name='notebooks' and o.row_id=l.notebook_id and o.user_id='${OWNER}' and l.notebook_id='${notebookId}' and l.deleted_at is null returning l.id`);
+  if (!updated) throw new Error("stroke log did not update the throwaway notebook");
+  return hash;
+}
+
+function restoreLog(notebookId, hash, bytes, rev) {
+  sql(`update notebook_logs l set ink_hash='${hash}', ink_bytes=${bytes}, rev=nextval('sync_rev'), updated_at=${Date.now()} from row_owners o where o.table_name='notebooks' and o.row_id=l.notebook_id and o.user_id='${OWNER}' and l.notebook_id='${notebookId}' and l.deleted_at is null`);
 }
 
 async function call(path, body) {
@@ -172,6 +225,28 @@ async function main() {
     const listed = await list();
     if (!listed.some((row) => row.id === created.notebook_id)) throw new Error("created notebook missing from the list");
     await call(`notebooks/${created.notebook_id}/delete`, {});
+  });
+  await step("create move ink", async () => {
+    const log = sql(`select l.ink_hash||' '||l.ink_bytes||' '||l.rev||' '||l.slice_height from notebook_logs l join row_owners o on o.table_name='notebooks' and o.row_id=l.notebook_id where o.user_id='${OWNER}' and l.notebook_id='${host.id}' and l.deleted_at is null`);
+    const [hash, bytes, rev, sliceHeight] = log.split(" ");
+    if (!hash) throw new Error("throwaway notebook log missing");
+    try {
+      await putStrokeLog(host.id, pages.map((row) => row.id), Number(sliceHeight));
+      if (strokeCount(await inkBytes(host.id), page.id) < 1) throw new Error("seeded page has no strokes");
+      const created = await call("notebooks", { title: "smoke-ink-dest", parent_id: null });
+      const empty = await inkBytes(created.notebook_id);
+      if (strokeCount(empty, page.id) !== 0) throw new Error("new notebook already has the page");
+      const moved = await call(`pages/${page.id}/move`, { notebook_id: created.notebook_id, before_id: null, source_notebook_id: host.id });
+      if (moved.notebook_id !== created.notebook_id) throw new Error("ink move did not land");
+      const destPages = (await call(`notebooks/${created.notebook_id}/pages`)).pages;
+      const destRev = destPages.find((row) => row.id === page.id)?.rev;
+      if (destRev == null) throw new Error("moved page missing from the new notebook");
+      if (strokeCount(await inkBytes(created.notebook_id, destRev), page.id) < 1) throw new Error("moved page ink has no strokes");
+      await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: created.notebook_id });
+      await call(`notebooks/${created.notebook_id}/delete`, {});
+    } finally {
+      restoreLog(host.id, hash, bytes, rev);
+    }
   });
   await call(`pages/${page.id}/move`, { notebook_id: host.id, before_id: null, source_notebook_id: dest.id }).catch(() => {});
   await call(`pages/${page.id}/undo`, {}).catch(() => {});
