@@ -613,7 +613,7 @@ public final class InkSheetStore {
     }
 
     /**
-     * Identity of the log Compact &amp; back-up read: length + sha256 (so the
+     * Identity of the log Compact read: length + sha256 (so the
      * re-check copies nothing), the paper generation, and whether it was the
      * open Ready paper or the disk file. {@link #swapCompactedLog} refuses
      * unless the live log is still exactly this.

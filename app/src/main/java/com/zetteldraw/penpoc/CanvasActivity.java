@@ -31,7 +31,6 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.format.DateUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.StyleSpan;
 import android.util.TypedValue;
@@ -66,7 +65,6 @@ import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
 import com.zetteldraw.penpoc.nav.CollectionNav;
 import com.zetteldraw.penpoc.nav.CollectionOpen;
-import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
 import com.zetteldraw.penpoc.sync.PrepareGate;
 import com.zetteldraw.penpoc.sync.PrepareOutcome;
@@ -117,7 +115,7 @@ public final class CanvasActivity extends Activity {
     private FrameLayout drawingArea;
     /** In-window menu or form (Move, notebook menu, name, delete confirm). */
     private FrameLayout overlay;
-    /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
+    /** Blocks double-tap Prepare transfer / Compact while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
     private final AtomicBoolean prepareCancel = new AtomicBoolean(false);
     /** Prepare dialog stays up until Close or Cancel finishes; scrim taps do nothing. */
@@ -2841,16 +2839,13 @@ public final class CanvasActivity extends Activity {
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
-        Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
+        Button compact = tinyButton(getString(R.string.settings_compact), 16);
         styleButton(compact, true);
         compact.setBackground(inkBox(6, 2, 0xFF707070)); // mid grey; #3A3A3A≈black on Kaleido
         compact.setTextColor(0xFFF4F4F0);
         compact.setPadding(dp(12), dp(12), dp(12), dp(12));
-        TextView lastBackup = panelText(lastBackupLabel(), 12);
-        lastBackup.setTextColor(0xFF666666);
-        onTap(compact, v -> startCompactBackup(compact, statusLine, lastBackup));
+        onTap(compact, v -> startCompact(compact, statusLine));
         addSettingsAction(box, compact, dp(10));
-        addSettingsAction(box, lastBackup, dp(6));
         addSettingsAction(box, statusLine, dp(6));
 
         com.zetteldraw.penpoc.data.SyncStore syncStore = ZettelData.repository(this);
@@ -2885,7 +2880,7 @@ public final class CanvasActivity extends Activity {
             statusLine.setVisibility(View.VISIBLE);
             statusLine.setText(R.string.settings_sign_in_expired);
         } else {
-            // Same status line as Prepare progress; quiet like last back-up.
+            // Same status line as Prepare progress.
             String prepareLine = PrepareOutcome.line(this,
                     ZettelData.repository(this).maxOutboxQueuedAt(),
                     writerBlock.isEmpty());
@@ -3584,7 +3579,7 @@ public final class CanvasActivity extends Activity {
         prepareDialogAction.setText(R.string.settings_prepare_close);
     }
 
-    private void startCompactBackup(Button button, TextView statusLine, TextView lastBackup) {
+    private void startCompact(Button button, TextView statusLine) {
         if (!compactInFlight.compareAndSet(false, true)) {
             return;
         }
@@ -3594,39 +3589,24 @@ public final class CanvasActivity extends Activity {
         button.setAlpha(0.35f);
         statusLine.setVisibility(View.VISIBLE);
         statusLine.setText(R.string.settings_compact_working);
-        String deviceId = SyncConfig.load(this).deviceId();
         Thread work = new Thread(() -> {
             String result;
-            boolean ok = false;
             try {
-                CloudBackup cloud = CloudBackup.load();
-                if (cloud == null) {
-                    result = getString(R.string.settings_compact_not_configured);
-                } else {
-                    String time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
-                            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
-                    InkCompaction.Report r = ZettelData.repository(this).compactAndBackUp(
-                            cloud, deviceId + "/" + time,
-                            msg -> settingsProgress(statusLine, generation, msg));
-                    ok = r.backedUp > 0;
-                    if (ok) {
-                        SyncConfig.markCompactBackupAt(CanvasActivity.this, System.currentTimeMillis());
-                    }
-                    int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
-                    StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
-                            InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, r.backedUp, r.total));
-                    for (String problem : r.problems) {
-                        text.append('\n').append(problem);
-                    }
-                    result = text.toString();
+                InkCompaction.Report r = ZettelData.repository(this).compact(
+                        msg -> settingsProgress(statusLine, generation, msg));
+                int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
+                StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
+                        InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct));
+                for (String problem : r.problems) {
+                    text.append('\n').append(problem);
                 }
+                result = text.toString();
             } catch (Throwable e) {
-                Log.w("zd-compact", "compact & back-up failed", e);
+                Log.w("zd-compact", "compact failed", e);
                 LaunchLog.mark("compact failed: " + e);
                 result = getString(R.string.settings_compact_failed, "try again");
             }
             String message = result;
-            boolean refreshed = ok;
             runOnUiThread(() -> {
                 compactInFlight.set(false);
                 if (isDestroyed() || generation != settingsGeneration) {
@@ -3634,22 +3614,12 @@ public final class CanvasActivity extends Activity {
                     return;
                 }
                 statusLine.setText(message);
-                if (refreshed) {
-                    lastBackup.setText(lastBackupLabel());
-                }
                 button.setEnabled(true);
                 button.setAlpha(1f);
             });
         }, "zd-compact");
         work.setDaemon(true);
         work.start();
-    }
-
-    private String lastBackupLabel() {
-        long at = SyncConfig.lastCompactBackupAt(this);
-        return at <= 0 ? getString(R.string.settings_last_backup_never)
-                : getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
-                        at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
     }
 
     private void focusEdit(EditText edit) {

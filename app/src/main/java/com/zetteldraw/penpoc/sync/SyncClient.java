@@ -511,7 +511,7 @@ public final class SyncClient {
         }
     }
 
-    /** Drains a response body (null when there is none) as UTF-8; shared with GoogleAuth and CloudBackup. */
+    /** Drains a response body (null when there is none) as UTF-8; shared with GoogleAuth. */
     static String readAll(InputStream in) throws IOException {
         return new String(readBytes(in), StandardCharsets.UTF_8.name());
     }

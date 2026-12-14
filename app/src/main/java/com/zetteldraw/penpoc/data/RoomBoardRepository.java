@@ -1431,20 +1431,17 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     /**
-     * Settings → Compact &amp; back-up over every live ink log. Blocks the
-     * calling background thread for the whole pass; the gate that keeps live
-     * ink safe is {@link InkCompaction}. {@code cloudPrefix} is this run's
-     * folder ({@code <deviceId>/<utc time>}).
+     * Settings → Compact over every live ink log. Blocks the calling background
+     * thread for the whole pass; the gate that keeps live ink safe is {@link InkCompaction}.
      */
-    public InkCompaction.Report compactAndBackUp(InkCompaction.Uploader uploader, String cloudPrefix,
-                                                 Consumer<String> progress) {
+    public InkCompaction.Report compact(Consumer<String> progress) {
         LinkedHashMap<String, String> labels = new LinkedHashMap<>();
         synchronized (lock) {
             for (NotebookLogEntity row : dao.liveNotebookLogs()) {
                 labels.put(row.id, notebookLogLabel(row));
             }
         }
-        return new InkCompaction(sheetStore, ink, writer, uploader, progress).run(labels, cloudPrefix);
+        return new InkCompaction(sheetStore, ink, writer, progress).run(labels);
     }
 
     @Override
@@ -1853,6 +1850,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      * rewritten shorter (as after tearMoveInsert). Used to exercise the
      * holdFlush pull guard.
      */
+    InkSheetStore sheetStoreForTest() {
+        return sheetStore;
+    }
+
     public void markSheetFlushedForTest(String notebookId) {
         synchronized (lock) {
             InkSheetStore.OpenSheet open = sheetStore.get(NotebookPaper.sheetId(notebookId));

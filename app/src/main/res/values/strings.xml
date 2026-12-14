@@ -125,13 +125,10 @@
     <string name="settings_prepare_need_live">Not the live device</string>
     <string name="settings_prepare_need_restore">Restore in progress</string>
     <string name="settings_prepare_hint_ready">Ready</string>
-    <string name="settings_compact_backup">Compact &amp; back-up to cloud</string>
-    <string name="settings_compact_working">Compacting and backing up — keep this open…</string>
-    <string name="settings_compact_done">%1$s → %2$s (%3$d%% smaller) · %4$d of %5$d backed up</string>
-    <string name="settings_compact_not_configured">Cloud backup is not set up for this app yet. Nothing was changed.</string>
-    <string name="settings_compact_failed">Compact &amp; back-up failed: %1$s. Nothing was changed.</string>
-    <string name="settings_last_backup">last back-up: %1$s</string>
-    <string name="settings_last_backup_never">last back-up: never</string>
+    <string name="settings_compact">Compact</string>
+    <string name="settings_compact_working">Compacting — keep this open…</string>
+    <string name="settings_compact_done">%1$s → %2$s (%3$d%% smaller)</string>
+    <string name="settings_compact_failed">Compact failed: %1$s. Nothing was changed.</string>
     <string name="settings_ui_size_title">UI size</string>
     <string name="settings_ui_size_normal">Normal</string>
     <string name="settings_ui_size_large">Large</string>
