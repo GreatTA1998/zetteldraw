@@ -13,9 +13,8 @@
 #   GITHUB_TOKEN / GH_TOKEN  — if set and valid, also create/upload GitHub release asset
 #   GITHUB_REPO      default GreatTA1998/zetteldraw
 #
-# Tip mirror (what /apk prefers):
-#   https://zetteldraw-tip.eltonlin1998.workers.dev/{zetteldraw.apk,release.json}
-# Intended after NS cutover: https://tip.zetteldraw.com/…
+# PUT canonical keys (zetteldraw.apk, release.json, web-apk.ts), never /apk or /aab.
+# TIP_BASE is the door Worker once TIP_TOKEN is set there. GET /apk and /aab are unchanged.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

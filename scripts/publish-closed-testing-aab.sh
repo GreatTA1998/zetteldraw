@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build (or reuse) an unsigned Play AAB, upload to the tip R2 mirror (versioned
-# + always-latest /aab), and print the short Grok handoff prompt.
+# Build (or reuse) an unsigned Play AAB and PUT the canonical object keys on
+# TIP_BASE. GET /aab is the door and is not this upload.
 #
 # Does NOT touch tip APK keys, /apk, or release.json.
 # User link after web cutover: https://zetteldraw.com/aab
