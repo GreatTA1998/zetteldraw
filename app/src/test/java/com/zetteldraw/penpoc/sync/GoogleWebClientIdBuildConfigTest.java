@@ -23,5 +23,6 @@ public class GoogleWebClientIdBuildConfigTest {
     public void syncUrlIsBakedHttps() {
         assertFalse(BuildConfig.SYNC_URL == null || BuildConfig.SYNC_URL.isEmpty());
         assertTrue(BuildConfig.SYNC_URL.startsWith("https://"));
+        assertTrue(BuildConfig.SYNC_URL.equals("https://zetteldraw.com"));
     }
 }

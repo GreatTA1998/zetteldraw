@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc.data;
 
 import com.onyx.android.sdk.data.note.TouchPoint;
 import com.zetteldraw.penpoc.InkRenderer;
+import com.zetteldraw.penpoc.StrokePoints;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -197,7 +198,7 @@ public final class NotebookPaper {
         // ink and a dropped duplicate's ink lands on the kept page with that id.
         ArrayList<InkRenderer.InkStroke> kept = new ArrayList<>(strokes.size());
         for (InkRenderer.InkStroke stroke : strokes) {
-            int was = stroke.points.isEmpty() ? -1 : sliceIndexAt(stroke.points.get(0).y);
+            int was = stroke.points.isEmpty() ? -1 : sliceIndexAt(stroke.yAt(0));
             int now = was < 0 ? -1 : keepIds.indexOf(sliceIds.get(was));
             if (now >= 0) {
                 float top = 0f;
@@ -345,8 +346,9 @@ public final class NotebookPaper {
             if (stroke.bounds == null || stroke.bounds.bottom < top || stroke.bounds.top >= bottom) {
                 continue;
             }
-            for (TouchPoint point : stroke.points) {
-                if (point.y >= top && point.y < bottom) {
+            for (int i = 0; i < stroke.pointCount(); i++) {
+                float y = stroke.yAt(i);
+                if (y >= top && y < bottom) {
                     return true;
                 }
             }
@@ -800,7 +802,7 @@ public final class NotebookPaper {
         boolean live = recordedNewIds == null;
         Tear result = new Tear();
         int cursor = 0;
-        ArrayList<InkRenderer.InkStroke> next = new ArrayList<>();
+        ArrayList<InkRenderer.InkStroke> next = new ArrayList<>(strokes.size());
         for (InkRenderer.InkStroke stroke : strokes) {
             if (stroke.bounds.bottom < top || stroke.bounds.top >= bottom) {
                 next.add(stroke);
@@ -848,8 +850,9 @@ public final class NotebookPaper {
 
     /** True when every point of {@code stroke} lies in {@code [top, bottom)}. */
     private static boolean whollyInside(InkRenderer.InkStroke stroke, float top, float bottom) {
-        for (TouchPoint point : stroke.points) {
-            if (point.y < top || point.y >= bottom) {
+        for (int i = 0; i < stroke.pointCount(); i++) {
+            float y = stroke.yAt(i);
+            if (y < top || y >= bottom) {
                 return false;
             }
         }
@@ -867,8 +870,8 @@ public final class NotebookPaper {
     private void shiftStrokesFrom(float y, float dy) {
         for (int i = 0; i < strokes.size(); i++) {
             InkRenderer.InkStroke stroke = strokes.get(i);
-            for (TouchPoint point : stroke.points) {
-                if (point.y >= y) {
+            for (int p = 0; p < stroke.pointCount(); p++) {
+                if (stroke.yAt(p) >= y) {
                     strokes.set(i, shiftY(stroke, dy));
                     break;
                 }
@@ -949,45 +952,51 @@ public final class NotebookPaper {
     }
 
     private static List<Piece> split(InkRenderer.InkStroke stroke, float top, float bottom) {
-        ArrayList<TouchPoint> points = stroke.points;
+        int n = stroke.pointCount();
         float[] widths = stroke.widthCopy();
         ArrayList<Piece> pieces = new ArrayList<>();
-        ArrayList<TouchPoint> cur = new ArrayList<>();
-        ArrayList<Float> curW = new ArrayList<>();
-        int side = sideOf(points.get(0).y, top, bottom);
-        cur.add(new TouchPoint(points.get(0)));
-        curW.add(widths[0]);
-        for (int i = 1; i < points.size(); i++) {
-            TouchPoint point = points.get(i);
-            int next = sideOf(point.y, top, bottom);
+        StrokePoints cur = new StrokePoints(n);
+        float[] curW = new float[n];
+        int curN = 0;
+        // Accessors throw on a poisoned null slot, the same failure the old copy hit.
+        int side = sideOf(stroke.yAt(0), top, bottom);
+        cur.addRaw(stroke.xAt(0), stroke.yAt(0), stroke.pressureAt(0), stroke.sizeAt(0),
+                stroke.tiltXAt(0), stroke.tiltYAt(0), stroke.timeAt(0));
+        curW[curN++] = widths[0];
+        for (int i = 1; i < n; i++) {
+            int next = sideOf(stroke.yAt(i), top, bottom);
             if (next == side) {
-                cur.add(new TouchPoint(point));
-                curW.add(widths[i]);
+                cur.addRaw(stroke.xAt(i), stroke.yAt(i), stroke.pressureAt(i), stroke.sizeAt(i),
+                        stroke.tiltXAt(i), stroke.tiltYAt(i), stroke.timeAt(i));
+                curW[curN++] = widths[i];
                 continue;
             }
             float[] edges = edgesBetween(side, next, top, bottom);
-            TouchPoint prev = points.get(i - 1);
             float prevW = widths[i - 1];
             int walk = side;
             for (float edge : edges) {
-                float span = point.y - prev.y;
-                float t = span == 0f ? 0f : (edge - prev.y) / span;
-                Lerped at = lerp(prev, point, prevW, widths[i], t);
-                cur.add(at.point);
-                curW.add(at.width);
-                pieces.add(finish(cur, curW, walk == 0));
-                cur = new ArrayList<>();
-                curW = new ArrayList<>();
-                cur.add(new TouchPoint(at.point));
-                curW.add(at.width);
+                float span = stroke.yAt(i) - stroke.yAt(i - 1);
+                float t = span == 0f ? 0f : (edge - stroke.yAt(i - 1)) / span;
+                Lerped at = lerp(stroke, i - 1, i, prevW, widths[i], t);
+                cur.addRaw(at.point.x, at.point.y, at.point.pressure, at.point.size,
+                        at.point.tiltX, at.point.tiltY, at.point.timestamp);
+                curW[curN++] = at.width;
+                pieces.add(finish(cur, curW, curN, walk == 0));
+                cur = new StrokePoints(n);
+                curW = new float[n];
+                curN = 0;
+                cur.addRaw(at.point.x, at.point.y, at.point.pressure, at.point.size,
+                        at.point.tiltX, at.point.tiltY, at.point.timestamp);
+                curW[curN++] = at.width;
                 walk = walk + (next > side ? 1 : -1);
             }
-            cur.add(new TouchPoint(point));
-            curW.add(widths[i]);
+            cur.addRaw(stroke.xAt(i), stroke.yAt(i), stroke.pressureAt(i), stroke.sizeAt(i),
+                    stroke.tiltXAt(i), stroke.tiltYAt(i), stroke.timeAt(i));
+            curW[curN++] = widths[i];
             side = next;
         }
-        if (!cur.isEmpty()) {
-            pieces.add(finish(cur, curW, side == 0));
+        if (curN > 0) {
+            pieces.add(finish(cur, curW, curN, side == 0));
         }
         return pieces;
     }
@@ -1003,14 +1012,10 @@ public final class NotebookPaper {
         return stroke.bounds.bottom - (stroke.maxWidth * 0.5f + 2f);
     }
 
-    private static Piece finish(ArrayList<TouchPoint> points, ArrayList<Float> widths, boolean inside) {
-        float[] w = new float[widths.size()];
-        for (int i = 0; i < w.length; i++) {
-            w[i] = widths.get(i);
-        }
+    private static Piece finish(StrokePoints points, float[] widths, int n, boolean inside) {
         Piece piece = new Piece();
         piece.points = points;
-        piece.widths = w;
+        piece.widths = Arrays.copyOf(widths, n);
         piece.inside = inside;
         return piece;
     }
@@ -1042,7 +1047,7 @@ public final class NotebookPaper {
         return new float[]{bottom};
     }
 
-    private static Lerped lerp(TouchPoint a, TouchPoint b, float wa, float wb, float t) {
+    private static Lerped lerp(InkRenderer.InkStroke stroke, int a, int b, float wa, float wb, float t) {
         if (t < 0f) {
             t = 0f;
         } else if (t > 1f) {
@@ -1050,13 +1055,13 @@ public final class NotebookPaper {
         }
         Lerped out = new Lerped();
         out.point = new TouchPoint(
-                a.x + (b.x - a.x) * t,
-                a.y + (b.y - a.y) * t,
-                a.pressure + (b.pressure - a.pressure) * t,
-                a.size + (b.size - a.size) * t,
-                (short) Math.round(a.tiltX + (b.tiltX - a.tiltX) * t),
-                (short) Math.round(a.tiltY + (b.tiltY - a.tiltY) * t),
-                a.timestamp + (long) ((b.timestamp - a.timestamp) * t));
+                stroke.xAt(a) + (stroke.xAt(b) - stroke.xAt(a)) * t,
+                stroke.yAt(a) + (stroke.yAt(b) - stroke.yAt(a)) * t,
+                stroke.pressureAt(a) + (stroke.pressureAt(b) - stroke.pressureAt(a)) * t,
+                stroke.sizeAt(a) + (stroke.sizeAt(b) - stroke.sizeAt(a)) * t,
+                (short) Math.round(stroke.tiltXAt(a) + (stroke.tiltXAt(b) - stroke.tiltXAt(a)) * t),
+                (short) Math.round(stroke.tiltYAt(a) + (stroke.tiltYAt(b) - stroke.tiltYAt(a)) * t),
+                stroke.timeAt(a) + (long) ((stroke.timeAt(b) - stroke.timeAt(a)) * t));
         out.width = wa + (wb - wa) * t;
         return out;
     }
@@ -1119,20 +1124,18 @@ public final class NotebookPaper {
         try {
             DataOutputStream out = new DataOutputStream(raw);
             writeId(out, stroke.id);
-            List<TouchPoint> points = stroke.points;
             float[] widths = stroke.widthCopy();
-            out.writeInt(points.size());
-            long t0 = points.get(0).timestamp;
+            out.writeInt(stroke.pointCount());
+            long t0 = stroke.timeAt(0);
             out.writeLong(t0);
-            for (int i = 0; i < points.size(); i++) {
-                TouchPoint p = points.get(i);
-                out.writeFloat(p.x);
-                out.writeFloat(p.y);
-                out.writeFloat(p.pressure);
-                out.writeFloat(p.size);
-                out.writeShort(p.tiltX);
-                out.writeShort(p.tiltY);
-                out.writeInt((int) (p.timestamp - t0));
+            for (int i = 0; i < stroke.pointCount(); i++) {
+                out.writeFloat(stroke.xAt(i));
+                out.writeFloat(stroke.yAt(i));
+                out.writeFloat(stroke.pressureAt(i));
+                out.writeFloat(stroke.sizeAt(i));
+                out.writeShort(stroke.tiltXAt(i));
+                out.writeShort(stroke.tiltYAt(i));
+                out.writeInt((int) (stroke.timeAt(i) - t0));
                 out.writeFloat(widths[i]);
             }
             // Optional trailer kept for format compat; always black (color UI removed).
@@ -1158,7 +1161,7 @@ public final class NotebookPaper {
             throw new IOException("bad stroke point count " + n);
         }
         long t0 = in.getLong();
-        ArrayList<TouchPoint> points = new ArrayList<>(n);
+        com.zetteldraw.penpoc.StrokePoints points = new com.zetteldraw.penpoc.StrokePoints(n);
         float[] widths = new float[n];
         for (int i = 0; i < n; i++) {
             float x = in.getFloat();
@@ -1169,7 +1172,7 @@ public final class NotebookPaper {
             short tiltY = in.getShort();
             long t = t0 + in.getInt();
             widths[i] = in.getFloat();
-            points.add(new TouchPoint(x, y, pressure, size, tiltX, tiltY, t));
+            points.addRaw(x, y, pressure, size, tiltX, tiltY, t);
         }
         if (in.remaining() >= 4) {
             in.getInt(); // skip legacy ARGB trailer
@@ -1238,7 +1241,7 @@ public final class NotebookPaper {
     }
 
     private static final class Piece {
-        ArrayList<TouchPoint> points;
+        StrokePoints points;
         float[] widths;
         boolean inside;
     }

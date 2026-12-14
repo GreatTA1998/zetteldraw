@@ -2,13 +2,9 @@ package com.zetteldraw.penpoc.data;
 
 import com.zetteldraw.penpoc.LaunchLog;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
@@ -23,9 +19,9 @@ import java.util.concurrent.FutureTask;
 import java.util.function.Consumer;
 
 /**
- * Settings → Compact &amp; back-up: stream each log into a sidecar (no Ready-fat
- * + compacted dual heap mirrors), fixed-point via digest re-encode, upload the
- * file, swap on the writer only when live still matches the snapshot.
+ * Settings → Compact: stream each log into a sidecar (no Ready-fat + compacted
+ * dual heap mirrors), prove a fixed point by digest re-encode, then swap on the
+ * writer only when the result is shorter and the live log still matches the snapshot.
  */
 public final class InkCompaction {
     private static final OutputStream DISCARD = new OutputStream() {
@@ -36,65 +32,41 @@ public final class InkCompaction {
         }
     };
 
-    public interface Uploader {
-        void upload(String name, byte[] bytes, String sha256) throws IOException;
-
-        /** Production streams; default loads the file (unit tests). */
-        default void uploadFile(String name, File file, String sha256) throws IOException {
-            upload(name, Files.readAllBytes(file.toPath()), sha256);
-        }
-    }
-
     public static final class Report {
         public long before;
         public long after;
-        public int backedUp;
+        public int compacted;
         public int total;
         public final List<String> problems = new ArrayList<>();
-        final JSONObject manifest = new JSONObject();
     }
 
     private final InkSheetStore sheets;
     private final InkFileStore ink;
     private final Executor writer;
-    private final Uploader uploader;
     private final Consumer<String> progress;
 
-    InkCompaction(InkSheetStore sheets, InkFileStore ink, Executor writer, Uploader uploader,
-                  Consumer<String> progress) {
+    InkCompaction(InkSheetStore sheets, InkFileStore ink, Executor writer, Consumer<String> progress) {
         this.sheets = sheets;
         this.ink = ink;
         this.writer = writer;
-        this.uploader = uploader;
         this.progress = progress;
     }
 
-    Report run(Map<String, String> labels, String prefix) {
+    Report run(Map<String, String> labels) {
         Report report = new Report();
         report.total = labels.size();
         for (Map.Entry<String, String> entry : labels.entrySet()) {
-            String sheetId = entry.getKey();
-            String label = entry.getValue();
             try {
-                compactOne(sheetId, label, prefix, report);
-            } catch (IOException | RuntimeException | JSONException e) {
-                LaunchLog.mark("compact " + sheetId + " failed: " + e);
-                report.problems.add(label + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
-            }
-        }
-        if (report.backedUp > 0) {
-            try {
-                byte[] manifest = report.manifest.toString().getBytes(StandardCharsets.UTF_8);
-                uploader.upload(prefix + "/manifest.json", manifest, InkFileStore.sha256(manifest));
+                compactOne(entry.getKey(), entry.getValue(), report);
             } catch (IOException | RuntimeException e) {
-                report.problems.add("manifest: " + e.getMessage());
+                LaunchLog.mark("compact " + entry.getKey() + " failed: " + e);
+                report.problems.add(entry.getValue() + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
             }
         }
         return report;
     }
 
-    private void compactOne(String sheetId, String label, String prefix, Report report)
-            throws IOException, JSONException {
+    private void compactOne(String sheetId, String label, Report report) throws IOException {
         progress.accept(compacting(label));
         InkSheetStore.CompactStaging staged = sheets.stageCompacted(sheetId);
         if (staged == null) {
@@ -104,22 +76,20 @@ public final class InkCompaction {
         File sidecar = staged.staged();
         try {
             NotebookPaper check = proveFixedPoint(sidecar, staged);
-            progress.accept(uploading(label, staged.length()));
-            uploader.uploadFile(prefix + "/" + sheetId + "-" + staged.sha256() + ".zdl",
-                    sidecar, staged.sha256());
+            // The sidecar that passed the fixed point must still be those bytes.
+            // No upload sits between the proof and the swap.
             if (!staged.sha256().equals(InkFileStore.sha256File(sidecar))) {
-                throw new IOException("sidecar changed during upload");
+                throw new IOException("sidecar changed before swap");
             }
-            report.manifest.put(sheetId, new JSONObject()
-                    .put("label", label).put("bytes", staged.length()).put("sha256", staged.sha256()));
-            report.backedUp++;
             report.before += staged.from().length();
             boolean shorter = staged.length() < staged.from().length();
             boolean swapped = shorter && swapOnWriter(sheetId, staged.from(), sidecar,
                     staged.from().open() ? null : check);
             report.after += swapped ? staged.length() : staged.from().length();
-            if (shorter && !swapped) {
-                report.problems.add(label + ": changed while compacting — backed up, not compacted");
+            if (swapped) {
+                report.compacted++;
+            } else if (shorter) {
+                report.problems.add(label + ": changed while compacting — not compacted");
             }
             LaunchLog.mark("compact " + sheetId + " " + staged.from().length() + "→" + staged.length()
                     + (swapped ? " swapped" : " kept"));
@@ -148,14 +118,8 @@ public final class InkCompaction {
         return check;
     }
 
-    /** Shared Settings progress line — Compact and Prepare upload the same way. */
     public static String compacting(String label) {
         return "Compacting " + label + "…";
-    }
-
-    /** Shared Settings progress line — names the notebook, not "ink N of M". */
-    public static String uploading(String label, long bytes) {
-        return "Uploading " + label + " (" + mb(bytes) + ")…";
     }
 
     public static String mb(long bytes) {

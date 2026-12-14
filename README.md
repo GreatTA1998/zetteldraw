@@ -63,16 +63,16 @@ Remaining gap: streaming **decode/open/pull-apply**, not the Prepare Base64 path
 
 Top to bottom:
 
-1. **Compact top bar** (one chrome strip): `[Scratchpad sheet icon] | active notebook | + | hint | Undo · Redo | Pen · Eraser · Lasso | Settings`. No persistent list of top-level notebooks and no child-notebook bars — more room for the page. Scratchpad stays pinned left. The active chip shows the open notebook title (on Scratchpad, the most recent notebook, not underlined); on Scratchpad one tap selects it, otherwise a tap opens the **same wide multi-column hierarchy menu** used by Move / Place under, then pick any notebook. **+** creates under the open notebook (top-level on Scratchpad). Hold the active chip to rename, place under, make top-level, or delete that notebook. The Scratchpad icon has no hold menu. Read the launch timeline from **Settings → Launch log** (same text as `files/launch-log.txt`). With **Send diagnostics** on (default), the same Launch log plus crash/restore breadcrumbs upload in the background over unmetered Wi‑Fi to `POST /sync/diag` (see [docs/sync-diag.md](docs/sync-diag.md)); Settings also has **Send now**.
+1. **Compact top bar** (one chrome strip): `[Scratchpad sheet icon] | active notebook | + | hint | Undo · Redo | Pen · Eraser · Lasso | Settings`. No persistent list of top-level notebooks and no child-notebook bars — more room for the page. Scratchpad stays pinned left. The active chip shows the open notebook title (on Scratchpad, the most recent notebook, not underlined); on Scratchpad one tap selects it, otherwise a tap opens the **same wide multi-column hierarchy menu** used by Move / Place under, then pick any notebook. **+** creates under the open notebook (top-level on Scratchpad). Hold the active chip to rename, place under, make top-level, or delete that notebook. The Scratchpad icon has no hold menu. Read the launch timeline from **Settings → Launch log** (same text as `files/launch-log.txt`). **Settings → Stream diagnostics automatically (Wi-Fi only)** is a remembered checkbox (default off), with a live status line under it. When ticked, the Launch log plus crash/restore breadcrumbs stream over unmetered Wi‑Fi to `POST /sync/diag` (see [docs/sync-diag.md](docs/sync-diag.md)).
    - Undo / Redo / tools / Settings share this same bar (Lucide icons, black on white). The active tool has a 2 dp black underline; Undo / Redo fade when empty. Tool chrome, `PageInkView` tool enum, and the TouchHelper brush share one `ToolController.setTool` path so the underline cannot stick on Pen while the stylus draws a lasso dash. After a lasso move the tool stays **Lasso** (Notes). Link / Reorder keep the bottom Confirm/Cancel snackbar — not folded into the top bar.
    - Style: controls are borderless (icons, +, Move, the page ⋯, menu rows), with tap targets of at least 48 dp. A menu or form is one thin frame with plain rows inside, never a box inside a box.
    - A stroke is points on the notebook's paper. It has an id and no page. Pages are slices of that paper. The dashed line is a mark at a slice edge, not a gap, and it does not cut a stroke. Pen-up appends one stroke however many slices it crosses. The lasso hit-tests in paper coordinates, including across the mark, and a drag adds one (dx, dy). Undo subtracts it. The eraser deletes whole strokes by id. The only cut is tear: Delete, Wipe, and Move.
    - Undo / redo covers pen strokes, eraser passes and lasso moves. On the paper, undo appends the inverse record (delete the stroke, append it again, or subtract the drag). The stack holds 50 steps for the open notebook and is cleared when another list opens, a pull replaces the log, or the app restarts.
-   - Wipe confirms first and is not in stroke history. **Delete page** really removes the page (no confirm) and offers one ~5s Undo snackbar; sync waits until the undo window ends.
+   - **Wipe** and **Delete page** apply immediately (no confirm) and offer one ~5s Undo snackbar on the same chip. Wipe clears the page's ink and keeps the slice. Sync waits until the undo window ends. Neither tear is stroke-history undo.
 2. Drawing area: a continuous vertical scroll of pages separated by a dashed line. Finger scrolls; the stylus draws.
    - The Scratchpad and every notebook are the same kind of page list: pages in order, Ready slices only (append via **Create new page**). A parent does not show its children's pages. An empty notebook shows the Create new page control. The **first** open of a collection jumps to its last page (or the empty sheet). After that, leaving and coming back restores the scroll left behind (in-memory for the session, and in SharedPreferences across process death). An explicit scroll (a page link) still wins for that navigation.
    - A page is as tall as the drawing area under the compact top bar (minus the gap), so one whole page and its controls fit on screen. On the Go 7 Color II (1264×1680, xhdpi, full screen) that is roughly **1264×1480** with the single chrome strip. Pages from before v10 whose ink reaches below that keep their old full-window height (1264×1680 there), so no ink is cropped or shifted.
-3. Top left of every page: its number as **k/n** (n is the Ready slice count), small and grey, with no ink under it. Bottom left: link refs, then **Link** and **Reorder** (word-sized). Bottom right: **Move** and **⋮**. **Link** and **Reorder** share the navigate-to-target family: each opens a floating bottom snackbar; navigate with normal chrome/scroll; Confirm enables on a valid target. Link stores two page ids. Reorder places the source **before** the page under the viewport midline (`Place … before …` / `Place … in …` when midline is past the last page) — same-notebook or cross-notebook; dense pages stay atomic; undo is not offered for page place. Snackbar page refs are current-only (no `/total`); top-left chrome stays `k/n`. **Move** opens a **wide multi-column notebook hierarchy menu** (not snackbar+nav) so Scratchpad pages can be filed without visiting the dest; pick a notebook (or **+ New notebook**) and the page appends as newest (page id + holdFlush / dest-id safety kept). **Place under…** on the active notebook chip uses that same shared hierarchy menu to pick a parent (self/descendants omitted). In any of these menus, **hold a notebook row and drag** it: release on the upper half of a row to place it before that row, on the lower half to nest it inside as the last child, or on empty panel space to make it top-level last — one row write on release, so a cancelled or invalid drop changes nothing. **⋮** opens Wipe (confirm) / Delete page (real tear + Undo snackbar). Every Ready slice (blank or inked) supports Link / Reorder / Move / ⋮; append via Create new page. No built-in Trash.
+3. Top left of every page: its number as **k/n** (n is the Ready slice count), small and grey, with no ink under it. Bottom left: link refs, then **Link** and **Reorder** (word-sized). Bottom right: **Move** and **⋮**. **Link** and **Reorder** share the navigate-to-target family: each opens a floating bottom snackbar; navigate with normal chrome/scroll; Confirm enables on a valid target. Link stores two page ids. Reorder places the source **before** the page under the viewport midline (`Place … before …` / `Place … in …` when midline is past the last page) — same-notebook or cross-notebook; dense pages stay atomic; undo is not offered for page place. Snackbar page refs are current-only (no `/total`); top-left chrome stays `k/n`. **Move** opens a **wide multi-column notebook hierarchy menu** (not snackbar+nav) so Scratchpad pages can be filed without visiting the dest; pick a notebook (or **+ New notebook**) and the page appends as newest (page id + holdFlush / dest-id safety kept). **Place under…** on the active notebook chip uses that same shared hierarchy menu to pick a parent (self/descendants omitted). In any of these menus, **hold a notebook row and drag** it: release on the upper half of a row to place it before that row, on the lower half to nest it inside as the last child, or on empty panel space to make it top-level last — one row write on release, so a cancelled or invalid drop changes nothing. **⋮** opens Wipe / Delete page (immediate tear + Undo snackbar). Every Ready slice (blank or inked) supports Link / Reorder / Move / ⋮; append via Create new page. No built-in Trash.
 
 **Lasso** (select and move ink on the notebook paper):
 
@@ -107,22 +107,15 @@ Local-first. Day to day the live Boox is the source of truth; cloud is backup + 
 
 With a URL set, WorkManager syncs every 15 minutes when the network is up, and again each time the app goes to the background. Failures retry with backoff. `SyncConfig.save()` can set the URL at runtime for a future settings screen.
 
-## Sync server (`server/`)
+## Sync Worker (`workers/sync`)
 
-TypeScript on Node 22 (Fastify, `pg`, BlobStore→R2 Worker). Metadata goes in Postgres; ink blobs are content-addressed at `ink/<sha256>` on R2 (in-memory locally via `BLOB_STORE=memory`). Auth is Google (or a legacy device token until claim). Push for Google users requires the live-writer lease. See [server/README.md](server/README.md) for the protocol.
-
-```bash
-cd server
-docker compose up -d --build --wait     # Postgres + sync (memory blobs) on :8787
-curl localhost:8787/healthz
-```
+The live sync door is `https://zetteldraw.com`. The previous Worker host stays up for the soak. It stores metadata in Postgres through Hyperdrive and ink in the R2 bucket `zetteldraw-ink`. Lease, CAS, and restore gates live in `shared/sync`. Postgres schema files stay in `server/migrations` and `server/account-migrations`. `SchemaContractTest` still reads those files.
 
 Tests:
 
 ```bash
-cd server && npm ci && npm test                   # unit: LWW, validation, migrations
-WITH_ANDROID=1 npm run test:integration           # compose up, push/pull round trip, Android client end-to-end, compose down
-cd .. && ./gradlew :app:testDebugUnitTest         # Android: Ready log, Move/delete safety, sync policy, UI flows, schema contract
+cd shared/sync && npm ci && npm test              # lease, LWW, backup gates, CAS
+./gradlew :app:testDebugUnitTest                  # Android: Ready log, Move/delete safety, sync policy, UI flows, schema contract
 ```
 
 Tested target: Boox Go 7 Color II (Android 13, Kaleido 3, optional InkSense stylus).
@@ -133,24 +126,19 @@ A read-only companion for a big monitor: notebooks sidebar, text page list (colu
 
 Next.js 16 + TypeScript + Tailwind + shadcn/ui. Sign in with Google (or a local device token for demos). The token is kept in an httpOnly cookie, and the Next server proxies `/api/zd/*` to the sync server's `/web/*`, so the browser never talks to the sync server directly.
 
-Run everything with Docker and load the demo library, which is fake notebooks and pages so you do not need a Boox:
+The overview lists notebooks that already exist in Postgres.
 
-```bash
-cd server
-docker compose up -d --build --wait                        # Postgres + sync (memory) :8787 + web :43917
-docker compose run --rm sync node dist/scripts/seed.js     # optional: demo notebooks and pages
-open http://localhost:43917                                # device token: dev-device-token
-```
+Set `ZD_DEVICE_TOKEN` on the web service to drop sign-in entirely: the Next server uses that token for every call, and anyone who can open the site sees and can reorder the library. The hosted site at zetteldraw.com runs this way.
 
-Set `ZD_DEVICE_TOKEN` on the web service to drop sign-in entirely: the Next server uses that token for every call, and anyone who can open the site sees and can reorder the library. The hosted site at zetteldraw.com runs this way. Locally: `ZD_DEVICE_TOKEN=dev-device-token docker compose up -d`.
-
-Dev mode, against a running sync server:
+Dev mode, against a running sync Worker:
 
 ```bash
 cd web && npm ci
 ZD_SERVER_URL=http://127.0.0.1:8787 npm run dev            # http://localhost:43917
 npm test && npm run lint && npm run typecheck
 ```
+
+Production web deploy is `scripts/deploy-web.sh`. It builds, deploys `zetteldraw-web`, runs `scripts/smoke/web.mjs` against the throwaway library, and rolls the previous Worker version back if smoke fails. The smoke account must already hold the notebook shape in `scripts/smoke/notebook-shape.json`. Set `SESSION_SECRET` and `DATABASE_URL`, or `ZD_SESSION_SECRET_FILE` and `ZD_DATABASE_URL_FILE`.
 
 **Ink preview.** There is no separate thumbnail / ZDI picture pipeline. The companion fetches the Ready notebook log (`GET /web/notebooks/:id/ink`) and the browser replays strokes onto a canvas (same APPEND/DELETE/TRANSLATE/TEAR/EXTEND rules as `NotebookPaper`). Lists are text-only; opening a page shows real Ready ink, not a blank placeholder or a parallel `.zdi` PNG SoT. See [docs/web-ready-stroke-preview.md](docs/web-ready-stroke-preview.md).
 
@@ -182,7 +170,7 @@ Play App Bundle (unsigned unless `keystore.properties` or `ZETTELDRAW_STORE_*` i
 ./gradlew :app:bundleRelease
 ```
 
-The hosted sync URL is the one in `render.yaml`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
+The hosted sync URL is `https://zetteldraw.com`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
 
 APK:
 
@@ -242,7 +230,7 @@ Then point `implementation` at `files("libs/onyxsdk-pen-1.5.5.aar")` plus the tr
 - `InkRenderer` — pressure + end-taper freeze strokes and eraser hit-tests.
 - `data/BoardRepository` — what the UI calls: one `pages(notebookId)` list for the Scratchpad (`null`) and each notebook (Ready slices only); save ink, move, wipe, delete pages, and create / rename / delete notebooks. `RoomBoardRepository` implements it with Room, the `.zdl` ink log (`InkSheetStore` / `NotebookPaper`) and the Documents mirror.
 - `sync/` — `SyncEngine` (on a never-synced device: pull, claim live writer, then push; otherwise claim → push → pull), `SyncClient` (HTTP, including `/sync/claim-writer`), `SyncWorker` / `SyncScheduler` (WorkManager), `SyncConfig`.
-- `server/` — sync service, shared SQL migrations, live-writer lease, web endpoints (Ready ink bytes), docker-compose.
+- `workers/sync/` — live sync door, live-writer lease, web endpoints (Ready ink bytes). `server/migrations` and `server/account-migrations` remain the Postgres schema files.
 - `web/` — Next.js read-only overview + Hand off Settings ceremony.
 - `docs/CORRECTNESS.md` — invariants, concurrency model, tests, non-guarantees, and **Scale** (heap / sync payload / OOM envelope) for the three irreversible bugs.
-- `docs/compact-backup.md` — Settings → Compact & back-up to cloud: the sidecar / fixed-point / swap gate and the PUT-only R2 drop box (`workers/backup-dropbox`).
+- `docs/compact-backup.md` — Settings → Compact & back-up: the sidecar / fixed-point / swap gate, then the shared sync push.

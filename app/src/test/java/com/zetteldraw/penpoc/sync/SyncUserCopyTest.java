@@ -35,14 +35,15 @@ public class SyncUserCopyTest {
         var ctx = ApplicationProvider.getApplicationContext();
         assertTrue(SyncUserCopy.prepareFailure(ctx, new SyncClient.SessionExpired())
                 .toLowerCase().contains("sign-in"));
-        assertTrue(SyncUserCopy.prepareFailure(ctx, new UnknownHostException("zetteldraw-sync.onrender.com"))
+        assertTrue(SyncUserCopy.prepareFailure(ctx, new UnknownHostException("zetteldraw-sync.eltonlin1998.workers.dev"))
                 .toLowerCase().contains("reach"));
         assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException("failed to connect to /192.0.2.1"))
                 .toLowerCase().contains("reach"));
-        assertEquals(
-                "Sync still has 2 change(s) waiting. Wait until caught up, then Prepare transfer again.",
-                SyncUserCopy.prepareFailure(ctx, new IOException(
-                        "Sync still has 2 change(s) waiting. Wait until caught up, then Prepare transfer again.")));
+        assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException("Prepare cancelled"))
+                .toLowerCase().contains("cancel"));
+        assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException(
+                        "Couldn't finish uploading 2 remaining change(s). Check Wi-Fi, then tap Prepare transfer."))
+                .contains("2 remaining"));
     }
 
     @Test
@@ -87,5 +88,14 @@ public class SyncUserCopyTest {
         String nextNet = SyncUserCopy.restoreNextStep(ctx, new UnknownHostException("x")).toLowerCase();
         assertTrue(nextNet.contains("wi"));
         assertTrue("copy must warn against wipe", nextNet.contains("do not clear"));
+    }
+
+    @Test
+    public void sotCopyIsShort() {
+        var ctx = ApplicationProvider.getApplicationContext();
+        String live = ctx.getString(com.zetteldraw.penpoc.R.string.sot_this_device, "22:28");
+        assertEquals("Source of truth: this device since 22:28", live);
+        String frozen = ctx.getString(com.zetteldraw.penpoc.R.string.sot_read_only, "GoColor7_2");
+        assertEquals("Read-only: handed off to GoColor7_2.", frozen);
     }
 }

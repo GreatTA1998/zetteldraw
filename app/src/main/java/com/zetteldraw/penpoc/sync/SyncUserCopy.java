@@ -31,8 +31,8 @@ public final class SyncUserCopy {
         }
         if (error instanceof IOException) {
             String msg = error.getMessage() == null ? "" : error.getMessage();
-            if (msg.contains("waiting") || msg.contains("caught up")) {
-                return msg;
+            if ("Prepare cancelled".equals(msg)) {
+                return context.getString(R.string.settings_prepare_cancelled);
             }
             if (isNoNetwork(error)) {
                 return context.getString(R.string.settings_prepare_unreachable);

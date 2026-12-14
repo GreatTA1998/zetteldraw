@@ -4,6 +4,11 @@ compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
+# Notebook logs stream from this worker. The Next worker must not buffer them.
+[[routes]]
+pattern = "zetteldraw.com/web/*"
+zone_name = "zetteldraw.com"
+
 [[r2_buckets]]
 binding = "INK"
 bucket_name = "zetteldraw-ink"

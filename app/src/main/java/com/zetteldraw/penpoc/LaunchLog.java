@@ -38,7 +38,6 @@ public final class LaunchLog {
     private static final int MAX_LINES_PER_LAUNCH = 600;
     private static final String PREFS = "launch_log";
     private static final String KEY_LAUNCH = "launch";
-    private static final String KEY_UPLOADED = "uploaded_through";
 
     private static final Object lock = new Object();
     /** Lines of this launch, also kept in memory for the viewer. */
@@ -164,32 +163,9 @@ public final class LaunchLog {
         return out.toString();
     }
 
-    /** Number of lines logged in this launch; with {@link #launchNumber} marks what was uploaded. */
-    public static int lineCount() {
-        synchronized (lock) {
-            return current.size();
-        }
-    }
-
     public static int launchNumber() {
         synchronized (lock) {
             return launch;
-        }
-    }
-
-    /** True when lines were logged since the last upload. */
-    public static boolean hasUnsent() {
-        if (app == null) {
-            return false;
-        }
-        String uploaded = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_UPLOADED, "");
-        return !uploaded.equals(launchNumber() + ":" + lineCount());
-    }
-
-    public static void markSent(int launchNumber, int lines) {
-        if (app != null) {
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putString(KEY_UPLOADED, launchNumber + ":" + lines).apply();
         }
     }
 

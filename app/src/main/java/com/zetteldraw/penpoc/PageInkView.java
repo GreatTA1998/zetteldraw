@@ -1711,8 +1711,7 @@ public final class PageInkView extends FrameLayout {
      * {@code scale} surface pixels per paper pixel (same geometry as {@link #renderSlice}).
      * {@code strokes} must not change while this runs.
      */
-    /** Public for experimental page-record replay (read-only stroke snapshot). */
-    public static Bitmap renderPaperSnapshot(List<InkRenderer.InkStroke> strokes, int width, int height,
+    static Bitmap renderPaperSnapshot(List<InkRenderer.InkStroke> strokes, int width, int height,
             float paperOrigin, float scale) {
         Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
         ink.setStyle(Paint.Style.STROKE);

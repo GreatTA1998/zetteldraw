@@ -57,7 +57,7 @@ public class SyncClientNegotiateTest {
         SyncClient client = new SyncClient(config, /* room */ 5);
         client.negotiateSchema();
         assertEquals(4, client.wireSchema());
-        client.claimWriter("device-id-ok", "Boox");
+        client.claimWriter("device-id-ok", "Boox", 0L);
         assertEquals(List.of("4"), schemaHeaders);
     }
 
@@ -85,7 +85,7 @@ public class SyncClientNegotiateTest {
         SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d");
         SyncClient client = new SyncClient(config, 5);
         // Skip negotiate (healthz 503); claim must 409→adopt→retry.
-        client.claimWriter("device-id-ok", "Boox");
+        client.claimWriter("device-id-ok", "Boox", 0L);
         assertEquals(4, client.wireSchema());
         assertEquals(2, claims.get());
     }

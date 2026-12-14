@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-ALLOW='(^|/)(server/src/blob-store\.ts|workers/sync/src/blob-store\.ts|workers/ink/|workers/tip/|workers/backup-dropbox/|scripts/forbid-direct-storage\.sh)'
+ALLOW='(^|/)(workers/sync/src/blob-store\.ts|workers/tip/|scripts/forbid-direct-storage\.sh)'
 
 fail=0
 check() {
@@ -33,7 +33,7 @@ check "boto3\.client\\(['\"]s3['\"]" 'boto3 S3'
 check 'S3InkStorage|s3ClientOptions' 'legacy S3 ink helpers'
 
 if [[ "$fail" -ne 0 ]]; then
-  echo "Direct blob-backend calls must live under server/src/blob-store.ts, workers/sync/src/blob-store.ts, or workers/{ink,tip,backup-dropbox}/."
+  echo "Direct blob-backend calls must live under workers/sync/src/blob-store.ts or workers/tip/."
   exit 1
 fi
 echo "forbid-direct-storage: ok"

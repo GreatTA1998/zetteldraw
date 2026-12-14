@@ -94,25 +94,25 @@ public final class InkRenderer {
     }
 
     private static void drawStroke(Canvas canvas, Paint paint, InkStroke stroke) {
-        List<TouchPoint> points = stroke.points;
         float[] widths = stroke.widths;
-        if (points.isEmpty()) {
+        if (stroke.points.isEmpty()) {
             return;
         }
         // Monochrome only — ignore any historical per-stroke ARGB from ZDI v3.
         paint.setColor(Color.BLACK);
-        if (points.size() == 1) {
-            TouchPoint p = points.get(0);
+        if (stroke.pointCount() == 1) {
             paint.setStrokeWidth(widths[0]);
-            canvas.drawPoint(p.x, p.y, paint);
+            canvas.drawPoint(stroke.xAt(0), stroke.yAt(0), paint);
             return;
         }
         float[][] lines = new float[MAX_WIDTH_STEP + 1][];
         int[] counts = new int[MAX_WIDTH_STEP + 1];
-        TouchPoint previous = points.get(0);
+        float previousX = stroke.xAt(0);
+        float previousY = stroke.yAt(0);
         float previousWidth = widths[0];
-        for (int i = 1; i < points.size(); i++) {
-            TouchPoint point = points.get(i);
+        for (int i = 1; i < stroke.pointCount(); i++) {
+            float x = stroke.xAt(i);
+            float y = stroke.yAt(i);
             int step = Math.min(MAX_WIDTH_STEP,
                     Math.max(1, Math.round((previousWidth + widths[i]) * 0.5f * WIDTH_STEPS)));
             float[] buf = lines[step];
@@ -122,12 +122,13 @@ public final class InkRenderer {
                 buf = lines[step] = Arrays.copyOf(buf, buf.length * 2);
             }
             int n = counts[step];
-            buf[n] = previous.x;
-            buf[n + 1] = previous.y;
-            buf[n + 2] = point.x;
-            buf[n + 3] = point.y;
+            buf[n] = previousX;
+            buf[n + 1] = previousY;
+            buf[n + 2] = x;
+            buf[n + 3] = y;
             counts[step] = n + 4;
-            previous = point;
+            previousX = x;
+            previousY = y;
             previousWidth = widths[i];
         }
         for (int step = 1; step <= MAX_WIDTH_STEP; step++) {
@@ -152,7 +153,7 @@ public final class InkRenderer {
             if (!probe.contains(eraser.x, eraser.y)) {
                 continue;
             }
-            if (distanceToPolylineSq(stroke.points, eraser.x, eraser.y) <= radiusSq) {
+            if (stroke.distanceSq(eraser.x, eraser.y) <= radiusSq) {
                 return true;
             }
         }
@@ -160,6 +161,9 @@ public final class InkRenderer {
     }
 
     static RectF boundsOf(List<TouchPoint> points, float pad) {
+        if (points instanceof StrokePoints packed) {
+            return packed.bounds(pad);
+        }
         RectF bounds = new RectF();
         if (points == null || points.isEmpty()) {
             return bounds;
@@ -367,7 +371,7 @@ public final class InkRenderer {
 
         InkStroke(String id, ArrayList<TouchPoint> points, float[] widths, int color) {
             this.id = id;
-            this.points = points;
+            this.points = StrokePoints.own(points);
             this.widths = widths;
             this.color = color;
             float max = InkRenderer.BASE_WIDTH_PX;
@@ -377,27 +381,79 @@ public final class InkRenderer {
                 }
             }
             this.maxWidth = max;
-            this.bounds = boundsOf(points, max * 0.5f + 2f);
+            this.bounds = boundsOf(this.points, max * 0.5f + 2f);
+        }
+
+        public int pointCount() {
+            return points.size();
+        }
+
+        public float xAt(int i) {
+            return packed().xAt(i);
+        }
+
+        public float yAt(int i) {
+            return packed().yAt(i);
+        }
+
+        public float pressureAt(int i) {
+            return packed().pressureAt(i);
+        }
+
+        public float sizeAt(int i) {
+            return packed().sizeAt(i);
+        }
+
+        public int tiltXAt(int i) {
+            return packed().tiltXAt(i);
+        }
+
+        public int tiltYAt(int i) {
+            return packed().tiltYAt(i);
+        }
+
+        public long timeAt(int i) {
+            return packed().timeAt(i);
+        }
+
+        float distanceSq(float x, float y) {
+            int n = pointCount();
+            if (n == 0) {
+                return Float.MAX_VALUE;
+            }
+            if (n == 1) {
+                float dx = x - xAt(0);
+                float dy = y - yAt(0);
+                return dx * dx + dy * dy;
+            }
+            float best = Float.MAX_VALUE;
+            float prevX = xAt(0);
+            float prevY = yAt(0);
+            for (int i = 1; i < n; i++) {
+                float nextX = xAt(i);
+                float nextY = yAt(i);
+                float d = distanceToSegmentSq(x, y, prevX, prevY, nextX, nextY);
+                if (d < best) {
+                    best = d;
+                }
+                prevX = nextX;
+                prevY = nextY;
+            }
+            return best;
+        }
+
+        private StrokePoints packed() {
+            return (StrokePoints) points;
         }
 
         /** Same id, widths and color, every point shifted. */
         public InkStroke translated(float dx, float dy) {
-            ArrayList<TouchPoint> moved = copyPoints(points);
-            for (TouchPoint point : moved) {
-                point.x += dx;
-                point.y += dy;
-            }
-            return new InkStroke(id, moved, widths, color);
+            return new InkStroke(id, packed().shifted(dx, dy), widths, color);
         }
 
         /** New id, same shape and color, shifted. Used for paste / duplicate. */
         public InkStroke duplicated(float dx, float dy) {
-            ArrayList<TouchPoint> moved = copyPoints(points);
-            for (TouchPoint point : moved) {
-                point.x += dx;
-                point.y += dy;
-            }
-            return new InkStroke(UUID.randomUUID().toString(), moved, widths, color);
+            return new InkStroke(UUID.randomUUID().toString(), packed().shifted(dx, dy), widths, color);
         }
 
         public float[] widthCopy() {

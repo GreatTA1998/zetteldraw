@@ -34,7 +34,8 @@ public final class SyncWorker extends Worker {
         com.zetteldraw.penpoc.data.SyncStore store = ZettelData.repository(getApplicationContext());
         // UI owns restore (progress + freeze shell); do not claim/push under the flag.
         if (store.isRestoring()
-                || (!config.accessToken().isEmpty() && store.lastSyncedAt() == 0L)) {
+                || (!config.accessToken().isEmpty() && store.lastSyncedAt() == 0L
+                && store.pullCursor() == 0L)) {
             LaunchLog.mark("sync skipped: restore freeze");
             return Result.success();
         }
@@ -50,11 +51,22 @@ public final class SyncWorker extends Worker {
             SyncEngine.Result r = engine.run();
             if (r.blockedAsNonWriter) {
                 Log.w(TAG, "not live writer: " + r.writerBlockMessage);
-                SyncConfig.setWriterBlockMessage(getApplicationContext(), r.writerBlockMessage);
-                LaunchLog.mark("sync pull-only: not live writer — " + r.writerBlockMessage);
+                SyncConfig.noteLease(getApplicationContext(), false, r.writerBlockMessage, r.sotLabel, r.sotSince);
+                LaunchLog.mark("sync frozen: not live writer — " + r.writerBlockMessage);
                 return Result.success();
             }
-            SyncConfig.setWriterBlockMessage(getApplicationContext(), "");
+            try {
+                org.json.JSONObject w = client.writerStatus();
+                SyncConfig.noteWriterAnswer(getApplicationContext(), config.deviceId(),
+                        w.optString("device_id", ""),
+                        w.optString("device_label", ""), w.optLong("claimed_at", 0L),
+                        w.optBoolean("handoff_open", false),
+                        w.optBoolean("transfer_prepared", false)
+                                || "device_prepared".equals(w.optString("lease_state", "")),
+                        w.optString("state", ""));
+            } catch (Exception ignored) {
+                // Keep the last lease if the status read fails after a finished sync.
+            }
             SyncConfig.clearSessionExpired(getApplicationContext());
             String detail = "pushed " + r.pushed + ", pulled " + r.pulledNotebooks + " notebooks"
                     + (r.restoredFromCloud ? " (cloud seed)" : "");

@@ -1,59 +1,100 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  indexOfSliceId,
-  PAGE_WIDTH_PX,
-  replayZdl,
-  strokesForSlice,
-  type PaperStroke,
-  type ZdlPaper,
-  ZdlFormatError,
-} from "@/lib/zdl-paper";
 import { PAGE_ASPECT } from "@/components/page-grid";
+import { readInk } from "@/lib/api";
+import { cancelOpen, openEngine, pageSlice, type PageInk } from "@/lib/engine";
 
-const paperCache = new Map<string, Promise<ZdlPaper>>();
+const PAGE_WIDTH_PX = 1264;
+const paperCache = new Map<string, Promise<PageInk>>();
+const inkExpect = new Map<string, { bytes: number; hash: string }>();
+let paperUrl = "";
+let paperGen = 0;
 
-async function loadPaper(inkUrl: string): Promise<ZdlPaper> {
+/** Record the advertised length and hash before a replay. */
+export function expectInk(inkUrl: string, bytes: number, hash: string): void {
+  inkExpect.set(inkUrl, { bytes, hash });
+}
+
+/** Start a new notebook open. A late load of the previous notebook cannot cancel this one. */
+export function beginPaper(): void {
+  paperGen += 1;
+  paperUrl = "";
+  cancelOpen();
+}
+
+export function paperGeneration(): number {
+  return paperGen;
+}
+
+/** Drop a failed or cancelled replay so the next open starts clean. */
+export function forgetPaper(inkUrl: string): void {
+  paperCache.delete(inkUrl);
+}
+
+/** One engine replay per notebook ink URL. A stale URL does not cancel the current open. */
+export function loadPaper(inkUrl: string, gen = paperGen): Promise<PageInk> {
+  if (gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
+  if (paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
+  paperUrl = inkUrl;
   let job = paperCache.get(inkUrl);
   if (!job) {
-    job = (async () => {
-      const res = await fetch(inkUrl, { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(res.status === 404 ? "Ink log missing" : `Ink fetch failed (${res.status})`);
-      }
-      return replayZdl(await res.arrayBuffer());
-    })().catch((err) => {
-      paperCache.delete(inkUrl);
-      throw err;
-    });
+    const expect = inkExpect.get(inkUrl);
+    job = (expect ? readInk(inkUrl, expect.bytes, expect.hash) : Promise.reject(new Error("Ink log incomplete")))
+      .then(async (bytes) => {
+        if (gen !== paperGen || paperUrl !== inkUrl) throw new Error("Notebook open cancelled");
+        const engine = openEngine();
+        try {
+          return await engine.open(bytes);
+        } finally {
+          engine.close();
+        }
+      })
+      .catch((err) => {
+        paperCache.delete(inkUrl);
+        throw err;
+      });
     paperCache.set(inkUrl, job);
   }
   return job;
 }
 
-function drawStrokes(ctx: CanvasRenderingContext2D, strokes: PaperStroke[], scale: number) {
+export function prefetchPaper(inkUrl: string): void {
+  void loadPaper(inkUrl).catch(() => {});
+}
+
+function drawPage(ctx: CanvasRenderingContext2D, ink: PageInk, pageId: string, scale: number) {
+  const slice = pageSlice(ink, pageId);
+  if (!slice) return 0;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#111111";
   ctx.fillStyle = "#111111";
-  const minWidth = 1.1 / scale;
-  for (const stroke of strokes) {
-    const widths = stroke.widths.map((w) => Math.max(w, minWidth));
-    if (stroke.points.length === 1) {
+    const minWidth = 1.1 / scale;
+  let point = slice.pointAt;
+  let strokes = 0;
+  const yAt = (i: number) => ink.xy[(point + i) * 2 + 1] - slice.origin;
+  for (let s = slice.from; s < slice.to; s++) {
+    const n = ink.counts[s] ?? 0;
+    if (n <= 0) continue;
+    strokes += 1;
+    const widthAt = (i: number) => Math.max(ink.widths[point + i] ?? minWidth, minWidth);
+    if (n === 1) {
       ctx.beginPath();
-      ctx.arc(stroke.points[0].x, stroke.points[0].y, widths[0] / 2, 0, Math.PI * 2);
+      ctx.arc(ink.xy[point * 2], yAt(0), widthAt(0) / 2, 0, Math.PI * 2);
       ctx.fill();
-      continue;
+    } else {
+      for (let i = 1; i < n; i++) {
+        ctx.lineWidth = (widthAt(i - 1) + widthAt(i)) / 2;
+        ctx.beginPath();
+        ctx.moveTo(ink.xy[(point + i - 1) * 2], yAt(i - 1));
+        ctx.lineTo(ink.xy[(point + i) * 2], yAt(i));
+        ctx.stroke();
+      }
     }
-    for (let i = 1; i < stroke.points.length; i++) {
-      ctx.lineWidth = (widths[i - 1] + widths[i]) / 2;
-      ctx.beginPath();
-      ctx.moveTo(stroke.points[i - 1].x, stroke.points[i - 1].y);
-      ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
-      ctx.stroke();
-    }
+    point += n;
   }
+  return strokes;
 }
 
 interface Props {
@@ -61,9 +102,7 @@ interface Props {
   pageId: string;
   pageHeight?: number;
   className?: string;
-  /** When true, draw at lower res (neighbor peeks / grid cards). */
   compact?: boolean;
-  /** Hide Loading / Blank labels (grid cards keep chrome quiet). */
   quiet?: boolean;
 }
 
@@ -82,20 +121,17 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
     setStatus("loading");
     setMessage(null);
     loadPaper(inkUrl)
-      .then((paper) => {
+      .then((ink) => {
         if (cancelled) return;
-        const idx = indexOfSliceId(paper, pageId);
-        if (idx < 0) {
+        const slice = pageSlice(ink, pageId);
+        const canvas = canvasRef.current;
+        if (!slice || !canvas) {
           setStatus("blank");
           return;
         }
-        const height = paper.slices[idx].height;
-        const strokes = strokesForSlice(paper, idx);
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const pageWidth = paper.pageWidth || PAGE_WIDTH_PX;
-        const outWidth = compact ? 480 : pageWidth;
-        const scale = outWidth / pageWidth;
+        const height = slice.height || pageHeight;
+        const outWidth = compact ? 480 : PAGE_WIDTH_PX;
+        const scale = outWidth / PAGE_WIDTH_PX;
         const outHeight = Math.round(height * scale);
         canvas.width = outWidth;
         canvas.height = outHeight;
@@ -109,14 +145,14 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
         ctx.fillRect(0, 0, outWidth, outHeight);
         ctx.save();
         ctx.scale(scale, scale);
-        drawStrokes(ctx, strokes, scale);
+        const strokes = drawPage(ctx, ink, pageId, scale);
         ctx.restore();
-        setStatus(strokes.length === 0 ? "blank" : "ready");
+        setStatus(strokes === 0 ? "blank" : "ready");
       })
       .catch((err) => {
         if (cancelled) return;
         setStatus("error");
-        setMessage(err instanceof ZdlFormatError ? "Unreadable ink log" : err instanceof Error ? err.message : "Ink failed");
+        setMessage(err instanceof Error ? err.message : "Ink failed");
       });
     return () => {
       cancelled = true;

@@ -3,22 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "npm run build --prefix ../shared/zdl",
     "dev": "next dev -p 43917",
-    "prebuild": "npm run build --prefix ../shared/zdl",
     "build": "next build",
+    "build:cloudflare": "NEXT_OUTPUT=standalone npm run build && node scripts/flatten-standalone.mjs && opennextjs-cloudflare build --skipNextBuild && node scripts/bypass-response-batcher.mjs",
+    "preview": "npm run build:cloudflare && opennextjs-cloudflare preview",
+    "deploy:cloudflare": "npm run build:cloudflare && opennextjs-cloudflare deploy",
     "start": "next start -H 0.0.0.0 -p ${PORT:-43917}",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "pretest": "npm run build --prefix ../shared/zdl",
     "test": "vitest run"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
-    "@dnd-kit/core": "^6.3.1",
-    "@dnd-kit/sortable": "^10.0.0",
-    "@dnd-kit/utilities": "^3.2.2",
-    "@zetteldraw/zdl": "file:../shared/zdl",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.48.0",
@@ -27,13 +23,13 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "server-only": "^0.0.1",
-    "shadcn": "^4.21.0",
     "sonner": "^2.0.8",
     "swr": "^2.5.1",
     "tailwind-merge": "^3.7.0",
     "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.20.7",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^22.20.4",
     "@types/react": "^19",
@@ -42,6 +38,7 @@
     "eslint-config-next": "16.3.6",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "vitest": "^5.0.2"
+    "vitest": "^5.0.2",
+    "wrangler": "^4.173.0"
   }
 }
