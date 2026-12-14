@@ -7,14 +7,8 @@ import { loadPages } from "@/lib/pages";
 
 const PAGE_WIDTH_PX = 1264;
 const paperCache = new Map<string, Promise<PageInk>>();
-const inkExpect = new Map<string, { bytes: number; hash: string }>();
 let paperUrl = "";
 let paperGen = 0;
-
-/** Record the advertised length and hash before a replay. */
-export function expectInk(inkUrl: string, bytes: number, hash: string): void {
-  inkExpect.set(inkUrl, { bytes, hash });
-}
 
 /** Start a new notebook open. A late load of the previous notebook cannot cancel this one. */
 export function beginPaper(): void {
@@ -56,10 +50,6 @@ export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<
     paperCache.set(inkUrl, job);
   }
   return job;
-}
-
-export function prefetchPaper(inkUrl: string): void {
-  void loadPaper(inkUrl).catch(() => {});
 }
 
 function drawPage(ctx: CanvasRenderingContext2D, ink: PageInk, pageId: string, scale: number) {

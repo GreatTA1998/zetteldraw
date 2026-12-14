@@ -147,7 +147,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     pagesKey,
     async (key: string) => {
       const id = key.slice("/api/zd/notebooks/".length, key.indexOf("/pages"));
-      return loadPages(id, false);
+      return loadPages(id, false, true, selected);
     },
     {
     refreshInterval: refreshMs,

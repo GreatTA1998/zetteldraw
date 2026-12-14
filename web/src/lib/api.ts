@@ -58,11 +58,6 @@ export class ApiError extends Error {
   }
 }
 
-/** Server /web/... paths as served through the Next.js proxy. */
-export function proxied(serverPath: string | null): string | null {
-  return serverPath ? serverPath.replace(/^\/web\//, "/api/zd/") : null;
-}
-
 /** Download a notebook log and refuse a short or altered body. */
 export async function readInk(url: string, bytes: number, hash: string): Promise<Uint8Array> {
   const res = await fetch(url, { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(90_000) });
