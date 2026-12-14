@@ -16,10 +16,6 @@ export function beginPaper(): void {
   paperUrl = "";
 }
 
-export function paperGeneration(): number {
-  return paperGen;
-}
-
 /** Drop a failed or cancelled replay so the next open starts clean. */
 export function forgetPaper(inkUrl: string): void {
   paperCache.delete(inkUrl);

@@ -35,8 +35,3 @@ export async function accessToken(): Promise<string | null> {
   const jar = await cookies();
   return jar.get(TOKEN_COOKIE)?.value || null;
 }
-
-/** @deprecated use accessToken */
-export async function deviceToken(): Promise<string | null> {
-  return accessToken();
-}

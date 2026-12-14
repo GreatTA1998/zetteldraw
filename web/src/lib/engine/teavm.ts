@@ -22,6 +22,7 @@ const OPEN_MS = 90_000;
 let library: Worker | null = null;
 let chain: Promise<unknown> = Promise.resolve();
 const opened = new Map<string, string>();
+const resident = new Map<string, PageInk>();
 
 function transferable(bytes: Uint8Array): ArrayBuffer {
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
@@ -42,7 +43,10 @@ function call(message: Record<string, unknown>, transfer: Transferable[] = []): 
         window.clearTimeout(timer);
         const reply = event.data as WorkerReply;
         if (!reply.ok) reject(new Error(reply.error || "engine call failed"));
-        else resolve(reply);
+        else {
+          if (message.op !== "open" && message.op !== "pages" && message.op !== "stroke") resident.clear();
+          resolve(reply);
+        }
       };
       worker.onerror = (event) => {
         window.clearTimeout(timer);
@@ -81,7 +85,9 @@ export async function openNotebook(id: string, bytes: Uint8Array, hash: string):
   const payload = transferable(bytes);
   const reply = await call({ op: "open", id, bytes: payload }, [payload]);
   opened.set(id, hash);
-  return inkOf(reply);
+  const ink = inkOf(reply);
+  resident.set(id, ink);
+  return ink;
 }
 
 export function notebookReady(id: string, hash: string): boolean {
@@ -91,11 +97,16 @@ export function notebookReady(id: string, hash: string): boolean {
 
 export function forgetNotebook(id: string): void {
   opened.delete(id);
+  resident.delete(id);
 }
 
 /** Pages of a Ready notebook. Refuses when that log has not been opened. */
 export async function paperPages(id: string): Promise<PageInk> {
-  return inkOf(await call({ op: "pages", id }));
+  const hit = resident.get(id);
+  if (hit && opened.has(id)) return hit;
+  const ink = inkOf(await call({ op: "pages", id }));
+  resident.set(id, ink);
+  return ink;
 }
 
 /** Pen-up. InkRenderer measures the widths, then NotebookPaper.appendStroke records the stroke. */
@@ -108,7 +119,9 @@ export async function appendStroke(
 ): Promise<{ bytes: Uint8Array; ink: PageInk }> {
   const reply = await call({ op: "stroke", id: notebookId, pageId, strokeId, xy, pressure });
   if (!reply.bytes) throw new Error("Stroke did not rewrite the log");
-  return { bytes: reply.bytes, ink: inkOf(reply) };
+  const ink = inkOf(reply);
+  resident.set(notebookId, ink);
+  return { bytes: reply.bytes, ink };
 }
 
 /** CanvasActivity.movePageToNotebook → RoomBoardRepository.movePageToNotebook. */
@@ -138,10 +151,6 @@ export async function undoPendingDelete(): Promise<Uint8Array | undefined> {
 
 export async function commitPendingDelete(): Promise<void> {
   await call({ op: "commitDelete" });
-}
-
-export function cancelOpen(): void {
-  // Resident papers stay open. A new selection reads the Ready paper.
 }
 
 export class TeaVmEngine implements PaperEngine {

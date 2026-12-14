@@ -40,16 +40,17 @@ function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): Page
 /** Page order is the resident paper. A notebook is not shown until its log is Ready. */
 export async function loadPages(notebookId: string, withLinks: boolean, view = true, known?: Notebook): Promise<LogPages> {
   const early = known?.id === notebookId && known.ink_url && known.ink_hash && !notebookReady(notebookId, known.ink_hash)
-    ? readInk(known.ink_url, known.ink_bytes ?? 0, known.ink_hash)
+    ? readInk(known.ink_url, known.ink_bytes ?? 0, known.ink_hash).then((bytes) => openNotebook(notebookId, bytes, known.ink_hash as string))
     : null;
   if (early) void early.catch(() => {});
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
+  if (early && known?.ink_hash === log.ink_hash) await early.catch(() => null);
   const ready = notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash));
   const ink = ready
     ? await paperPages(notebookId)
     : await openNotebook(
         notebookId,
-        await (early && known?.ink_hash === log.ink_hash ? early : readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash)),
+        await readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash),
         log.ink_hash,
       );
   if (view && typeof document !== "undefined") {
