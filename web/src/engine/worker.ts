@@ -3,7 +3,19 @@ import { http } from "./http";
 import { Storage } from "./storage";
 import type { EngineStatus, Reply, Request } from "./types";
 
-declare const self: DedicatedWorkerGlobalScope & { zdfs?: Storage; zdhttp?: typeof http };
+declare const self: DedicatedWorkerGlobalScope & {
+  zdfs?: Storage;
+  zdhttp?: typeof http;
+  /** Engine wasm memory. JsBytes splat reads it; set before the module instantiates. */
+  zdmem?: WebAssembly.Memory;
+};
+
+const origInstantiate = WebAssembly.instantiate;
+WebAssembly.instantiate = function (this: typeof WebAssembly, ...args: never[]) {
+  const imports = args[1] as { env?: { memory?: WebAssembly.Memory } } | undefined;
+  if (imports?.env?.memory) self.zdmem = imports.env.memory;
+  return origInstantiate.apply(this, args as unknown as Parameters<typeof WebAssembly.instantiate>);
+} as typeof WebAssembly.instantiate;
 
 type Exports = Record<string, (...args: unknown[]) => unknown>;
 type Result = Record<string, unknown> & { ok: boolean; error?: string; outbox?: number };
