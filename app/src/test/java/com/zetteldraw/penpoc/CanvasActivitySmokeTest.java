@@ -179,7 +179,7 @@ public class CanvasActivitySmokeTest {
     }
 
     @Test
-    public void pageMenuWipesAndDeletesWithConfirmAndEmptySheetShowsCreate() {
+    public void pageMenuWipesAndDeletesWithoutConfirmAndEmptySheetShowsCreate() {
         Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
         BoardRepository repo = ZettelData.repository(app);
         assertTrue(repo.ensureSheet(null, 800));
@@ -207,13 +207,24 @@ public class CanvasActivitySmokeTest {
         menus.get(0).performClick();
         idle();
         click(root, "Wipe");
-        assertNotNull(find(root, "Wipe this page?"));
-        click(root, "Cancel");
-        assertFalse(first.isBlank());
+        assertNull("no wipe confirm dialog", find(root, "Wipe this page?"));
+        assertNotNull(find(root, "Page wiped"));
+        assertNotNull(find(root, "Undo"));
+        assertTrue(first.isBlank());
+        click(root, "Undo");
+        idle();
+        assertFalse("Undo restores the wiped ink", first.isBlank());
+        assertNull(find(root, "Page wiped"));
         byDescription(root, "Page options").get(0).performClick();
         idle();
         click(root, "Wipe");
-        clickLast(root, "Wipe");
+        assertTrue(first.isBlank());
+        assertNotNull(find(root, "Page wiped"));
+
+        // Timeout commits the wipe, same as delete. Advance past the 5s chip.
+        ShadowLooper.idleMainLooper(5, java.util.concurrent.TimeUnit.SECONDS);
+        idle();
+        assertNull(find(root, "Page wiped"));
         assertTrue(first.isBlank());
 
         byDescription(root, "Page options").get(0).performClick();
@@ -240,6 +251,40 @@ public class CanvasActivitySmokeTest {
         assertTrue("empty Ready sheet is valid", pages.isEmpty());
         assertTrue(pageLabels(root).isEmpty());
         assertEquals("Create new page remains", 1, byDescription(root, "Create new page").size());
+        controller.pause().stop().destroy();
+    }
+
+    /** v266 non-writer freeze: Wipe must not clear ink on a copy that is not the live writer. */
+    @Test
+    public void nonWriterFreezeBlocksWipe() {
+        Application app = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+        BoardRepository repo = ZettelData.repository(app);
+        assertTrue(repo.ensureSheet(null, 800));
+        if (repo.scratchpadPages().isEmpty()) {
+            repo.createPage(null);
+        }
+        Board first = repo.scratchpadPages().get(0);
+        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        repo.saveInk(first);
+
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        idle();
+        loadScratchpad(root);
+        // Direct prefs: saveGoogleSession schedules WorkManager, which smoke tests do not init.
+        app.getSharedPreferences("zetteldraw_sync", android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putString("google_email", "a@b.c")
+                .putString("google_sub", "sub")
+                .apply();
+        com.zetteldraw.penpoc.sync.SyncConfig.noteLease(app, false, "not live", "other", 1L);
+        byDescription(root, "Page options").get(0).performClick();
+        idle();
+        click(root, "Wipe");
+        assertFalse("frozen non-writer must not wipe", first.isBlank());
+        assertNull(find(root, "Page wiped"));
+        app.getSharedPreferences("zetteldraw_sync", android.content.Context.MODE_PRIVATE)
+                .edit().clear().apply();
         controller.pause().stop().destroy();
     }
 

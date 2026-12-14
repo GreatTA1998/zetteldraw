@@ -92,7 +92,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     private volatile SyncStore.InkPullPolicy inkPullPolicy = SyncStore.InkPullPolicy.CATCH_UP;
     /** Prepare-gate hashes already PUT to the sync host (meta-only push). */
     private final HashSet<String> remoteInkHashes = new HashSet<>();
-    /** At most one deferred page delete (Undo snackbar). Null when idle. */
+    /** At most one deferred wipe or delete (Undo snackbar). Null when idle. */
     private PendingDelete pendingDelete;
 
     public RoomBoardRepository(ZettelDatabase db, InkFileStore ink, InkMirror mirror,
@@ -160,6 +160,9 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
         @Override public boolean allowRemoteInkAdopt() {
             return RoomBoardRepository.this.allowRemoteInkAdopt();
+        }
+        @Override public boolean claimAdopt() {
+            return RoomBoardRepository.this.inkPullPolicy() == SyncStore.InkPullPolicy.CLAIM_ADOPT;
         }
         @Override
         public void bindPaperToBoards(String sheetId, NotebookPaper paper) {
@@ -518,23 +521,27 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return file.isFile() ? file.length() : 0L;
     }
 
+    /**
+     * Wipe with the same one-slot undo window as delete: snapshot, tear the
+     * slice ink, hold flush so disk stays pre-wipe until commit.
+     */
     @Override
-    public void wipePage(String boardId) {
-        synchronized (lock) {
-            if (paperWipeLocked(boardId)) {
-                return;
-            }
-            LaunchLog.mark("wipePage refused: not Ready " + boardId);
-        }
+    public boolean wipePage(String boardId) {
+        return holdTear(boardId, true);
     }
 
     /**
      * Tear-delete with a one-slot undo window: hold flush so disk/outbox stay
-     * pre-delete until {@link #commitPendingDelete}. A new delete commits any
+     * pre-delete until {@link #commitPendingDelete}. A new tear commits any
      * prior pending first. Only the open sheet that holds the page is touched.
      */
     @Override
     public boolean deletePage(String boardId) {
+        return holdTear(boardId, false);
+    }
+
+    /** Shared wipe/delete: memory tear, holdFlush, one pending undo payload. */
+    private boolean holdTear(String boardId, boolean wipe) {
         if (boardId == null) {
             return false;
         }
@@ -542,14 +549,19 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             commitPendingDeleteLocked();
             InkSheetStore.OpenSheet sheet = readySheetHoldingLocked(boardId);
             if (sheet == null) {
-                LaunchLog.mark("deletePage refused: not Ready " + boardId);
+                LaunchLog.mark((wipe ? "wipePage" : "deletePage") + " refused: not Ready " + boardId);
                 return false;
             }
             NotebookPaper.State before = sheet.paper.snapshot();
-            sheet.paper.tearDelete(sheet.paper.indexOfSliceId(boardId));
+            int slice = sheet.paper.indexOfSliceId(boardId);
+            if (wipe) {
+                sheet.paper.tearWipe(slice);
+            } else {
+                sheet.paper.tearDelete(slice);
+            }
             sheetStore.setSheetFlushHeld(sheet.sheetId, true);
             syncAllSliceIndices(sheet.paper);
-            pendingDelete = new PendingDelete(boardId, sheet, before);
+            pendingDelete = new PendingDelete(boardId, sheet, before, wipe);
             return true;
         }
     }
@@ -589,7 +601,9 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         pendingDelete = null;
         String sheetId = pending.sheet.sheetId;
         sheetStore.setSheetFlushHeld(sheetId, false);
-        tombstoneLinksTouchingLocked(pending.pageId);
+        if (!pending.wipe) {
+            tombstoneLinksTouchingLocked(pending.pageId);
+        }
         writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
     }
 
@@ -898,25 +912,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         HashMap<String, File> largeBlobs = new HashMap<>();
         ArrayList<NotebookLogEntity> logsKept = new ArrayList<>();
         for (NotebookLogEntity row : logs) {
-            if (stagePushBlob(row.id, row.inkHash, row.deletedAt, ink.logFile(row.id),
-                    haveLarge, smallBlobs, largeBlobs, this::readLogQuietly,
-                    this::isRemoteInkHashKnown)) {
+            if (stagePushBlob(row.id, row.inkHash, row.deletedAt, ink.logFile(row.id), haveLarge, smallBlobs, largeBlobs, this::readLogQuietly, this::isRemoteInkHashKnown)) {
                 logsKept.add(row);
             }
         }
         synchronized (lock) {
             for (NotebookLogEntity seen : logsKept) {
                 NotebookLogEntity row = dao.notebookLog(seen.id);
-                if (row == null || !sameInkOutbox(seen.inkHash, seen.deletedAt, seen.updatedAt, seen.rev,
-                        row.inkHash, row.deletedAt, row.updatedAt, row.rev)) {
-                    continue;
-                }
+                if (row == null || !sameInkOutbox(seen.inkHash, seen.deletedAt, seen.updatedAt, seen.rev, row.inkHash, row.deletedAt, row.updatedAt, row.rev)) continue;
                 if (!attachPushBlob(row.id, row.inkHash, smallBlobs, largeBlobs, batch, (hash, bytes) -> {
-                    row.inkHash = hash;
-                    row.inkBytes = bytes;
+                    row.inkHash = hash; row.inkBytes = bytes; dao.upsertNotebookLog(row);
+                })) continue;
+                File inkFile = ink.logFile(row.id);
+                if (row.deletedAt == null && inkFile.isFile() && row.inkBytes != inkFile.length()) {
+                    row.inkBytes = inkFile.length();
                     dao.upsertNotebookLog(row);
-                })) {
-                    continue;
                 }
                 batch.logs.add(row);
             }
@@ -960,53 +970,32 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      * Hashes already on the sync host stay meta-only (no slot, no body) so Prepare
      * Syncing changes can push dozens of Ready logs in one round.
      */
-    private static boolean stagePushBlob(
-            String id, String inkHash, Long deletedAt, File file, boolean[] haveLarge,
-            HashMap<String, byte[]> small, HashMap<String, File> large,
-            Function<String, byte[]> reader, java.util.function.Predicate<String> remoteKnown) {
-        if (inkHash == null || deletedAt != null || !file.exists()) {
-            return true;
-        }
-        if (remoteKnown.test(inkHash)) {
-            return true;
-        }
+    private static boolean stagePushBlob(String id, String inkHash, Long deletedAt, File file, boolean[] haveLarge, HashMap<String, byte[]> small, HashMap<String, File> large, Function<String, byte[]> reader, java.util.function.Predicate<String> remoteKnown) {
+        if (inkHash == null || deletedAt != null || !file.exists() || remoteKnown.test(inkHash)) return true;
         if (file.length() > SyncStore.INLINE_BLOB_MAX_BYTES) {
-            if (haveLarge[0]) {
-                return false;
-            }
+            if (haveLarge[0]) return false;
             haveLarge[0] = true;
             large.put(id, file);
             return true;
         }
         byte[] bytes = reader.apply(id);
-        if (bytes != null) {
-            small.put(id, bytes);
-        }
+        if (bytes != null) small.put(id, bytes);
         return true;
     }
 
-    /** Attach staged bytes; repair hash when file is newer. False = large hash failed. */
-    private static boolean attachPushBlob(
-            String id, String inkHash, HashMap<String, byte[]> small, HashMap<String, File> large,
-            PushBatch batch, BiConsumer<String, Long> repairHash) {
+    private static boolean attachPushBlob(String id, String inkHash, HashMap<String, byte[]> small, HashMap<String, File> large, PushBatch batch, BiConsumer<String, Long> repairHash) {
         byte[] bytes = small.get(id);
         if (bytes != null) {
             String actual = InkFileStore.sha256(bytes);
-            if (!actual.equals(inkHash)) {
-                repairHash.accept(actual, (long) bytes.length);
-            }
+            if (!actual.equals(inkHash)) repairHash.accept(actual, (long) bytes.length);
             batch.blobs.put(actual, bytes);
             return true;
         }
         File largeFile = large.get(id);
-        if (largeFile == null) {
-            return true;
-        }
+        if (largeFile == null) return true;
         try {
             String actual = InkFileStore.sha256File(largeFile);
-            if (!actual.equals(inkHash)) {
-                repairHash.accept(actual, largeFile.length());
-            }
+            if (!actual.equals(inkHash)) repairHash.accept(actual, largeFile.length());
             batch.blobFiles.put(actual, largeFile);
             return true;
         } catch (IOException e) {
@@ -1015,11 +1004,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** Outbox re-read unchanged: same ink meta fields for log (or legacy board attach). */
-    private static boolean sameInkOutbox(String aHash, Long aDeleted, long aUpdated, long aRev,
-                                         String bHash, Long bDeleted, long bUpdated, long bRev) {
-        return Objects.equals(aHash, bHash) && Objects.equals(aDeleted, bDeleted)
-                && aUpdated == bUpdated && aRev == bRev;
+    private static boolean sameInkOutbox(String aHash, Long aDeleted, long aUpdated, long aRev, String bHash, Long bDeleted, long bUpdated, long bRev) {
+        return Objects.equals(aHash, bHash) && Objects.equals(aDeleted, bDeleted) && aUpdated == bUpdated && aRev == bRev;
     }
 
     @Override
@@ -1037,8 +1023,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                             setRevLocked(result.entity(), result.id(), result.rev());
                             // fall through — drop outbox when unchanged (won or lost)
                         case PushResult.CONFLICT_LOST:
-                            // CONFLICT_LOST: server kept its row and shelved ours;
-                            // next pull brings both down.
+                            // Server kept its row and shelved ours. Record the
+                            // restamped rev so a rev-0 log is not queued forever
+                            // when Prepare does not pull.
+                            setRevLocked(result.entity(), result.id(), result.rev());
                             dao.deleteOutboxIfUnchanged(result.entity(), result.id(), queuedAt);
                             break;
                         default:
@@ -1067,23 +1055,47 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return sheetStore.localInkLogHash(sheetId);
     }
 
+    private record LogSnap(String id, String inkHash, long inkBytes, long rev, File file, String label) {}
+
     @Override
-    public List<LocalInkBlob> localInkBlobs() {
-        ArrayList<LocalInkBlob> out = new ArrayList<>();
+    public List<LiveLogEntry> localLiveLogs() {
+        ArrayList<LogSnap> snaps = new ArrayList<>();
         synchronized (lock) {
             for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                if (row.deletedAt != null || row.conflictOf != null) {
-                    continue;
-                }
-                File file = ink.logFile(row.id);
-                if (!file.isFile() || file.length() == 0) {
-                    continue;
-                }
-                try {
-                    out.add(new LocalInkBlob(InkFileStore.sha256File(file), file, notebookLogLabel(row)));
-                } catch (IOException e) {
-                    LaunchLog.mark("localInkBlobs hash failed " + row.id + ": " + e.getMessage());
-                }
+                if (row.deletedAt != null || row.conflictOf != null) continue;
+                snaps.add(new LogSnap(row.id, row.inkHash, row.inkBytes, row.rev,
+                        ink.logFile(row.id), notebookLogLabel(row)));
+            }
+        }
+        ArrayList<LiveLogEntry> out = new ArrayList<>();
+        ArrayList<LiveLogEntry> drifted = new ArrayList<>();
+        for (LogSnap snap : snaps) {
+            if (!snap.file.isFile() || snap.file.length() == 0) continue;
+            try {
+                long len = snap.file.length();
+                String hash = InkFileStore.sha256File(snap.file);
+                LiveLogEntry entry = new LiveLogEntry(snap.id, hash, len, snap.file, snap.label, snap.rev);
+                out.add(entry);
+                if (!hash.equals(snap.inkHash) || snap.inkBytes != len) drifted.add(entry);
+            } catch (IOException e) {
+                LaunchLog.mark("localLiveLogs hash failed " + snap.id + ": " + e.getMessage());
+            }
+        }
+        if (!drifted.isEmpty()) {
+            long now = System.currentTimeMillis();
+            synchronized (lock) {
+                db.runInTransaction(() -> {
+                    for (LiveLogEntry entry : drifted) {
+                        NotebookLogEntity row = dao.notebookLog(entry.id());
+                        if (row == null || row.deletedAt != null || row.conflictOf != null) continue;
+                        if (!entry.inkHash().equals(row.inkHash) || row.inkBytes != entry.inkBytes()) {
+                            row.inkHash = entry.inkHash();
+                            row.inkBytes = entry.inkBytes();
+                            row.updatedAt = now;
+                            dao.upsertNotebookLog(row);
+                        }
+                    }
+                });
             }
         }
         return out;
@@ -1099,34 +1111,23 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     @Override
-    public int queueAllLiveLogsForUpload() {
+    public int queueLogsForUpload(java.util.Collection<String> logIds) {
+        if (logIds == null || logIds.isEmpty()) return 0;
         synchronized (lock) {
             int[] added = {0};
             db.runInTransaction(() -> {
-                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                    if (row.deletedAt != null || row.conflictOf != null || row.inkHash == null) {
-                        continue;
-                    }
-                    if (!ink.logFile(row.id).isFile()) {
-                        continue;
-                    }
-                    if (queueIfAbsent(OutboxEntry.LOG, row.id)) {
-                        added[0]++;
-                    }
+                for (String id : logIds) {
+                    if (id != null && queueIfAbsent(OutboxEntry.LOG, id)) added[0]++;
                 }
             });
-            if (added[0] > 0) {
-                LaunchLog.mark("queueAllLiveLogsForUpload added " + added[0] + " outbox rows");
-            }
+            if (added[0] > 0) LaunchLog.mark("queueLogsForUpload added " + added[0] + " outbox rows");
             return added[0];
         }
     }
 
     @Override
     public void rememberRemoteInkHash(String hash) {
-        if (hash != null && !hash.isEmpty()) {
-            remoteInkHashes.add(hash);
-        }
+        if (hash != null && !hash.isEmpty()) remoteInkHashes.add(hash);
     }
 
     @Override
@@ -1137,37 +1138,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public boolean isRemoteInkHashKnown(String hash) {
         return hash != null && remoteInkHashes.contains(hash);
-    }
-
-    @Override
-    public List<HeldLiveLog> heldLiveLogs() {
-        ArrayList<HeldLiveLog> out = new ArrayList<>();
-        synchronized (lock) {
-            db.runInTransaction(() -> {
-                for (NotebookLogEntity row : dao.liveNotebookLogs()) {
-                    if (row.deletedAt != null || row.conflictOf != null) {
-                        continue;
-                    }
-                    File file = ink.logFile(row.id);
-                    if (!file.isFile() || file.length() == 0) {
-                        continue;
-                    }
-                    try {
-                        String hash = InkFileStore.sha256File(file);
-                        if (!hash.equals(row.inkHash)) {
-                            row.inkHash = hash;
-                            row.inkBytes = file.length();
-                            row.updatedAt = System.currentTimeMillis();
-                            dao.upsertNotebookLog(row);
-                        }
-                        out.add(new HeldLiveLog(row.id, hash));
-                    } catch (IOException e) {
-                        LaunchLog.mark("heldLiveLogs hash failed " + row.id + ": " + e.getMessage());
-                    }
-                }
-            });
-        }
-        return out;
     }
 
     @Override
@@ -1380,6 +1350,26 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
+    @Override
+    public String unfinishedPrepareChange() {
+        synchronized (lock) {
+            java.util.List<OutboxEntry> batch = dao.outboxBatch(1);
+            if (batch.isEmpty()) return "";
+            OutboxEntry entry = batch.get(0);
+            if (OutboxEntry.LOG.equals(entry.entity)) {
+                NotebookLogEntity row = dao.notebookLog(entry.id);
+                String label = row == null ? entry.id : notebookLogLabel(row);
+                return label + " log " + entry.id;
+            }
+            if (OutboxEntry.NOTEBOOK.equals(entry.entity)) {
+                NotebookEntity row = dao.notebook(entry.id);
+                String label = row == null || row.title.isEmpty() ? entry.id : row.title;
+                return "notebook " + label;
+            }
+            return entry.entity + " " + entry.id;
+        }
+    }
+
     /** Newest outbox {@code queued_at}, or 0 when empty — Prepare outcome watermark only. */
     public long maxOutboxQueuedAt() {
         synchronized (lock) {
@@ -1441,20 +1431,17 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     /**
-     * Settings → Compact &amp; back-up over every live ink log. Blocks the
-     * calling background thread for the whole pass; the gate that keeps live
-     * ink safe is {@link InkCompaction}. {@code cloudPrefix} is this run's
-     * folder ({@code <deviceId>/<utc time>}).
+     * Settings → Compact over every live ink log. Blocks the calling background
+     * thread for the whole pass; the gate that keeps live ink safe is {@link InkCompaction}.
      */
-    public InkCompaction.Report compactAndBackUp(InkCompaction.Uploader uploader, String cloudPrefix,
-                                                 Consumer<String> progress) {
+    public InkCompaction.Report compact(Consumer<String> progress) {
         LinkedHashMap<String, String> labels = new LinkedHashMap<>();
         synchronized (lock) {
             for (NotebookLogEntity row : dao.liveNotebookLogs()) {
                 labels.put(row.id, notebookLogLabel(row));
             }
         }
-        return new InkCompaction(sheetStore, ink, writer, uploader, progress).run(labels, cloudPrefix);
+        return new InkCompaction(sheetStore, ink, writer, progress).run(labels);
     }
 
     @Override
@@ -1719,18 +1706,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return false;
     }
 
-    /** Paper wipe by page id on a Ready sheet — never trusts cached sliceIndex. */
-    private boolean paperWipeLocked(String boardId) {
-        InkSheetStore.OpenSheet sheet = boardId == null ? null : readySheetHoldingLocked(boardId);
-        if (sheet == null) {
-            return false;
-        }
-        commitPendingDeleteLocked();
-        sheet.paper.tearWipe(sheet.paper.indexOfSliceId(boardId));
-        writer.execute(() -> sheetStore.flushSheetOrFalse(sheet.sheetId));
-        return true;
-    }
-
     private void queueLocked(String entity, String id, String op) {
         OutboxEntry entry = new OutboxEntry();
         entry.entity = entity;
@@ -1875,6 +1850,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      * rewritten shorter (as after tearMoveInsert). Used to exercise the
      * holdFlush pull guard.
      */
+    InkSheetStore sheetStoreForTest() {
+        return sheetStore;
+    }
+
     public void markSheetFlushedForTest(String notebookId) {
         synchronized (lock) {
             InkSheetStore.OpenSheet open = sheetStore.get(NotebookPaper.sheetId(notebookId));
@@ -1944,18 +1923,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /** Deferred delete slot: disk stays pre-tear (holdFlush) until commit; Undo restores {@link #before}. */
+    /** Deferred wipe or delete: disk stays pre-tear until commit; Undo restores {@link #before}. */
     private static final class PendingDelete {
         final String pageId;
         final InkSheetStore.OpenSheet sheet;
         final NotebookPaper paper;
         final NotebookPaper.State before;
+        final boolean wipe;
 
-        PendingDelete(String pageId, InkSheetStore.OpenSheet sheet, NotebookPaper.State before) {
+        PendingDelete(String pageId, InkSheetStore.OpenSheet sheet, NotebookPaper.State before,
+                      boolean wipe) {
             this.pageId = pageId;
             this.sheet = sheet;
             this.paper = sheet.paper;
             this.before = before;
+            this.wipe = wipe;
         }
     }
 

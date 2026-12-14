@@ -58,6 +58,11 @@ public final class InkSheetStore {
 
         /** False while live writer — push-only ink (no adopt over local). */
         boolean allowRemoteInkAdopt();
+
+        /** True only while a Hand-back claim is adopting cloud structure. */
+        default boolean claimAdopt() {
+            return false;
+        }
     }
 
     /**
@@ -402,7 +407,8 @@ public final class InkSheetStore {
                 unflushed,
                 deps.pendingLog(remote.id),
                 local == null ? 0L : local.updatedAt,
-                remote.updatedAt));
+                remote.updatedAt,
+                deps.claimAdopt()));
 
         switch (decision) {
             case SHELVE_CONFLICT_COPY:
@@ -472,7 +478,7 @@ public final class InkSheetStore {
                                           OpenSheet open, List<Runnable> mirrorOps) throws IOException {
         // Disk guard: never shrink a longer local .zdl (Apply should already refuse).
         long disk = localInkLogBytes(remote.id);
-        if (disk > 0 && bytes != null && bytes.length < disk) {
+        if (!deps.claimAdopt() && disk > 0 && bytes != null && bytes.length < disk) {
             throw new IOException("refused shorter .zdl write for " + remote.id
                     + " remoteBytes=" + bytes.length + " diskBytes=" + disk);
         }
@@ -607,7 +613,7 @@ public final class InkSheetStore {
     }
 
     /**
-     * Identity of the log Compact &amp; back-up read: length + sha256 (so the
+     * Identity of the log Compact read: length + sha256 (so the
      * re-check copies nothing), the paper generation, and whether it was the
      * open Ready paper or the disk file. {@link #swapCompactedLog} refuses
      * unless the live log is still exactly this.

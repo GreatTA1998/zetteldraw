@@ -33,12 +33,12 @@ public record SyncConfig(
     private static final String KEY_DEVICE = "device_id";
     private static final String KEY_WRITER_BLOCK = "writer_block_msg";
     private static final String KEY_NESTING_REPAIR_CODE = "nesting_repair_code";
-    private static final String KEY_LAST_COMPACT = "last_compact_at";
     private static final String KEY_SESSION_EXPIRED = "session_expired";
     private static final String KEY_LAST_RESTORE_AT = "last_restore_at";
     private static final String KEY_LAST_RESTORE_NOTEBOOKS = "last_restore_notebooks";
     private static final String KEY_LAST_RESTORE_PAGES = "last_restore_pages";
-
+    private static final String KEY_SOT_LABEL = "sot_label";
+    private static final String KEY_SOT_SINCE = "sot_since";
     public SyncConfig {
         serverUrl = trimSlash(serverUrl);
         deviceToken = deviceToken == null ? "" : deviceToken;
@@ -141,22 +141,75 @@ public record SyncConfig(
         prefs(context).edit().putString(KEY_WRITER_BLOCK, message == null ? "" : message).apply();
     }
 
+    /** Persist lease snapshot. A non-empty writer block is the only frozen state. */
+    public static void noteLease(Context context, boolean live, String block, String label, long since) {
+        SharedPreferences.Editor edit = prefs(context).edit();
+        edit.putString(KEY_WRITER_BLOCK, live ? "" : (block == null ? "" : block));
+        if (label != null) {
+            edit.putString(KEY_SOT_LABEL, label);
+        }
+        if (since > 0L) {
+            edit.putLong(KEY_SOT_SINCE, since);
+        }
+        edit.apply();
+    }
+
+    public static boolean liveWriter(Context context) {
+        return writerBlockMessage(context).isEmpty();
+    }
+
+    public static final String HANDOFF_READ_ONLY = "Hand-off in progress, read-only";
+    public static final String HANDING_OFF = "Handing off... do not close";
+    public static final String HANDOFF_COMPLETE =
+            "Hand-off complete: your library is on the cloud (read-only here)";
+    public static final String CLAIM_READY = "Cloud edits ready: Claim";
+
+    /**
+     * Apply a {@code GET /web/writer} answer. Freeze when the server names a
+     * different device, when hand-off is open, when the cloud is the writer,
+     * or when this device is sealed after Prepare. An empty device id leaves
+     * the last known lease state alone.
+     *
+     * @return false when the answer was not explicit
+     */
+    public static boolean noteWriterAnswer(Context context, String thisDeviceId, String liveDeviceId,
+                                           String label, long since, boolean handoffOpen,
+                                           boolean prepared, String state) {
+        if (thisDeviceId == null || thisDeviceId.isEmpty()
+                || liveDeviceId == null || liveDeviceId.isEmpty()) {
+            return false;
+        }
+        boolean open = handoffOpen || "handoff_open".equals(state);
+        boolean cloud = "cloud".equals(liveDeviceId) || "cloud_live".equals(state);
+        boolean sealed = open || prepared || cloud;
+        boolean live = thisDeviceId.equals(liveDeviceId) && !sealed;
+        String block = live ? "" : open ? CLAIM_READY
+                : prepared ? HANDING_OFF
+                : cloud ? HANDOFF_COMPLETE
+                : "This device is not the live writer.";
+        noteLease(context, live, block, label, since);
+        return true;
+    }
+
+    /** Local seal immediately after Prepare succeeds, before the next lease poll. */
+    public static void sealForHandoff(Context context) {
+        noteLease(context, false, HANDING_OFF, sotLabel(context), sotSince(context));
+    }
+
+    public static String sotLabel(Context context) {
+        return prefs(context).getString(KEY_SOT_LABEL, "");
+    }
+
+    public static long sotSince(Context context) {
+        return prefs(context).getLong(KEY_SOT_SINCE, 0L);
+    }
+
     public static boolean needsNestingRepair(Context context) {
         return prefs(context).getInt(KEY_NESTING_REPAIR_CODE, 0) < BuildConfig.VERSION_CODE;
     }
 
     public static void markNestingRepairDone(Context context) {
         prefs(context).edit().putInt(KEY_NESTING_REPAIR_CODE, BuildConfig.VERSION_CODE).apply();
-    }
-
-    public static long lastCompactBackupAt(Context context) {
-        return prefs(context).getLong(KEY_LAST_COMPACT, 0L);
-    }
-
-    public static void markCompactBackupAt(Context context, long atMs) {
-        if (atMs > 0) {
-            prefs(context).edit().putLong(KEY_LAST_COMPACT, atMs).apply();
-        }
     }
 
     /** Persist last successful cloud restore for Settings + chip. */
@@ -188,6 +241,8 @@ public record SyncConfig(
                 .putBoolean(KEY_SYNC_ON, false)
                 .remove(KEY_WRITER_BLOCK)
                 .remove(KEY_SESSION_EXPIRED)
+                .remove(KEY_SOT_LABEL)
+                .remove(KEY_SOT_SINCE)
                 .apply();
         SyncScheduler.schedule(context);
     }

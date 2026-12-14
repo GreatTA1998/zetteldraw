@@ -9,7 +9,7 @@
 # See docs/CORRECTNESS.md § Tip ship / sync routes.
 set -euo pipefail
 
-BASE="${SYNC_URL:-https://zetteldraw-sync.onrender.com}"
+BASE="${SYNC_URL:-https://zetteldraw-sync.eltonlin1998.workers.dev}"
 HASH="0000000000000000000000000000000000000000000000000000000000000000"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT

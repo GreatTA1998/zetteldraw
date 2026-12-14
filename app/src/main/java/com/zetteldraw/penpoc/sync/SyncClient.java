@@ -129,12 +129,30 @@ public final class SyncClient {
      */
     public static final class NotLiveWriter extends IOException {
         public final String serverMessage;
+        public final String sotLabel;
+        public final long sotSince;
 
         NotLiveWriter(String serverMessage) {
+            this(serverMessage, "", 0L);
+        }
+
+        NotLiveWriter(String serverMessage, String sotLabel, long sotSince) {
             super(serverMessage == null || serverMessage.isEmpty()
                     ? "not the live writer — Prepare transfer on the old Boox, then Hand off on the web"
                     : serverMessage);
             this.serverMessage = getMessage();
+            this.sotLabel = sotLabel == null ? "" : sotLabel;
+            this.sotSince = sotSince;
+        }
+    }
+
+    /** Server seal rejected because one or more R2 ink blobs are missing despite matching DB metadata. */
+    static final class MissingBlobs extends IOException {
+        final java.util.List<String> hashes;
+
+        MissingBlobs(String message, java.util.List<String> hashes) {
+            super(message);
+            this.hashes = hashes;
         }
     }
 
@@ -185,6 +203,7 @@ public final class SyncClient {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/octet-stream");
             conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("X-Content-Sha256", hash);
             long length = file.length();
             if (length > Integer.MAX_VALUE) {
                 throw new IOException("blob too large: " + length);
@@ -266,71 +285,62 @@ public final class SyncClient {
         }
     }
 
-    /** Claim (or refresh) live-writer status before pushing. */
-    JSONObject claimWriter(String deviceId, String deviceLabel) throws IOException {
-        return postDevice("/sync/claim-writer", deviceId, deviceLabel);
+    /** Claim (or refresh) live-writer status. Always sends {@code synced_rev} for server-enforced pull-before-claim. */
+    JSONObject claimWriter(String deviceId, String deviceLabel, long syncedRev) throws IOException {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("device_id", deviceId)
+                    .put("device_label", deviceLabel == null ? "" : deviceLabel)
+                    .put("synced_rev", Math.max(0L, syncedRev));
+            return request("POST", "/sync/claim-writer", body.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException("/sync/claim-writer body", e);
+        }
+    }
+
+    /** Current source-of-truth device (label + claimed_at). Fallback when claim response omits it. */
+    public JSONObject writerStatus() throws IOException {
+        return request("GET", "/web/writer", null);
     }
 
     /**
-     * Live Boox: after outbox is empty, mark transfer prepared so web Hand off unlocks.
-     * Server also requires cloud backup-status ready.
+     * Live Boox: after outbox is empty, seal transfer prepared so web Hand off unlocks.
      *
      * @param heldLogs on-disk Ready logs (id + content hash) — Boox SoT for restore-critical
      */
     JSONObject prepareTransfer(String deviceId, String deviceLabel,
-                               java.util.List<SyncStore.HeldLiveLog> heldLogs) throws IOException {
+                               java.util.List<SyncStore.LiveLogEntry> heldLogs) throws IOException {
         try {
             org.json.JSONArray held = new org.json.JSONArray();
             if (heldLogs != null) {
-                for (SyncStore.HeldLiveLog row : heldLogs) {
-                    if (row == null || row.id() == null || row.inkHash() == null) {
-                        continue;
-                    }
-                    held.put(new JSONObject()
-                            .put("id", row.id())
-                            .put("ink_hash", row.inkHash()));
+                for (SyncStore.LiveLogEntry row : heldLogs) {
+                    if (row == null || row.id() == null || row.inkHash() == null) continue;
+                    held.put(new JSONObject().put("id", row.id()).put("ink_hash", row.inkHash()).put("ink_bytes", row.inkBytes()));
                 }
             }
             JSONObject body = new JSONObject()
                     .put("device_id", deviceId)
                     .put("device_label", deviceLabel == null ? "" : deviceLabel)
                     .put("held_logs", held);
-            return request("POST", "/sync/prepare-transfer",
-                    body.toString().getBytes(StandardCharsets.UTF_8));
+            return request("POST", "/sync/prepare-transfer", body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (JSONException e) {
             throw new IOException("/sync/prepare-transfer body", e);
         }
     }
 
-    /** POST JSON with device_id + device_label (claim-writer). */
-    private JSONObject postDevice(String path, String deviceId, String deviceLabel) throws IOException {
-        try {
-            JSONObject body = new JSONObject()
-                    .put("device_id", deviceId)
-                    .put("device_label", deviceLabel == null ? "" : deviceLabel);
-            return request("POST", path, body.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (JSONException e) {
-            throw new IOException(path + " body", e);
-        }
-    }
-
-    /** The on-device launch log, so it can be read from the server. */
-    public void uploadDeviceLog(JSONObject body) throws IOException {
-        request("POST", "/sync/device-log", body.toString().getBytes(StandardCharsets.UTF_8));
-    }
-
     /**
      * Best-effort restore/sync / launch-log diag. Never throws. Caps body at 64 KiB.
      * Uses a short timeout so a hung diag never stalls WorkManager.
+     * {@code true} when the Worker accepted the row (cursor may advance).
      */
-    public void postDiagBestEffort(JSONObject body) {
+    public boolean postDiag(JSONObject body) {
         if (body == null) {
-            return;
+            return false;
         }
         try {
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             if (bytes.length > 64 * 1024) {
-                return;
+                return false;
             }
             HttpURLConnection conn = open("POST", "/sync/diag", 8_000);
             try {
@@ -342,23 +352,40 @@ public final class SyncClient {
                 try (OutputStream out = conn.getOutputStream()) {
                     out.write(bytes);
                 }
-                // Drain; ignore status — diag must never affect sync.
-                readAll(conn.getResponseCode() >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                int code = conn.getResponseCode();
+                readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                return code >= 200 && code < 300;
             } finally {
                 conn.disconnect();
             }
         } catch (Exception ignored) {
-            // swallow
+            return false;
         }
     }
 
     JSONObject pull(long since, int limit) throws IOException {
-        return request("GET", "/sync/pull?since=" + since + "&limit=" + limit, null);
+        return request("GET", "/sync/pull?since=" + since + "&limit=" + limit
+                + "&device_id=" + URLEncoder.encode(config.deviceId(), StandardCharsets.UTF_8.name()), null);
     }
 
     /** Live log heads (id/hash/bytes) for length reconcile after cursor catch-up. */
     JSONObject logHeads() throws IOException {
-        return request("GET", "/sync/log-heads", null);
+        return request("GET", "/sync/log-heads?device_id="
+                + URLEncoder.encode(config.deviceId(), StandardCharsets.UTF_8.name()), null);
+    }
+
+    /** Best-effort: server stores the counts this install verified after restore. */
+    void reportRestoreComplete(int notebooks, int pages, long completedAt) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("device_id", config.deviceId())
+                    .put("notebooks", notebooks)
+                    .put("pages", pages)
+                    .put("completed_at", completedAt);
+            request("POST", "/sync/restore-complete", body.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // Old servers have no restore-complete route. Restore itself already finished.
+        }
     }
 
     private JSONObject request(String method, String path, byte[] body) throws IOException {
@@ -382,10 +409,26 @@ public final class SyncClient {
                 }
                 throwIfAuthOrSchema(code, text);
                 if (code < 200 || code >= 300) {
+                    String err = "";
                     String message = "";
+                    java.util.ArrayList<String> missing = new java.util.ArrayList<>();
                     try {
-                        message = new JSONObject(text).optString("message", "");
+                        JSONObject errBody = new JSONObject(text);
+                        err = errBody.optString("error", "");
+                        message = errBody.optString("message", "");
+                        org.json.JSONArray arr = errBody.optJSONArray("missing_hashes");
+                        if (arr != null) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                String h = arr.optString(i, "");
+                                if (!h.isEmpty()) missing.add(h);
+                            }
+                        }
                     } catch (JSONException ignored) {
+                    }
+                    if ("missing_blobs".equals(err) || !missing.isEmpty()
+                            || message.contains("Held ink not in cloud yet")
+                            || message.contains("ink file(s) still missing")) {
+                        throw new MissingBlobs(message.isEmpty() ? text : message, missing);
                     }
                     if (!message.isEmpty()) {
                         throw new IOException(message);
@@ -443,14 +486,18 @@ public final class SyncClient {
         if (code == 401 || code == 403) {
             String err = "";
             String message = "";
+            String sotLabel = "";
+            long sotSince = 0L;
             try {
                 JSONObject errBody = new JSONObject(text == null ? "" : text);
                 err = errBody.optString("error", "");
                 message = errBody.optString("message", "");
+                sotLabel = errBody.optString("sot_label", "");
+                sotSince = errBody.optLong("sot_since", 0L);
             } catch (JSONException ignored) {
             }
             if ("not_live_writer".equals(err)) {
-                throw new NotLiveWriter(message);
+                throw new NotLiveWriter(message, sotLabel, sotSince);
             }
             throw new SessionExpired();
         }
@@ -464,7 +511,7 @@ public final class SyncClient {
         }
     }
 
-    /** Drains a response body (null when there is none) as UTF-8; shared with GoogleAuth and CloudBackup. */
+    /** Drains a response body (null when there is none) as UTF-8; shared with GoogleAuth. */
     static String readAll(InputStream in) throws IOException {
         return new String(readBytes(in), StandardCharsets.UTF_8.name());
     }

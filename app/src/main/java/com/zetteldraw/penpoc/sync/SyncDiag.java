@@ -57,7 +57,7 @@ public final class SyncDiag {
     }
 
     private void post(String phase, Throwable error, JSONObject counts, Long bytes) {
-        if (config == null || config.accessToken().isEmpty()) {
+        if (!DiagnosticsUploader.streaming() || config == null || config.accessToken().isEmpty()) {
             return;
         }
         final String p = phase == null ? "" : phase.trim();
@@ -88,7 +88,9 @@ public final class SyncDiag {
                 if (last != null) {
                     body.put("last_error", last);
                 }
-                client.postDiagBestEffort(body);
+                if (client.postDiag(body) && DiagnosticsUploader.appContext() != null) {
+                    DiagnosticsPrefs.markSent(DiagnosticsUploader.appContext());
+                }
             } catch (JSONException | RuntimeException e) {
                 Log.w(TAG, "diag skipped", e);
             }

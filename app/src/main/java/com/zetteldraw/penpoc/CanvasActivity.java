@@ -31,7 +31,6 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.format.DateUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.StyleSpan;
 import android.util.TypedValue;
@@ -66,17 +65,14 @@ import com.zetteldraw.penpoc.data.ZettelData;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
 import com.zetteldraw.penpoc.nav.CollectionNav;
 import com.zetteldraw.penpoc.nav.CollectionOpen;
-import com.zetteldraw.penpoc.sync.CloudBackup;
 import com.zetteldraw.penpoc.sync.GoogleAuth;
+import com.zetteldraw.penpoc.sync.PrepareGate;
 import com.zetteldraw.penpoc.sync.PrepareOutcome;
 import com.zetteldraw.penpoc.sync.SyncClient;
 import com.zetteldraw.penpoc.sync.SyncConfig;
 import com.zetteldraw.penpoc.sync.SyncEngine;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 import com.zetteldraw.penpoc.sync.SyncUserCopy;
-import com.zetteldraw.penpoc.pagerecord.PageRecordController;
-import com.zetteldraw.penpoc.pagerecord.PageRecordSession;
-import com.zetteldraw.penpoc.pagerecord.PageRecordState;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -119,15 +115,17 @@ public final class CanvasActivity extends Activity {
     private FrameLayout drawingArea;
     /** In-window menu or form (Move, notebook menu, name, delete confirm). */
     private FrameLayout overlay;
-    /** Blocks double-tap Prepare transfer / Compact &amp; back-up while a pass is already running. */
+    /** Blocks double-tap Prepare transfer / Compact while a pass is already running. */
     private final AtomicBoolean prepareTransferInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean prepareCancel = new AtomicBoolean(false);
+    /** Prepare dialog stays up until Close or Cancel finishes; scrim taps do nothing. */
+    private boolean prepareDialogOpen;
+    private TextView prepareDialogLine;
+    private Button prepareDialogAction;
     private final AtomicBoolean cloudRestoreInFlight = new AtomicBoolean(false);
     private final AtomicBoolean compactInFlight = new AtomicBoolean(false);
     /** Blocks overlapping page-share renders. */
     private final AtomicBoolean shareInFlight = new AtomicBoolean(false);
-    /** Page-video export; isolated from ink/sync. */
-    private final AtomicBoolean pageRecordInFlight = new AtomicBoolean(false);
-    private final PageRecordController pageRecord = new PageRecordController();
     /** Bumped each time Settings opens so a stale Prepare callback cannot mutate old views. */
     private int settingsGeneration;
     private LinearLayout topBar;
@@ -174,6 +172,7 @@ public final class CanvasActivity extends Activity {
     private PageInkView inkView;
     private PageScroller scroller;
     private LinearLayout pageColumn;
+    private TextView sotBanner;
     /** Full-width control under the last real page (or alone when empty). */
     private Button createPageButton;
     private ImageButton scratchpadTab;
@@ -208,6 +207,13 @@ public final class CanvasActivity extends Activity {
     private static final long LOAD_RETRY_MS = 1_000;
     private static final String TAG = "zd-canvas";
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable leasePoll = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed()) return;
+            refreshWriterLease();
+            main.postDelayed(this, 4000L);
+        }
+    };
     private final Runnable remoteChanged = this::onRemoteChange;
     /** The page list on screen, for re-laying it out when the page height changes. */
     private List<Board> currentPages;
@@ -234,14 +240,6 @@ public final class CanvasActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LaunchLog.mark("screen created" + (savedInstanceState != null ? " (restored)" : ""));
-        // Debug smoke: synthetic strokes → page-record/ MP4s (never writes .zdl).
-        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("zd_page_record_smoke", false)) {
-            UiExecutors.renderer.execute(() -> {
-                String result = com.zetteldraw.penpoc.pagerecord.PageRecordSmoke.run(this);
-                Log.i(TAG, "page-record smoke: " + result);
-                main.post(() -> showFeedback("page-record smoke: " + result, 8_000));
-            });
-        }
         UiClick.warm(this);
         repository = ZettelData.repository(this);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -264,6 +262,20 @@ public final class CanvasActivity extends Activity {
         topBar.setBackgroundColor(Color.WHITE);
         topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
         column.addView(topBar, matchWrap());
+        sotBanner = new TextView(this);
+        sotBanner.setTextColor(Color.BLACK);
+        sotBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sotBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
+        sotBanner.setBackgroundColor(Color.rgb(0xEE, 0xEE, 0xEE));
+        sotBanner.setVisibility(View.GONE);
+        onTap(sotBanner, v -> {
+            if (SyncConfig.CLAIM_READY.equals(SyncConfig.writerBlockMessage(this))) {
+                confirmClaim();
+            } else {
+                refreshWriterLease();
+            }
+        });
+        column.addView(sotBanner, matchWrap());
         column.addView(rule(), ruleLp());
 
         drawingArea = new FrameLayout(this) {
@@ -319,6 +331,9 @@ public final class CanvasActivity extends Activity {
         inkView.setListener(new PageInkView.Listener() {
             @Override
             public void onPageChanged(Board page) {
+                if (nonWriterFrozen()) {
+                    return;
+                }
                 // New ink ends the delete Undo window: Undo would otherwise
                 // restore the pre-tear sheet and drop this edit.
                 commitDeleteUndo();
@@ -490,6 +505,9 @@ public final class CanvasActivity extends Activity {
     protected void onResume() {
         super.onResume();
         inkView.resumeLive();
+        refreshWriterLease();
+        applySotChrome();
+        scheduleLeasePoll();
     }
 
     @Override
@@ -497,6 +515,7 @@ public final class CanvasActivity extends Activity {
         rememberOpenScroll();
         commitDeleteUndo();
         inkView.pauseLive();
+        main.removeCallbacks(leasePoll);
         super.onPause();
     }
 
@@ -1305,7 +1324,7 @@ public final class CanvasActivity extends Activity {
         ++loadGeneration;
         showReady(collectionId, pages, scrollAfterCreate(pages));
         if (softTip) {
-            showBottomChip(true);
+            showFeedback(getString(R.string.soft_limit_tip), 7000);
         }
     }
 
@@ -1391,7 +1410,7 @@ public final class CanvasActivity extends Activity {
         }
         pageColumn.addView(createPageButton, createLp);
         createPageButton.setEnabled(!editsBlocked());
-        createPageButton.setVisibility(restoreFrozen() ? View.GONE : View.VISIBLE);
+        createPageButton.setVisibility(restoreFrozen() || nonWriterFrozen() ? View.GONE : View.VISIBLE);
         inkView.setPages(pages, heights, gap, toScroll(targetScrollY));
         pendingScrollY = Math.max(0, targetScrollY);
         pageColumn.requestLayout();
@@ -1486,16 +1505,12 @@ public final class CanvasActivity extends Activity {
         return stack;
     }
 
-    /** Soft tip or delete-undo — same bottom-left chip. Soft hides Undo. */
-    private void showBottomChip(boolean soft) {
-        if (soft) {
-            showFeedback(getString(R.string.soft_limit_tip), 7000);
-            return;
-        }
+    /** Wipe/delete undo — same bottom-left chip, ~5s, Undo restores the snapshot. */
+    private void showBottomChip(int message) {
         deleteUndoBar.removeCallbacks(clearDeleteUndo);
         deleteUndoBar.removeCallbacks(clearSoftLimit);
         softLimitShowing = false;
-        deleteUndoText.setText(R.string.page_deleted);
+        deleteUndoText.setText(message);
         deleteUndoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         deleteUndoText.setMaxWidth(Integer.MAX_VALUE);
         deleteUndoButton.setVisibility(View.VISIBLE);
@@ -1760,6 +1775,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void confirmLinking() {
+        if (editsBlocked()) {
+            return;
+        }
         PageSlot front = frontSlot();
         if (linkSourceId == null || front == null || front.page.id.equals(linkSourceId)) {
             refreshModeBar();
@@ -2088,105 +2106,13 @@ public final class CanvasActivity extends Activity {
         return lp;
     }
 
-    /** Wipe (confirm) and Delete (real tear + undo chip, no confirm). */
+    /** Wipe and Delete: real tear, no confirm, one Undo chip. */
     private void showPageMenu(PageSlot slot) {
         LinearLayout menu = panel();
         menu.setMinimumWidth(dp(200));
-        addPanelButton(menu, getString(R.string.wipe), () -> confirmWipe(slot));
+        addPanelButton(menu, getString(R.string.wipe), () -> wipe(slot));
         addPanelButton(menu, getString(R.string.delete_page), () -> deletePage(slot));
         showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
-    }
-
-    private void togglePageRecord(PageSlot slot) {
-        if (PageRecordSession.isRecording()) {
-            stopPageRecord(slot);
-        } else {
-            startPageRecord();
-        }
-    }
-
-    private void startPageRecord() {
-        PageRecordSession session = PageRecordSession.start(this);
-        syncRecordChrome();
-        if (session.phase == PageRecordSession.Phase.FAILED) {
-            showFeedback(getString(R.string.page_record_failed,
-                    session.message == null ? "" : session.message));
-            return;
-        }
-        showFeedback(session.micUsed
-                ? getString(R.string.page_record_recording_mic)
-                : getString(R.string.page_record_recording_synth), 120_000);
-    }
-
-    private void stopPageRecord(PageSlot slot) {
-        PageRecordSession session = PageRecordSession.stop();
-        syncRecordChrome();
-        if (session.phase != PageRecordSession.Phase.STOPPED) {
-            showFeedback(getString(R.string.page_record_failed,
-                    session.message == null ? "stop" : session.message));
-            return;
-        }
-        showFeedback(getString(R.string.page_record_stopped));
-        exportPageVideo(slot);
-    }
-
-    /** Record / Stop label on every page chrome word. */
-    private void syncRecordChrome() {
-        boolean recording = PageRecordSession.isRecording();
-        String label = getString(recording ? R.string.page_record_stop : R.string.page_record_start);
-        for (PageSlot slot : slots) {
-            slot.recordButton.setText(label);
-            inkLabel(slot.recordButton, recording);
-        }
-        updateExcludeRects();
-    }
-
-    /**
-     * Stroke-replay MP4. Snapshots strokes read-only; encode under
-     * files/page-record/. Never mutates ink/sync. Failures stay in
-     * {@link com.zetteldraw.penpoc.pagerecord.PageRecordGate}.
-     */
-    private void exportPageVideo(PageSlot slot) {
-        Board page = slot.page;
-        if (page.paper == null) {
-            showFeedback(getString(R.string.page_record_not_ready));
-            return;
-        }
-        if (!pageRecordInFlight.compareAndSet(false, true)) {
-            return;
-        }
-        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
-        float origin = page.paper.origin(page.sliceIndex);
-        int width = page.paper.pageWidth;
-        int height = Math.max(1, page.slicePx);
-        showFeedback(getString(R.string.page_record_working), 60_000);
-        UiExecutors.renderer.execute(() -> {
-            PageRecordState result = pageRecord.exportPage(this, strokes, width, height, origin);
-            main.post(() -> {
-                pageRecordInFlight.set(false);
-                if (result.phase != PageRecordState.Phase.DONE || result.outputMp4 == null) {
-                    showFeedback(getString(R.string.page_record_failed,
-                            result.message == null ? "" : result.message));
-                    return;
-                }
-                try {
-                    Uri uri = FileProvider.getUriForFile(
-                            this, getPackageName() + ".share", result.outputMp4);
-                    Intent send = new Intent(Intent.ACTION_SEND);
-                    send.setType("video/mp4");
-                    send.putExtra(Intent.EXTRA_STREAM, uri);
-                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    String note = result.syntheticAudio
-                            ? getString(R.string.page_record_synthetic_audio)
-                            : getString(R.string.page_record_done);
-                    showFeedback(note);
-                    startActivity(Intent.createChooser(send, getString(R.string.page_record_export)));
-                } catch (Exception e) {
-                    Log.w("zd-page-record", "share mp4 failed", e);
-                    showFeedback(getString(R.string.page_record_failed, e.getMessage()));
-                }
-            });
-        });
     }
 
     /**
@@ -2233,14 +2159,6 @@ public final class CanvasActivity extends Activity {
         });
     }
 
-    private void confirmWipe(PageSlot slot) {
-        LinearLayout box = panel();
-        box.addView(panelText(getString(R.string.wipe_page_title), 15));
-        box.addView(panelText(getString(R.string.wipe_page_body), 13));
-        addCancelConfirmRow(box, getString(R.string.wipe), () -> wipe(slot), true);
-        showOverlay(box, pageAnchoredLp(slot.moreButton, box), drawingArea);
-    }
-
     /**
      * Real delete (no confirm): one in-memory tear on the open sheet, then the
      * ~5s Undo chip. Timeout / dismiss / next delete / next ink edit commits.
@@ -2248,6 +2166,9 @@ public final class CanvasActivity extends Activity {
      * the main thread (the v171–v188 delete freeze).
      */
     private void deletePage(PageSlot slot) {
+        if (editsBlocked()) {
+            return;
+        }
         String pageId = slot.page.id;
         int index = slots.indexOf(slot);
         dismissOverlay();
@@ -2263,7 +2184,7 @@ public final class CanvasActivity extends Activity {
                 ? effectiveScrollY()
                 : CollectionNav.scrollYBefore(pages, Math.min(index, pages.size() - 1), pageLayout());
         showReady(collectionId, pages, target);
-        showBottomChip(false);
+        showBottomChip(R.string.page_deleted);
     }
 
     /** Hide the chip without committing — only after a successful Undo. */
@@ -2317,6 +2238,9 @@ public final class CanvasActivity extends Activity {
 
     /** Archive flag only — parent pointer stays; default hierarchy hides the row. */
     private void setNotebookArchived(String id, boolean archived) {
+        if (editsBlocked()) {
+            return;
+        }
         dismissOverlay();
         repository.setNotebookArchived(id, archived);
         rebuildNotebookTabs(repository.notebooks());
@@ -2355,7 +2279,7 @@ public final class CanvasActivity extends Activity {
      * descendants omitted.
      */
     private void showPlaceUnderMenu(String notebookId) {
-        if (notebookId == null || notebookById(notebookId) == null) {
+        if (editsBlocked() || notebookId == null || notebookById(notebookId) == null) {
             return;
         }
         showNotebookHierarchyMenu(subtreeIds(notebookId), false, null,
@@ -2368,6 +2292,9 @@ public final class CanvasActivity extends Activity {
      * refusal leaves every notebook where it was; the tabs reread the truth.
      */
     private void placeNotebook(String notebookId, String parentId, String beforeId) {
+        if (editsBlocked()) {
+            return;
+        }
         if (!repository.placeNotebook(notebookId, parentId, beforeId)) {
             showFeedback(getString(R.string.place_failed));
         }
@@ -2716,6 +2643,9 @@ public final class CanvasActivity extends Activity {
      * {@code parentId} null = top-level; omit {@code moveAfter} for create/rename only.
      */
     private void showNameForm(String id, View anchor, String parentId, PageSlot moveAfter) {
+        if (editsBlocked()) {
+            return;
+        }
         LinearLayout form = panel();
         form.addView(panelText(getString(id == null ? R.string.new_notebook : R.string.rename_notebook), 15));
         EditText name = new EditText(this);
@@ -2736,6 +2666,9 @@ public final class CanvasActivity extends Activity {
         Runnable submit = () -> {
             String text = name.getText().toString();
             if (text.trim().isEmpty()) {
+                return;
+            }
+            if (editsBlocked()) {
                 return;
             }
             dismissOverlay();
@@ -2780,6 +2713,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void confirmDelete(String id, View anchor) {
+        if (editsBlocked()) {
+            return;
+        }
         // pages() is Ready-only; ensure so the count is real.
         repository.ensureSheet(id, createPageWidth(), pageHeight > 0 ? pageHeight : 800);
         int pages = repository.pages(id).size();
@@ -2809,7 +2745,7 @@ public final class CanvasActivity extends Activity {
 
     /**
      * Cancel + primary action row. When {@code dismissFirst}, overlay closes before
-     * {@code onConfirm} (wipe/delete). When false, caller validates then dismisses
+     * {@code onConfirm} (notebook delete). When false, caller validates then dismisses
      * (name form keeps the form open on empty input).
      */
     private void addCancelConfirmRow(LinearLayout box, String confirmLabel, Runnable onConfirm,
@@ -2880,42 +2816,41 @@ public final class CanvasActivity extends Activity {
 
         addSettingsAction(box, buildUiSizeSection(), dp(8));
 
-        CheckBox diagToggle = inkCheck(R.string.settings_send_diagnostics);
-        diagToggle.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
-        diagToggle.setOnCheckedChangeListener((v, on) ->
-                com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on));
-        addSettingsAction(box, diagToggle, dp(8));
-        long diagAt = com.zetteldraw.penpoc.sync.DiagnosticsPrefs.lastUploadAt(this);
-        String diagLast = diagAt <= 0
-                ? getString(R.string.settings_diagnostics_never)
-                : getString(R.string.settings_diagnostics_last,
-                        new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-                                .format(new java.util.Date(diagAt)));
-        addSettingsAction(box, panelText(diagLast, 11), dp(2));
-        Button sendDiag = tinyButton(getString(R.string.settings_send_diagnostics_now), 13);
-        styleButton(sendDiag, false);
-        onTap(sendDiag, v -> {
-            com.zetteldraw.penpoc.sync.DiagnosticsUploader.sendNow(this);
-            showFeedback(getString(R.string.settings_send_diagnostics_now));
+        CheckBox sendDiag = inkCheck(R.string.settings_send_diagnostics);
+        sendDiag.setChecked(com.zetteldraw.penpoc.sync.DiagnosticsPrefs.enabled(this));
+        TextView diagStatus = panelText("", 12);
+        diagStatus.setTextColor(0xFF666666);
+        diagStatus.setText(com.zetteldraw.penpoc.sync.DiagnosticsUploader.statusLine(this));
+        final Runnable[] diagTick = new Runnable[1];
+        diagTick[0] = () -> {
+            if (!diagStatus.isAttachedToWindow()) {
+                return;
+            }
+            diagStatus.setText(com.zetteldraw.penpoc.sync.DiagnosticsUploader.statusLine(this));
+            main.postDelayed(diagTick[0], 1000);
+        };
+        sendDiag.setOnCheckedChangeListener((b, on) -> {
+            com.zetteldraw.penpoc.sync.DiagnosticsPrefs.setEnabled(this, on);
+            diagStatus.setText(com.zetteldraw.penpoc.sync.DiagnosticsUploader.statusLine(this));
         });
-        addSettingsAction(box, sendDiag, dp(6));
+        addSettingsAction(box, sendDiag, dp(8));
+        addSettingsAction(box, diagStatus, dp(2));
 
         TextView statusLine = panelText("", 13);
         statusLine.setVisibility(View.GONE);
 
-        Button compact = tinyButton(getString(R.string.settings_compact_backup), 16);
+        Button compact = tinyButton(getString(R.string.settings_compact), 16);
         styleButton(compact, true);
         compact.setBackground(inkBox(6, 2, 0xFF707070)); // mid grey; #3A3A3A≈black on Kaleido
         compact.setTextColor(0xFFF4F4F0);
         compact.setPadding(dp(12), dp(12), dp(12), dp(12));
-        TextView lastBackup = panelText(lastBackupLabel(), 12);
-        lastBackup.setTextColor(0xFF666666);
-        onTap(compact, v -> startCompactBackup(compact, statusLine, lastBackup));
+        onTap(compact, v -> startCompact(compact, statusLine));
         addSettingsAction(box, compact, dp(10));
-        addSettingsAction(box, lastBackup, dp(6));
         addSettingsAction(box, statusLine, dp(6));
 
-        long lastOk = ZettelData.repository(this).lastSyncedAt();
+        com.zetteldraw.penpoc.data.SyncStore syncStore = ZettelData.repository(this);
+        PrepareGate.heal(syncStore, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
+        long lastOk = syncStore.lastSyncedAt();
         long lastRestoreAt = SyncConfig.lastRestoreAt(this);
         if (lastRestoreAt > 0) {
             String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
@@ -2927,23 +2862,25 @@ public final class CanvasActivity extends Activity {
         } else if (config.hasGoogleAccount()) {
             addSettingsAction(box, panelText(getString(R.string.settings_last_restore_never), 11), dp(4));
         }
+        if (config.hasGoogleAccount() && !SyncConfig.sessionExpired(this)
+                && SyncConfig.liveWriter(this)) {
+            String since = SyncConfig.sotSince(this) <= 0L ? "--:--"
+                    : new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(SyncConfig.sotSince(this)));
+            addSettingsAction(box, panelText(getString(R.string.sot_this_device, since), 11), dp(4));
+        }
         String writerBlock = SyncConfig.writerBlockMessage(this);
         boolean sessionExpired = SyncConfig.sessionExpired(this);
-        String prepareBlockReason = sessionExpired
-                ? getString(R.string.settings_sign_in_expired)
-                : !config.hasGoogleAccount()
-                ? getString(R.string.settings_prepare_need_sign_in)
-                : !config.enabled() ? getString(R.string.settings_prepare_need_sync)
-                : !writerBlock.isEmpty() ? getString(R.string.settings_prepare_need_live)
-                : restoreFrozen() || lastOk <= 0
-                ? getString(R.string.settings_prepare_need_restore) : null;
-        boolean canPrepare = prepareBlockReason == null;
+        boolean canPrepare = !sessionExpired && config.hasGoogleAccount() && config.enabled()
+                && SyncConfig.liveWriter(this)
+                && PrepareGate.restoreComplete(restoreFrozen(), lastOk,
+                        syncStore.pullCursor(), lastRestoreAt);
 
         if (sessionExpired) {
             statusLine.setVisibility(View.VISIBLE);
             statusLine.setText(R.string.settings_sign_in_expired);
         } else {
-            // Same status line as Prepare progress; quiet like last back-up.
+            // Same status line as Prepare progress.
             String prepareLine = PrepareOutcome.line(this,
                     ZettelData.repository(this).maxOutboxQueuedAt(),
                     writerBlock.isEmpty());
@@ -2980,7 +2917,8 @@ public final class CanvasActivity extends Activity {
         }
         // Empty/unseeded signed-in device: explicit Retry restore (no Sync now on Play).
         boolean needsRestore = config.hasGoogleAccount() && !sessionExpired
-                && (restoreFrozen() || lastOk <= 0);
+                && !PrepareGate.restoreComplete(restoreFrozen(), lastOk,
+                        syncStore.pullCursor(), lastRestoreAt);
         if (needsRestore) {
             Button retryRestore = settingsFooterLink(footer, getString(R.string.settings_retry_restore), gap);
             onTap(retryRestore, v -> {
@@ -2995,10 +2933,6 @@ public final class CanvasActivity extends Activity {
         footLp.topMargin = dp(14);
         footLp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(footer, footLp);
-        if (!canPrepare) {
-            addSettingsAction(box, panelText(prepareBlockReason, 11), dp(2));
-        }
-
         int maxW = Math.max(dp(280), root.getWidth() - dp(12));
         footer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         int footW = footer.getMeasuredWidth();
@@ -3017,6 +2951,7 @@ public final class CanvasActivity extends Activity {
         scrollLp.width = width;
         scrollLp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
         showOverlay(scroll, scrollLp, root);
+        main.post(diagTick[0]);
     }
 
     private Button settingsFooterLink(LinearLayout footer, String label, int leftMarginPx) {
@@ -3208,26 +3143,29 @@ public final class CanvasActivity extends Activity {
         UiExecutors.loader.execute(() -> {
             try {
                 SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                SyncEngine.Result r = new SyncEngine(
-                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis)
+                SyncEngine.Result r = syncEngine(cfg, store)
                         .run(line -> runOnUiThread(() -> {
                             if (!isDestroyed()) {
                                 showRestoreProgress(prefix + line);
                             }
                         }));
                 if (r.blockedAsNonWriter) {
-                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
+                    noteSyncLease(r);
+                    if (r.restoredFromCloud) {
+                        SyncConfig.markRestoreComplete(CanvasActivity.this,
+                                r.restoreNotebooks, r.restorePages, System.currentTimeMillis());
+                    }
                     LaunchLog.mark("cloud restore pull-ok blocked: " + r.writerBlockMessage);
                     runOnUiThread(() -> {
                         exitRestoreShell();
+                        applySotChrome();
                         showRestoreFailure(
                                 SyncUserCopy.restoreWriterBlock(this, r.writerBlockMessage),
                                 SyncUserCopy.restoreNextStepForBlock(this),
                                 () -> startCloudRestore(signInMsg));
                     });
                 } else {
-                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, "");
+                    noteSyncLease(r);
                     int notebooks = r.restoreNotebooks;
                     int pages = r.restorePages;
                     long at = System.currentTimeMillis();
@@ -3264,8 +3202,118 @@ public final class CanvasActivity extends Activity {
         return repository.isRestoring();
     }
 
+    private SyncEngine syncEngine(SyncConfig cfg, SyncStore store) {
+        return new SyncEngine(store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
+                cfg, System::currentTimeMillis);
+    }
+
+    private void noteSyncLease(SyncEngine.Result r) {
+        SyncConfig.noteLease(this, !r.blockedAsNonWriter,
+                r.blockedAsNonWriter ? r.writerBlockMessage : "", r.sotLabel, r.sotSince);
+        refreshWriterLease();
+    }
+
+    /** Signed-in copy that lost the writer lease. Local library stays viewable. */
+    private boolean nonWriterFrozen() {
+        SyncConfig cfg = SyncConfig.load(this);
+        return cfg.hasGoogleAccount() && !SyncConfig.liveWriter(this) && !restoreFrozen();
+    }
+
     private boolean editsBlocked() {
-        return loading() || restoreFrozen();
+        return loading() || restoreFrozen() || nonWriterFrozen();
+    }
+
+    private void applySotChrome() {
+        SyncConfig cfg = SyncConfig.load(this);
+        boolean signed = cfg.hasGoogleAccount() && !SyncConfig.sessionExpired(this);
+        if (!signed || restoreFrozen() || !nonWriterFrozen()) {
+            sotBanner.setVisibility(View.GONE);
+            if (!restoreFrozen()) {
+                inkView.release(PageInkView.Hold.RESTORING);
+            }
+            return;
+        }
+        String block = SyncConfig.writerBlockMessage(this);
+        boolean claim = SyncConfig.CLAIM_READY.equals(block);
+        if (claim || SyncConfig.HANDING_OFF.equals(block) || SyncConfig.HANDOFF_COMPLETE.equals(block)
+                || SyncConfig.HANDOFF_READ_ONLY.equals(block)) {
+            sotBanner.setText(block);
+        } else {
+            String name = SyncConfig.sotLabel(this);
+            if (name.isEmpty()) {
+                name = getString(R.string.sot_unknown_device);
+            }
+            sotBanner.setText(getString(R.string.sot_read_only, name));
+        }
+        sotBanner.setClickable(true);
+        sotBanner.setVisibility(View.VISIBLE);
+        inkView.hold(PageInkView.Hold.RESTORING);
+        createPageButton.setVisibility(View.GONE);
+    }
+
+    private void confirmClaim() {
+        if (!SyncConfig.CLAIM_READY.equals(SyncConfig.writerBlockMessage(this))) {
+            return;
+        }
+        LinearLayout box = panel();
+        box.addView(panelText("Claim replaces this Boox library with the web version.", 15));
+        addCancelConfirmRow(box, "Claim", this::startClaim, true);
+        showOverlay(box, centeredLp(), root);
+    }
+
+    private void startClaim() {
+        UiExecutors.loader.execute(() -> {
+            try {
+                SyncConfig cfg = SyncConfig.load(this);
+                SyncEngine.Result r = syncEngine(cfg, ZettelData.repository(this)).claimFromUser();
+                noteSyncLease(r);
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) {
+                        applySotChrome();
+                        onRemoteChange();
+                    }
+                });
+            } catch (Exception e) {
+                LaunchLog.mark("claim failed: " + e.getMessage());
+                runOnUiThread(() -> showFeedback("Claim failed"));
+            }
+        });
+    }
+
+    private void scheduleLeasePoll() {
+        main.removeCallbacks(leasePoll);
+        if (!SyncConfig.load(this).enabled()) return;
+        main.postDelayed(leasePoll, 4000L);
+    }
+
+    private void refreshWriterLease() {
+        SyncConfig cfg = SyncConfig.load(this);
+        if (!cfg.enabled() || cfg.accessToken().isEmpty()) {
+            return;
+        }
+        UiExecutors.loader.execute(() -> {
+            try {
+                SyncClient client = new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION);
+                org.json.JSONObject w = client.writerStatus();
+                // Unreachable or empty writer id: keep the last known lease.
+                // Freeze only when the server names a different device.
+                if (!SyncConfig.noteWriterAnswer(CanvasActivity.this, cfg.deviceId(),
+                        w.optString("device_id", ""),
+                        w.optString("device_label", ""), w.optLong("claimed_at", 0L),
+                        w.optBoolean("handoff_open", false),
+                        w.optBoolean("transfer_prepared", false)
+                                || "device_prepared".equals(w.optString("lease_state", "")),
+                        w.optString("state", ""))) {
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) {
+                        applySotChrome();
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     /**
@@ -3278,7 +3326,9 @@ public final class CanvasActivity extends Activity {
             return;
         }
         SyncStore store = ZettelData.repository(this);
-        if (!store.isRestoring() && store.lastSyncedAt() == 0L) {
+        PrepareGate.heal(store, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
+        if (!store.isRestoring() && !PrepareGate.restoreComplete(false, store.lastSyncedAt(),
+                store.pullCursor(), SyncConfig.lastRestoreAt(this))) {
             store.setRestoring(true);
         }
     }
@@ -3425,107 +3475,111 @@ public final class CanvasActivity extends Activity {
                 .format(new java.util.Date(atMs));
     }
 
-    /**
-     * Settings Compact / Prepare progress — same status line (not navbar, not a
-     * second snackbar formatter). Falls back to the bottom chip only if Settings closed.
-     */
+    /** Compact progress on the Settings status line. */
     private void settingsProgress(TextView statusLine, int generation, String message) {
-        if (message == null || message.isEmpty()) {
-            return;
-        }
+        if (message == null || message.isEmpty()) return;
         runOnUiThread(() -> {
-            if (isDestroyed()) {
-                return;
-            }
-            if (generation == settingsGeneration) {
-                statusLine.setVisibility(View.VISIBLE);
-                statusLine.setText(message);
-            } else {
-                showFeedback(message, 120_000);
-            }
+            if (isDestroyed() || generation != settingsGeneration) return;
+            statusLine.setVisibility(View.VISIBLE);
+            statusLine.setText(message);
         });
     }
 
     private void startPrepareTransfer(Button prepare, TextView statusLine) {
-        statusLine.setVisibility(View.VISIBLE);
-        statusLine.setText(R.string.settings_prepare_transfer_working);
         if (!prepareTransferInFlight.compareAndSet(false, true)) return;
-        final int generation = settingsGeneration;
-        prepare.setEnabled(false);
+        prepareCancel.set(false);
+        SyncConfig.sealForHandoff(this);
+        applySotChrome();
+        showPrepareDialog();
         UiExecutors.loader.execute(() -> {
             String err = null;
-            boolean blocked = false;
             boolean expired = false;
             try {
-                SyncConfig cfg = SyncConfig.load(CanvasActivity.this);
-                SyncStore store = ZettelData.repository(CanvasActivity.this);
+                SyncConfig cfg = SyncConfig.load(this);
+                SyncStore store = ZettelData.repository(this);
+                PrepareGate.heal(store, SyncConfig.lastRestoreAt(this), System.currentTimeMillis());
                 store.ensureUnsyncedQueued();
-                SyncEngine.Result r = new SyncEngine(
-                        store, new SyncClient(cfg, ZettelDatabase.SCHEMA_VERSION),
-                        cfg, System::currentTimeMillis).prepareTransfer(line ->
-                        settingsProgress(statusLine, generation, line));
+                SyncEngine.Result r = syncEngine(cfg, store).prepareTransfer(line -> runOnUiThread(() -> {
+                            if (!isDestroyed() && prepareDialogLine != null && line != null) {
+                                prepareDialogLine.setText(line);
+                            }
+                        }), prepareCancel::get);
                 if (r.blockedAsNonWriter) {
-                    blocked = true;
-                    SyncConfig.setWriterBlockMessage(CanvasActivity.this, r.writerBlockMessage);
+                    noteSyncLease(r);
                     err = getString(R.string.settings_not_live_writer);
                 }
             } catch (SyncClient.SessionExpired e) {
-                SyncConfig.markSessionExpired(CanvasActivity.this);
+                SyncConfig.markSessionExpired(this);
                 expired = true;
                 err = getString(R.string.settings_sign_in_expired);
             } catch (Throwable e) {
-                // Catch Error too — races previously escaped Exception-only handlers.
                 Log.w("zd-prepare", "prepare transfer failed", e);
                 LaunchLog.mark("prepare failed: " + SyncUserCopy.prepareFailureDetail(e));
-                err = SyncUserCopy.prepareFailure(CanvasActivity.this, e);
+                err = SyncUserCopy.prepareFailure(this, e);
             }
-            String message = err;
-            boolean wasBlocked = blocked;
-            boolean needReauth = expired;
+            final String message = err;
+            final boolean needReauth = expired;
             runOnUiThread(() -> {
                 prepareTransferInFlight.set(false);
+                if (isDestroyed()) return;
+                if (prepareCancel.get() && message != null) {
+                    refreshWriterLease();
+                    finishPrepareDialog(getString(R.string.settings_prepare_cancelled));
+                    return;
+                }
                 if (needReauth) {
-                    if (isDestroyed() || generation != settingsGeneration) {
-                        showFeedback(getString(R.string.settings_sign_in_expired));
-                        return;
-                    }
-                    statusLine.setText(R.string.settings_sign_in_expired);
-                    prepare.setEnabled(false);
-                    prepare.setAlpha(0.35f);
-                    beginGoogleSignIn(null, statusLine,
-                            () -> startPrepareTransfer(prepare, statusLine));
+                    refreshWriterLease();
+                    finishPrepareDialog(message);
+                    beginGoogleSignIn(null, statusLine, null);
                     return;
                 }
                 long now = System.currentTimeMillis();
                 if (message == null) {
-                    PrepareOutcome.markSuccess(CanvasActivity.this, now,
-                            ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt());
+                    PrepareOutcome.markSuccess(this, now, ZettelData.repository(this).maxOutboxQueuedAt());
+                    applySotChrome();
+                    refreshWriterLease();
+                    scheduleLeasePoll();
+                    finishPrepareDialog(getString(R.string.settings_prepare_transfer_done));
                 } else {
-                    PrepareOutcome.markFailure(CanvasActivity.this, now, message);
+                    PrepareOutcome.markFailure(this, now, message);
+                    refreshWriterLease();
+                    finishPrepareDialog(message);
                 }
-                String shown = message == null
-                        ? PrepareOutcome.line(CanvasActivity.this,
-                        ZettelData.repository(CanvasActivity.this).maxOutboxQueuedAt(), true)
-                        : message;
-                if (shown == null) {
-                    shown = getString(R.string.settings_prepare_transfer_done);
-                }
-                boolean errUi = message != null;
-                if (isDestroyed() || generation != settingsGeneration) {
-                    showFeedback(shown);
-                    return;
-                }
-                statusLine.setTextColor(0xFF666666);
-                statusLine.setText(shown);
-                showFeedback(shown, errUi ? 8000 : 5000);
-                prepare.setEnabled(errUi && !wasBlocked);
-                prepare.setAlpha(!errUi || wasBlocked ? 0.35f : 1f);
-                if (errUi && wasBlocked) { dismissOverlay(); showSettings(); }
+                prepare.setEnabled(message != null);
+                prepare.setAlpha(message != null ? 1f : 0.35f);
             });
         });
     }
 
-    private void startCompactBackup(Button button, TextView statusLine, TextView lastBackup) {
+    private void showPrepareDialog() {
+        prepareDialogOpen = false;
+        dismissOverlay();
+        prepareDialogOpen = true;
+        LinearLayout box = panel();
+        prepareDialogLine = panelText(getString(R.string.settings_prepare_transfer_working), 14);
+        box.addView(prepareDialogLine);
+        prepareDialogAction = tinyButton(getString(R.string.cancel), 15);
+        onTap(prepareDialogAction, v -> {
+            if (prepareTransferInFlight.get()) {
+                prepareCancel.set(true);
+                prepareDialogLine.setText(R.string.settings_prepare_cancelling);
+                prepareDialogAction.setEnabled(false);
+                return;
+            }
+            prepareDialogOpen = false;
+            dismissOverlay();
+        });
+        box.addView(prepareDialogAction);
+        showOverlay(box, centeredLp(), root);
+    }
+
+    private void finishPrepareDialog(String message) {
+        prepareDialogLine.setText(message);
+        prepareDialogAction.setEnabled(true);
+        prepareDialogAction.setText(R.string.settings_prepare_close);
+    }
+
+    private void startCompact(Button button, TextView statusLine) {
         if (!compactInFlight.compareAndSet(false, true)) {
             return;
         }
@@ -3535,39 +3589,42 @@ public final class CanvasActivity extends Activity {
         button.setAlpha(0.35f);
         statusLine.setVisibility(View.VISIBLE);
         statusLine.setText(R.string.settings_compact_working);
-        String deviceId = SyncConfig.load(this).deviceId();
         Thread work = new Thread(() -> {
             String result;
-            boolean ok = false;
             try {
-                CloudBackup cloud = CloudBackup.load();
-                if (cloud == null) {
-                    result = getString(R.string.settings_compact_not_configured);
-                } else {
-                    String time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
-                            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
-                    InkCompaction.Report r = ZettelData.repository(this).compactAndBackUp(
-                            cloud, deviceId + "/" + time,
+                InkCompaction.Report r = ZettelData.repository(this).compact(
+                        msg -> settingsProgress(statusLine, generation, msg));
+                int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
+                String pending = null;
+                try {
+                    SyncConfig cfg = SyncConfig.load(this);
+                    SyncEngine.Result up = syncEngine(cfg, ZettelData.repository(this)).pushAndConfirm(
                             msg -> settingsProgress(statusLine, generation, msg));
-                    ok = r.backedUp > 0;
-                    if (ok) {
-                        SyncConfig.markCompactBackupAt(CanvasActivity.this, System.currentTimeMillis());
+                    if (up.blockedAsNonWriter) {
+                        pending = up.writerBlockMessage == null || up.writerBlockMessage.isEmpty()
+                                ? getString(R.string.settings_not_live_writer) : up.writerBlockMessage;
                     }
-                    int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
-                    StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
-                            InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, r.backedUp, r.total));
-                    for (String problem : r.problems) {
-                        text.append('\n').append(problem);
-                    }
-                    result = text.toString();
+                } catch (Throwable e) {
+                    Log.w("zd-compact", "back-up failed", e);
+                    LaunchLog.mark("back-up failed: " + e);
+                    pending = e.getMessage() == null ? "try again" : e.getMessage();
                 }
+                String size = pending == null
+                        ? getString(R.string.settings_compact_done,
+                                InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct)
+                        : getString(R.string.settings_compact_pending,
+                                InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, pending);
+                StringBuilder text = new StringBuilder(size);
+                for (String problem : r.problems) {
+                    text.append('\n').append(problem);
+                }
+                result = text.toString();
             } catch (Throwable e) {
-                Log.w("zd-compact", "compact & back-up failed", e);
+                Log.w("zd-compact", "compact failed", e);
                 LaunchLog.mark("compact failed: " + e);
                 result = getString(R.string.settings_compact_failed, "try again");
             }
             String message = result;
-            boolean refreshed = ok;
             runOnUiThread(() -> {
                 compactInFlight.set(false);
                 if (isDestroyed() || generation != settingsGeneration) {
@@ -3575,22 +3632,12 @@ public final class CanvasActivity extends Activity {
                     return;
                 }
                 statusLine.setText(message);
-                if (refreshed) {
-                    lastBackup.setText(lastBackupLabel());
-                }
                 button.setEnabled(true);
                 button.setAlpha(1f);
             });
         }, "zd-compact");
         work.setDaemon(true);
         work.start();
-    }
-
-    private String lastBackupLabel() {
-        long at = SyncConfig.lastCompactBackupAt(this);
-        return at <= 0 ? getString(R.string.settings_last_backup_never)
-                : getString(R.string.settings_last_backup, DateUtils.getRelativeTimeSpanString(
-                        at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
     }
 
     private void focusEdit(EditText edit) {
@@ -3612,6 +3659,14 @@ public final class CanvasActivity extends Activity {
         text.setTypeface(Typeface.MONOSPACE);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         text.setTextIsSelectable(true);
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!text.isAttachedToWindow()) {
+                return;
+            }
+            text.setText(LaunchLog.forViewer(2));
+            main.postDelayed(tick[0], 400);
+        };
         ScrollView scroll = new ScrollView(this);
         scroll.addView(text);
         box.addView(scroll, new LinearLayout.LayoutParams(
@@ -3624,6 +3679,7 @@ public final class CanvasActivity extends Activity {
         lp.rightMargin = dp(8);
         lp.topMargin = topBar.getBottom();
         showOverlay(box, lp, root);
+        main.post(tick[0]);
     }
 
     /** The one frame of a menu or form; its rows and buttons are borderless. */
@@ -3748,6 +3804,9 @@ public final class CanvasActivity extends Activity {
     }
 
     private void dismissOverlay() {
+        if (prepareDialogOpen) {
+            return;
+        }
         FrameLayout scrim = overlay;
         if (scrim == null) {
             return;
@@ -3768,15 +3827,28 @@ public final class CanvasActivity extends Activity {
         }
     }
 
+    /**
+     * Wipe (no confirm): clear this page's ink, keep the slice, then the same
+     * ~5s Undo chip as delete. Timeout / dismiss / next tear / next ink commits.
+     */
     private void wipe(PageSlot slot) {
-        commitDeleteUndo();
-        repository.wipePage(slot.page.id);
-        inkView.invalidatePage(slot.page.id);
+        if (editsBlocked()) {
+            return;
+        }
+        String pageId = slot.page.id;
+        dismissOverlay();
+        cancelMode();
+        if (!repository.wipePage(pageId)) {
+            showFeedback(getString(R.string.wipe_failed));
+            return;
+        }
+        inkView.invalidatePage(pageId);
         if (pagesIn(collectionId).size() != slots.size()) {
             reloadPages(effectiveScrollY());
         } else {
             inkView.redrawAll();
         }
+        showBottomChip(R.string.page_wiped);
     }
 
     /** Side effects after {@link ToolController} has synced chrome + ink tool. The lasso has no status text. */
@@ -3843,11 +3915,10 @@ public final class CanvasActivity extends Activity {
         int last = indexAt(Math.max(top, bottom - 1));
         for (int i = first; i >= 0 && i <= last && i < slots.size(); i++) {
             PageSlot slot = slots.get(i);
-            // Link / Reorder / Share / Record / Move are only the word. Link lines same hole kind.
+            // Link / Reorder / Share / Move are only the word.
             addExclude(rects, slot.linkButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.reorderButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.shareButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
-            addExclude(rects, slot.recordButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             addExclude(rects, slot.moveButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
             // moreButton already has a finger-sized min box; small pad only.
             addExclude(rects, slot.moreButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
@@ -3905,7 +3976,7 @@ public final class CanvasActivity extends Activity {
     /**
      * Transparent stand-in for one page above the ink surface: carries the
      * page's "k/n" number (top-left, Ready slice count), Link / Reorder /
-     * Share / Record with stacked references (bottom-left), Move and ⋮
+     * Share with stacked references (bottom-left), Move and ⋮
      * (bottom-right), and the dashed separator below it. Slots are rebuilt
      * whenever the list changes, so n is always current.
      */
@@ -3918,7 +3989,6 @@ public final class CanvasActivity extends Activity {
         final Button linkButton;
         final Button reorderButton;
         final Button shareButton;
-        final Button recordButton;
         final Button moveButton;
         final Button moreButton;
         final ArrayList<View> linkLines = new ArrayList<>();
@@ -3939,20 +4009,15 @@ public final class CanvasActivity extends Activity {
             labelLp.topMargin = dp(6);
             addView(number, labelLp);
 
-            boolean recording = PageRecordSession.isRecording();
             linkButton = tinyButton(getString(R.string.link), 14);
             reorderButton = tinyButton(getString(R.string.reorder), 14);
             shareButton = tinyButton(getString(R.string.share_page), 14);
-            recordButton = tinyButton(getString(recording
-                    ? R.string.page_record_stop : R.string.page_record_start), 14);
             moveButton = tinyButton(getString(R.string.move), 14);
             // Hit ≈ visible label (no 48dp min / pad slop) so lasso can reach near the word.
             chromeWord(linkButton);
             chromeWord(reorderButton);
             chromeWord(shareButton);
-            chromeWord(recordButton);
             chromeWord(moveButton);
-            inkLabel(recordButton, recording);
             // 20sp glyph + finger min box (pad still 0). See chromeMore().
             moreButton = tinyButton(getString(R.string.notebook_options), 20);
             chromeMore(moreButton);
@@ -3960,7 +4025,6 @@ public final class CanvasActivity extends Activity {
             onTap(linkButton, v -> startMode(this, false));
             onTap(reorderButton, v -> startMode(this, true));
             onTap(shareButton, v -> sharePage(this));
-            onTap(recordButton, v -> togglePageRecord(this));
             onTap(moveButton, v -> showMoveMenu(this));
             onTap(moreButton, v -> showPageMenu(this));
 
@@ -3975,7 +4039,7 @@ public final class CanvasActivity extends Activity {
             int lift = inkMidlineAboveBottom(moreButton, dots)
                     - inkMidlineAboveBottom(moveButton, inkBounds(moveButton));
 
-            // Left: references above Link · Reorder · Share · Record.
+            // Left: references above Link · Reorder · Share.
             LinearLayout left = new LinearLayout(context);
             left.setOrientation(LinearLayout.VERTICAL);
             LinearLayout lines = new LinearLayout(context);
@@ -3993,9 +4057,6 @@ public final class CanvasActivity extends Activity {
             LinearLayout.LayoutParams shareLp = wrap();
             shareLp.leftMargin = dp(14);
             leftRow.addView(shareButton, shareLp);
-            LinearLayout.LayoutParams recordLp = wrap();
-            recordLp.leftMargin = dp(14);
-            leftRow.addView(recordButton, recordLp);
             left.addView(leftRow, wrap());
             FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -4088,7 +4149,7 @@ public final class CanvasActivity extends Activity {
     }
 
     /**
-     * Page chrome Link / Reorder / Share / Record / Move: padding 0 and no min
+     * Page chrome Link / Reorder / Share / Move: padding 0 and no min
      * size so the hit target is the visible label. Visual gaps live on layout
      * margins (outside the hit rect). Ink exclude holes follow view bounds.
      */

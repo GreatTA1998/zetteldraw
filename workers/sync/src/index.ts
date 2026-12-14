@@ -1,37 +1,46 @@
 import postgres from "postgres";
 import {
+  ackLostDevice,
+  applyNotebookWrite,
+  assertCanPush,
+  backupStatus,
+  BadRequest,
+  cancelHandOff,
+  claimWriter,
+  commitLog,
+  commitMove,
+  getWriterStatus,
+  handBack,
+  handOff,
+  insertSyncDiag,
+  logHeads,
+  MissingBlobsError,
+  NotFound,
+  NotLiveWriter,
+  notebookLog,
+  parseHeldLogs,
+  parseSyncDiagBody,
+  prepareSeal,
+  pull,
+  push,
+  SCHEMA_VERSION,
+  SYNC_DIAG_MAX_BYTES,
+  listNotebooks,
+  notebookInkHash,
+  undoDelete,
+  type PushBody,
+  type SqlClient,
+  type SqlRunner,
+} from "@zetteldraw/sync";
+import {
   issueAccessToken,
   resolveBearer,
   verifyGoogleIdToken,
+  type GoogleUser,
   type Principal,
 } from "./auth";
-import { backupStatus } from "./backup";
+import { R2BlobStore, SHA256 } from "./blob-store";
 import { handoffHtml } from "./handoff-page";
-import { R2InkStore, SHA256, sha256Hex } from "./ink";
-import {
-  BadRequest,
-  logHeads,
-  pullMeta,
-  pushMeta,
-  reconcilePrepareLiveLogs,
-  tombstoneUnreadableLiveLogs,
-  type HeldLiveLog,
-  type PushBody,
-} from "./sync-meta";
-import {
-  SCHEMA_VERSION,
-  NotLiveWriter,
-  ackLostDevice,
-  assertCanPush,
-  cancelHandOff,
-  claimWriter,
-  getLibraryClaimer,
-  getWriterStatus,
-  handOff,
-  prepareTransfer,
-  upsertUser,
-} from "./writer";
-import { insertSyncDiag, parseSyncDiagBody, SYNC_DIAG_MAX_BYTES } from "./sync-diag";
 
 export interface Env {
   INK: R2Bucket;
@@ -50,51 +59,128 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-function text(message: string, status: number): Response {
-  return new Response(message, { status, headers: { "cache-control": "no-store" } });
+function splitCsv(s: string | undefined): string[] {
+  return (s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 }
 
-function splitCsv(s: string): string[] {
-  return s.split(",").map((x) => x.trim()).filter(Boolean);
+/** Bearer header, or the same-origin zd_token cookie the web shell sets. */
+function requestBearer(request: Request): string | undefined {
+  const header = request.headers.get("authorization");
+  if (header) return header;
+  const cookie = request.headers.get("cookie") || "";
+  const match = /(?:^|;\s*)zd_token=([^;]+)/.exec(cookie);
+  return match ? `Bearer ${match[1]}` : undefined;
+}
+
+async function inkSig(secret: string, userId: string, hash: string, exp: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${userId}\n${hash}\n${exp}`));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signedInk(secret: string, userId: string, hash: string, exp: number): Promise<string> {
+  return `/web/ink/${hash}?u=${encodeURIComponent(userId)}&exp=${exp}&sig=${await inkSig(secret, userId, hash, exp)}`;
+}
+
+/** Stream one Ready log from R2. The list call already checked the session and signed this hash. */
+async function serveInk(request: Request, env: Env, url: URL, hash: string): Promise<Response> {
+  const userId = url.searchParams.get("u") || "";
+  const exp = Number(url.searchParams.get("exp"));
+  const sig = url.searchParams.get("sig") || "";
+  if (!userId || !Number.isInteger(exp) || exp * 1000 < Date.now() || sig !== await inkSig(env.SESSION_SECRET, userId, hash, exp)) {
+    return json({ error: "unauthorized" }, 401);
+  }
+  const opened = await new R2BlobStore(env.INK).open(hash);
+  if (!opened) return json({ error: "not_found", message: "ink log blob missing" }, 404);
+  const headers = {
+    "content-type": "application/octet-stream",
+    "content-length": String(opened.size),
+    "cache-control": "private, max-age=60",
+  };
+  if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+  return new Response(opened.body, { status: 200, headers });
 }
 
 function sqlClient(env: Env) {
-  return postgres(env.HYPERDRIVE.connectionString, { prepare: false, max: 5 });
-}
-
-function userId(p: Principal | undefined): string | null {
-  return p?.kind === "google" ? p.user.id : null;
-}
-
-async function readJson(req: Request): Promise<unknown> {
-  return req.json();
-}
-
-/** Optional Prepare SoT list from tip v255+. Null = older tip (tombstone unreadable only). */
-function parseHeldLogs(raw: unknown): HeldLiveLog[] | null {
-  if (raw == null) return null;
-  if (!Array.isArray(raw)) throw new BadRequest("held_logs must be an array");
-  return raw.map((row, i) => {
-    if (!row || typeof row !== "object") throw new BadRequest(`held_logs[${i}] must be an object`);
-    const id = typeof (row as { id?: unknown }).id === "string" ? (row as { id: string }).id.trim() : "";
-    const ink_hash =
-      typeof (row as { ink_hash?: unknown }).ink_hash === "string"
-        ? (row as { ink_hash: string }).ink_hash.trim()
-        : "";
-    return { id, ink_hash };
+  return postgres(env.HYPERDRIVE.connectionString, {
+    prepare: false,
+    max: 1,
+    types: {
+      bigint: {
+        to: 20,
+        from: [20],
+        serialize: (x: number) => String(x),
+        parse: (x: string) => Number(x),
+      },
+    },
   });
+}
+
+function createSqlRunner(sql: ReturnType<typeof postgres>): SqlRunner {
+  const wrap = (conn: ReturnType<typeof postgres>): SqlClient => ({
+    async query<T = Record<string, unknown>>(text: string, params: readonly unknown[] = []) {
+      const rows = await conn.unsafe(text, params as postgres.ParameterOrJSON<never>[]);
+      return { rows: Array.from(rows) as T[] };
+    },
+  });
+  return {
+    ...wrap(sql),
+    async transaction<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T> {
+      return (await sql.begin((tx) => fn(wrap(tx as unknown as ReturnType<typeof postgres>)))) as T;
+    },
+  };
+}
+
+async function upsertUser(db: SqlClient, user: GoogleUser, now = Date.now()) {
+  await db.query(
+    `INSERT INTO users (id, email, created_at) VALUES ($1, $2, $3)
+     ON CONFLICT (id) DO UPDATE SET email = COALESCE(EXCLUDED.email, users.email)`,
+    [user.id, user.email, now],
+  );
+}
+
+async function getLibraryClaimer(db: SqlClient): Promise<string | null> {
+  const res = await db.query<{ user_id: string }>("SELECT user_id FROM library_claim WHERE id = 1");
+  return res.rows[0]?.user_id ?? null;
+}
+
+function mapError(e: unknown): Response {
+  if (e instanceof NotLiveWriter) {
+    return json(
+      {
+        error: "not_live_writer",
+        message: e.message,
+        ...(e.sotLabel ? { sot_label: e.sotLabel } : {}),
+        ...(e.sotSince != null ? { sot_since: e.sotSince } : {}),
+      },
+      403,
+    );
+  }
+  if (e instanceof MissingBlobsError) {
+    return json({ error: "missing_blobs", message: e.message, missing_hashes: e.missingHashes }, 400);
+  }
+  if (e instanceof NotFound) return json({ error: "not_found", message: e.message }, 404);
+  if (e instanceof Error && e.name === "Busy") return json({ error: "busy", message: e.message }, 409);
+  if (e instanceof BadRequest) return json({ error: "bad_request", message: e.message }, 400);
+  console.error(e);
+  return json({ error: "internal", message: e instanceof Error ? e.message : "error" }, 500);
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const inkHash = /^\/web\/ink\/([0-9a-f]{64})$/.exec(path);
+    if (inkHash && (request.method === "GET" || request.method === "HEAD")) {
+      return serveInk(request, env, url, inkHash[1]);
+    }
     const sql = sqlClient(env);
-    const ink = new R2InkStore(env.INK);
+    const db = createSqlRunner(sql);
+    const ink = new R2BlobStore(env.INK);
     const googleClientIds = splitCsv(env.GOOGLE_CLIENT_IDS);
     const deviceTokens = splitCsv(env.DEVICE_TOKENS);
 
-    const finish = async (res: Response) => {
+    const finish = (res: Response) => {
       ctx.waitUntil(sql.end({ timeout: 2 }).catch(() => {}));
       return res;
     };
@@ -110,31 +196,22 @@ export default {
       if (request.method === "GET" && path === "/healthz") {
         return finish(json({ ok: true, schema_version: SCHEMA_VERSION, door: "worker" }));
       }
-
       if (request.method === "POST" && path === "/auth/google") {
-        const body = (await readJson(request)) as { id_token?: unknown; claim?: unknown };
+        const body = (await request.json()) as { id_token?: unknown };
         const idToken = typeof body.id_token === "string" ? body.id_token.trim() : "";
         if (!idToken) return finish(json({ error: "bad_request", message: "id_token is required" }, 400));
         const user = await verifyGoogleIdToken(idToken, googleClientIds);
         if (!user) return finish(json({ error: "unauthorized", message: "invalid Google ID token" }, 401));
-        await upsertUser(sql, user);
+        await upsertUser(db, user);
         const issued = await issueAccessToken(user, env.SESSION_SECRET);
-        return finish(
-          json({
-            user: { id: user.id, email: user.email },
-            ...issued,
-            token_type: "Bearer",
-            claim: null,
-          }),
-        );
+        return finish(json({ user: { id: user.id, email: user.email }, ...issued, token_type: "Bearer", claim: null }));
       }
 
-      const needsAuth =
-        path.startsWith("/sync/") || path.startsWith("/web/") || path === "/auth/claim";
+      const needsAuth = path.startsWith("/sync/") || path.startsWith("/web/") || path === "/auth/claim";
       let principal: Principal | undefined;
       if (needsAuth) {
-        const claimedBy = await getLibraryClaimer(sql);
-        const p = await resolveBearer(request.headers.get("authorization") ?? undefined, {
+        const claimedBy = await getLibraryClaimer(db);
+        const p = await resolveBearer(requestBearer(request), {
           sessionSecret: env.SESSION_SECRET,
           deviceTokens,
           googleClientIds,
@@ -143,37 +220,28 @@ export default {
         });
         if (!p) return finish(json({ error: "unauthorized" }, 401));
         principal = p;
-        // /sync/diag stays schema-agnostic so restore hangs still report.
         if (path.startsWith("/sync/") && path !== "/sync/diag") {
           const clientSchema = Number(request.headers.get(SCHEMA_HEADER));
           if (clientSchema !== SCHEMA_VERSION) {
             return finish(
-              json(
-                {
-                  error: "schema_mismatch",
-                  server_schema: SCHEMA_VERSION,
-                  client_schema: clientSchema || null,
-                },
-                409,
-              ),
+              json({ error: "schema_mismatch", server_schema: SCHEMA_VERSION, client_schema: clientSchema || null }, 409),
             );
           }
         }
       }
 
-      const uid = userId(principal);
+      const uid = principal?.kind === "google" ? principal.user.id : null;
+      const scope = uid ? ({ kind: "user", userId: uid } as const) : null;
 
-      // Best-effort client restore/sync breadcrumbs. Never fail the caller.
       if (request.method === "POST" && path === "/sync/diag") {
         try {
-          if (!uid) return finish(json({ ok: true }));
-          const len = Number(request.headers.get("content-length") || 0);
-          if (len > SYNC_DIAG_MAX_BYTES) return finish(json({ ok: true }));
-          const raw = await request.arrayBuffer();
-          if (raw.byteLength > SYNC_DIAG_MAX_BYTES) return finish(json({ ok: true }));
-          const body = JSON.parse(new TextDecoder().decode(raw)) as unknown;
-          const row = parseSyncDiagBody(body, uid);
-          if (row) await insertSyncDiag(sql, row);
+          if (uid && Number(request.headers.get("content-length") || 0) <= SYNC_DIAG_MAX_BYTES) {
+            const raw = await request.arrayBuffer();
+            if (raw.byteLength <= SYNC_DIAG_MAX_BYTES) {
+              const row = parseSyncDiagBody(JSON.parse(new TextDecoder().decode(raw)), uid, "worker");
+              if (row) await insertSyncDiag(db, row);
+            }
+          }
         } catch (e) {
           console.warn("sync/diag write failed", e);
         }
@@ -182,55 +250,30 @@ export default {
 
       if (request.method === "POST" && path === "/sync/claim-writer") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const body = (await readJson(request)) as { device_id?: unknown; device_label?: unknown };
+        const body = (await request.json()) as {
+          device_id?: unknown;
+          device_label?: unknown;
+          synced_rev?: unknown;
+        };
         const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
         const deviceLabel = typeof body.device_label === "string" ? body.device_label.trim() : "";
-        if (!deviceId) return finish(json({ error: "bad_request", message: "device_id is required" }, 400));
-        const result = await claimWriter(sql, uid, deviceId, deviceLabel);
-        return finish(json({ ok: true, ...result }));
+        const syncedRev =
+          typeof body.synced_rev === "number" && Number.isFinite(body.synced_rev) ? body.synced_rev : undefined;
+        return finish(json({ ok: true, ...(await claimWriter(db, uid, deviceId, deviceLabel, { syncedRev })) }));
       }
 
       if (request.method === "POST" && path === "/sync/prepare-transfer") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const body = (await readJson(request)) as {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const body = (await request.json()) as {
           device_id?: unknown;
           device_label?: unknown;
           held_logs?: unknown;
         };
         const deviceId = typeof body.device_id === "string" ? body.device_id.trim() : "";
         const deviceLabel = typeof body.device_label === "string" ? body.device_label.trim() : "";
-        if (!deviceId) return finish(json({ error: "bad_request", message: "device_id is required" }, 400));
-        try {
-          const held = parseHeldLogs(body.held_logs);
-          // Boox SoT: drop cloud live Ready rows whose bytes are gone, or fully
-          // align to held_logs when the tip sends them. Cloud rows the device
-          // does not hold must never block Prepare.
-          const reconcile = held
-            ? await reconcilePrepareLiveLogs(sql, ink, { kind: "user", userId: uid }, held)
-            : {
-                held: 0,
-                aligned: 0,
-                tombstoned: await tombstoneUnreadableLiveLogs(sql, ink, { kind: "user", userId: uid }),
-              };
-          const backup = await backupStatus(sql, ink, uid);
-          if (!backup.ready_for_device_restore) {
-            const missing = backup.missing.length;
-            throw new BadRequest(
-              missing > 0
-                ? `Cloud backup not ready (${missing} ink file(s) still missing). Keep Wi‑Fi on and try Prepare transfer again.`
-                : backup.boards_with_ink > 0
-                  ? "Uncovered page blob(s) remain — run Prepare transfer again after Ready logs cover them."
-                  : "Cloud backup not ready. Wait until notebooks are in the cloud, then Prepare transfer again.",
-            );
-          }
-          const status = await prepareTransfer(sql, uid, deviceId, deviceLabel, true);
-          return finish(json({ ok: true, ...status, backup, reconcile }));
-        } catch (e) {
-          if (e instanceof NotLiveWriter) {
-            return finish(json({ error: "not_live_writer", message: e.message }, 403));
-          }
-          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
-        }
+        const held = parseHeldLogs(body.held_logs);
+        const sealed = await prepareSeal(db, ink, scope, deviceId, deviceLabel, held);
+        return finish(json({ ok: true, ...sealed.status, backup: sealed.backup, reconcile: sealed.reconcile }));
       }
 
       const blobMatch = /^\/sync\/blob\/([0-9a-f]{64})$/i.exec(path);
@@ -238,35 +281,55 @@ export default {
         const hash = blobMatch[1].toLowerCase();
         if (!SHA256.test(hash)) return finish(json({ error: "bad_request", message: "bad hash" }, 400));
         const deviceId = (url.searchParams.get("device_id") || "").trim();
-        await assertCanPush(sql, uid, deviceId);
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        if ((await sha256Hex(bytes)) !== hash) {
+        await assertCanPush(db, scope ?? { kind: "unowned" }, deviceId);
+        const declared = (request.headers.get("content-length") || "").trim();
+        const length = Number(declared);
+        if (!declared || !Number.isInteger(length) || length < 1 || length > 256 * 1024 * 1024) {
+          return finish(json({ error: "bad_request", message: "Content-Length is required" }, 400));
+        }
+        const headerHash = (request.headers.get("x-content-sha256") || hash).trim().toLowerCase();
+        if (headerHash !== hash) {
           return finish(json({ error: "bad_request", message: `blob ${hash} does not match its sha256` }, 400));
         }
-        await ink.put(hash, bytes);
-        return finish(json({ ok: true, hash, bytes: bytes.byteLength }));
+        if (!request.body) return finish(json({ error: "bad_request", message: "blob body required" }, 400));
+        try {
+          await ink.putStream(hash, request.body, length);
+        } catch (e) {
+          if (e instanceof Error && /sha256|checksum|digest/i.test(e.message)) {
+            return finish(json({ error: "bad_request", message: `blob ${hash} does not match its sha256` }, 400));
+          }
+          throw e;
+        }
+        const stored = await ink.size(hash);
+        if (stored !== length) {
+          return finish(json({ error: "bad_request", message: `blob ${hash} does not match its sha256` }, 400));
+        }
+        return finish(json({ ok: true, hash, bytes: length }));
       }
       if (blobMatch && (request.method === "GET" || request.method === "HEAD")) {
         const hash = blobMatch[1].toLowerCase();
-        if (!(await ink.has(hash))) return finish(json({ error: "not_found", message: `blob ${hash}` }, 404));
         if (request.method === "HEAD") {
+          const sz = await ink.size(hash);
+          if (sz === null) return finish(json({ error: "not_found", message: `blob ${hash}` }, 404));
           return finish(
             new Response(null, {
               status: 200,
               headers: {
                 "content-type": "application/octet-stream",
+                "content-length": String(sz),
                 "x-zetteldraw-ink-hash": hash,
                 "cache-control": "no-store",
               },
             }),
           );
         }
-        const bytes = await ink.get(hash);
+        const opened = await ink.open(hash);
+        if (!opened) return finish(json({ error: "not_found", message: `blob ${hash}` }, 404));
         return finish(
-          new Response(bytes, {
+          new Response(opened.body, {
             headers: {
               "content-type": "application/octet-stream",
-              "content-length": String(bytes.byteLength),
+              "content-length": String(opened.size),
               "x-zetteldraw-ink-hash": hash,
               "cache-control": "no-store",
             },
@@ -275,33 +338,25 @@ export default {
       }
 
       if (request.method === "POST" && path === "/sync/push") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const body = (await readJson(request)) as PushBody;
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const body = (await request.json()) as PushBody;
         if (body.schema_version !== SCHEMA_VERSION) {
           return finish(json({ error: "bad_request", message: "schema_version mismatch" }, 400));
         }
-        await assertCanPush(sql, uid, body.device_id || "");
-        const results = await pushMeta(sql, ink, body, { kind: "user", userId: uid });
+        const results = await push(db, ink, body, scope);
         return finish(json({ schema_version: SCHEMA_VERSION, results }));
       }
 
       if (request.method === "GET" && path === "/sync/pull") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         const since = Number(url.searchParams.get("since") ?? 0);
-        // Client may ask for 200; pullMeta caps rows/bytes for Boox 256MB heap.
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 200)));
-        try {
-          return finish(
-            json(await pullMeta(sql, ink, SCHEMA_VERSION, since, limit, { kind: "user", userId: uid })),
-          );
-        } catch (e) {
-          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "pull failed" }, 400));
-        }
+        return finish(json(await pull(db, ink, SCHEMA_VERSION, since, limit, scope)));
       }
 
       if (request.method === "GET" && path === "/sync/log-heads") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(json({ logs: await logHeads(sql, { kind: "user", userId: uid }) }));
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json({ logs: await logHeads(db, scope) }));
       }
 
       if (request.method === "GET" && path === "/web/session") {
@@ -317,48 +372,134 @@ export default {
         );
       }
 
+      if (request.method === "GET" && path === "/web/notebooks") {
+        if (!scope || !uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const exp = Math.floor(Date.now() / 1000) + 600;
+        const notebooks = await listNotebooks(db, scope);
+        return finish(json({
+          notebooks: await Promise.all(notebooks.map(async (notebook) => ({
+            ...notebook,
+            ink_url: notebook.ink_hash ? await signedInk(env.SESSION_SECRET, uid, notebook.ink_hash, exp) : null,
+          }))),
+        }));
+      }
+
+      const pagesMatch = path.match(/^\/web\/notebooks\/([^/]+)\/pages$/);
+      if (request.method === "GET" && pagesMatch) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(
+          json({
+            ...(await notebookLog(db, pagesMatch[1], scope)),
+            pages: [],
+            ink_url: `/web/notebooks/${pagesMatch[1]}/ink`,
+          }),
+        );
+      }
+
+      const inkMatch = path.match(/^\/web\/notebooks\/([^/]+)\/ink$/);
+      if ((request.method === "GET" || request.method === "HEAD") && inkMatch) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const hash = await notebookInkHash(db, inkMatch[1], scope);
+        const etag = `"${hash}"`;
+        const headers = new Headers({
+          "content-type": "application/octet-stream",
+          "cache-control": "private, max-age=60",
+          etag,
+        });
+        if (request.headers.get("if-none-match") === etag) return finish(new Response(null, { status: 304, headers }));
+        if (request.method === "HEAD") {
+          const bytes = await ink.size(hash);
+          if (bytes === null) return finish(json({ error: "not_found", message: "ink log blob missing" }, 404));
+          headers.set("content-length", String(bytes));
+          return finish(new Response(null, { status: 200, headers }));
+        }
+        const opened = await ink.open(hash);
+        if (!opened) return finish(json({ error: "not_found", message: "ink log blob missing" }, 404));
+        headers.set("content-length", String(opened.size));
+        return finish(new Response(opened.body, { status: 200, headers }));
+      }
+
+      const logWrite = path.match(/^\/web\/notebooks\/([^/]+)\/(log|move)$/);
+      if (request.method === "POST" && logWrite) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        const baseHash = request.headers.get("x-base-hash") || "";
+        const baseRev = Number(request.headers.get("x-base-rev"));
+        if (logWrite[2] === "log") {
+          return finish(json(await commitLog(db, ink, scope, logWrite[1], {
+            baseHash,
+            baseRev,
+            bytes,
+            undoPage: request.headers.get("x-undo-page"),
+          })));
+        }
+        const destBytes = Number(request.headers.get("x-dest-bytes"));
+        const dest = request.headers.get("x-dest-notebook") || "";
+        return finish(json(await commitMove(
+          db,
+          ink,
+          scope,
+          logWrite[1],
+          dest,
+          { baseHash, baseRev, bytes: bytes.subarray(destBytes) },
+          {
+            baseHash: request.headers.get("x-dest-hash") || "",
+            baseRev: Number(request.headers.get("x-dest-rev")),
+            bytes: bytes.subarray(0, destBytes),
+          },
+        )));
+      }
+
       if (request.method === "GET" && path === "/web/backup-status") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(json(await backupStatus(sql, ink, uid)));
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await backupStatus(db, ink, scope)));
       }
 
       if (request.method === "GET" && path === "/web/writer") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const backup = await backupStatus(sql, ink, uid);
-        return finish(json(await getWriterStatus(sql, uid, backup.ready_for_device_restore)));
+        return finish(json(await getWriterStatus(db, uid)));
       }
 
       if (request.method === "POST" && path === "/web/writer/hand-off") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const backup = await backupStatus(sql, ink, uid);
-        try {
-          return finish(json(await handOff(sql, uid, backup.ready_for_device_restore)));
-        } catch (e) {
-          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
-        }
-      }
-      if (request.method === "POST" && path === "/web/writer/lost-device") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const backup = await backupStatus(sql, ink, uid);
-        try {
-          return finish(json(await ackLostDevice(sql, uid, backup.ready_for_device_restore)));
-        } catch (e) {
-          return finish(json({ error: "bad_request", message: e instanceof Error ? e.message : "failed" }, 400));
-        }
-      }
-      if (request.method === "POST" && path === "/web/writer/cancel") {
-        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const backup = await backupStatus(sql, ink, uid);
-        return finish(json(await cancelHandOff(sql, uid, backup.ready_for_device_restore)));
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const body = (await request.json().catch(() => ({}))) as { target?: unknown };
+        const target = body.target === "device" ? "device" : "cloud";
+        const backup = await backupStatus(db, ink, scope);
+        return finish(json(await handOff(db, scope.userId, backup.ready_for_device_restore, { target })));
       }
 
-      return finish(text("not found", 404));
-    } catch (e) {
-      if (e instanceof NotLiveWriter) {
-        return finish(json({ error: "not_live_writer", message: e.message }, 403));
+      if (request.method === "POST" && path === "/web/writer/lost-device") {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const backup = await backupStatus(db, ink, scope);
+        return finish(json(await ackLostDevice(db, scope.userId, backup.ready_for_device_restore)));
       }
-      console.error(e);
-      return finish(json({ error: "internal", message: e instanceof Error ? e.message : "error" }, 500));
+
+      if (request.method === "POST" && path === "/web/writer/cancel") {
+        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await cancelHandOff(db, uid, true)));
+      }
+
+      if (request.method === "POST" && path === "/web/writer/hand-back") {
+        if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await handBack(db, uid, true)));
+      }
+
+      const undoWrite = path.match(/^\/web\/pages\/([^/]+)\/undo$/);
+      if (request.method === "POST" && undoWrite) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        return finish(json(await undoDelete(db, ink, scope, undoWrite[1])));
+      }
+
+      const nbWrite = path === "/web/notebooks" ? ["", "", "create"] : path.match(/^\/web\/notebooks\/([^/]+)\/(place|rename|archive|delete)$/);
+      if (request.method === "POST" && nbWrite) {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        return finish(json(await applyNotebookWrite(db, ink, scope, nbWrite[2], nbWrite[1] || null, body)));
+      }
+
+      return finish(new Response("not found", { status: 404, headers: { "cache-control": "no-store" } }));
+    } catch (e) {
+      return finish(mapError(e));
     }
   },
 } satisfies ExportedHandler<Env>;

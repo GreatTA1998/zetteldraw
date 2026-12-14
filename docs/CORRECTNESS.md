@@ -11,7 +11,7 @@ For the short version, see the [README](../README.md#the-only-three-irreversible
 | Class | Why irreversible |
 | --- | --- |
 | **1. Corrupted data** | A stroke bound to the wrong page, a torn log, or a half-applied LWW merge cannot be “undone” by the user. The ink they thought they drew is gone or lies in the wrong place. |
-| **2. Lost data from pages** | Move / reorder / tear that drops a page (or files it into the wrong notebook so it looks gone) permanently removes that slice from where the user expects it. Intentional Wipe / Delete / Lasso Cut are out of scope — those ask first. |
+| **2. Lost data from pages** | Move / reorder / tear that drops a page (or files it into the wrong notebook so it looks gone) permanently removes that slice from where the user expects it. Intentional Wipe / Delete / Lasso Cut are out of scope. Wipe and Delete offer one Undo window; after it commits, the tear is the stored sheet. |
 | **3. Lost data from bad sync / restore** | Empty seeds overwriting cloud, a second Boox pushing while another is live, or Play cutover without a complete S3 backup permanently lose or clobber the library. Web titles/thumbs alone do not prove ink is safe. |
 
 Everything else (chrome, sounds, scroll memory, tool underline) can be fixed in a later build without losing notes.
@@ -67,7 +67,7 @@ Not in that list → not claimed. See [Non-guarantees](#non-guarantees).
 | `WriteBehindTest.pushOnlySendsLogThatIsOnDisk` | Push ⊆ disk |
 | `InkLogApplyTest.holdFlushBlocksEqualLengthReplaceOnly` / `LiveWriterInkPolicyTest.*` | Pull skips held / live sheets |
 | `ConflictTest.newerRemoteLogWinsAndLocalLogBecomesHiddenCopy` | LWW keeps loser ink |
-| `server/test/unit/lww.test.ts` — `shelves the other log whole and does not split it` | Log atomicity |
+| `shared/sync/test/lww.test.ts` — `accepts a shorter live incoming from the live writer` | Log atomicity |
 
 ### Kill / crash windows (honest)
 
@@ -153,13 +153,13 @@ Safe Play cutover requires **all of**: Boox **Prepare transfer** under Google G,
 
 | Test | Claim |
 | --- | --- |
-| `server/test/unit/writer.test.ts` — `blocks Hand off until Prepare transfer` | Device prepare gate |
-| `server/test/unit/writer.test.ts` — `blocks Hand off until backup is ready even after Prepare transfer` | Backup gate |
-| `server/test/unit/writer.test.ts` — `Prepare transfer unlocks Hand off; new device can claim` | Ceremony |
-| `server/test/unit/writer.test.ts` — `lost-device ack unlocks Hand off without Prepare transfer` | Secondary path |
-| `server/test/unit/writer.test.ts` — `assertCanPush rejects a second device while live` | Single writer |
-| `server/test/unit/backup-status.test.ts` — `fails when a notebook_log blob is missing even if boards look fine` | Logs in S3 |
-| `server/test/unit/lww.test.ts` — `rejects untouched seed placeholders that would clobber a server notebook` | No seed clobber |
+| `shared/sync/test/lease-gates.test.ts` — `blocks Hand off until Prepare transfer` | Device prepare gate |
+| `shared/sync/test/lease-gates.test.ts` — `blocks Hand off until backup is ready even after Prepare transfer` | Backup gate |
+| `shared/sync/test/invariants.test.ts` — pull-before-claim after Hand back | Ceremony |
+| `shared/sync/test/invariants.test.ts` — lost-device ack enters `device_prepared` | Secondary path |
+| `shared/sync/test/lease-gates.test.ts` — `assertCanPush rejects a second device` | Single writer |
+| `shared/sync/test/backup-status.test.ts` — `fails when a notebook_log blob is missing even if boards look fine` | Logs in object storage |
+| `shared/sync/test/lww.test.ts` — `rejects untouched seed placeholders that would clobber a server notebook` | No seed clobber |
 | `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty` | Caught-up honesty |
 | `NotebookManagementTest.seedsLoseToAnyRealEditFromAnotherDevice` | Seeds lose to real data |
 | `ConflictTest.missingLogBlobStaysQueued` | Missing ink ≠ silent drop |
@@ -200,7 +200,7 @@ Orders of magnitude for **one notebook** (Scratchpad counts). “Strokes” = in
 | **~1 000 pages** or dense ink (log ~10–20 MB; prod Scratchpad ~14 MB) | **Degrades** — full log + stroke list resident; multiple opened notebooks stack | **OK for Prepare/push heap** (streamed PUT) — still pays full upload time; pull holds one ~14 MB `byte[]` | **Degrades** — paper lasso/erase O(all strokes); may hitch on lift | **Degrades** — tear/appendMoved copies grow with density + log size; still prefer both-intact over drop | **Mostly OK** — 3 bitmaps; dense-page rebuild O(page strokes) | **Degrades** — whole-log re-upload each change; minutes possible on slow links |
 | **~10 000 pages** or log tens of MB→100 MB+ | **Likely fail / severe degrade** — open/replay + retained sheets vs ~256 MB heap | **Push path OK-ish** (stream); **open / pull / flush still OOM risk** when a full `byte[]` + stroke list + copies coexist | **Degrades → unusable** — O(n) walks on huge stroke lists | **Fail risk** — large intermediate arrays during tear/rewrite | Open/replay may OOM before UI settles | Drain can take very long; process may die on flush/pull before `outbox == 0` |
 
-**Beyond:** the append-only `.zdl` only grows between runs of Settings → **Compact & back-up to cloud** (v195, manual; sidecar + proven-equal swap, see [compact-backup.md](compact-backup.md)); there is no automatic GC. Splitting Scratchpad / archiving pages remains an operational mitigation, not a product guarantee.
+**Beyond:** the append-only `.zdl` only grows between runs of Settings → **Compact & back-up** (manual; sidecar + proven-equal swap, then the shared sync push, see [compact-backup.md](compact-backup.md)); there is no automatic GC. Splitting Scratchpad / archiving pages remains an operational mitigation, not a product guarantee.
 
 ### Guaranteed vs degrades vs fails (scale)
 
@@ -219,17 +219,17 @@ Orders of magnitude for **one notebook** (Scratchpad counts). “Strokes” = in
 
 ## Tip ship / sync routes
 
-**Never ship an APK that calls a new `/sync/*` route until that route is live on production.** v69 called `PUT/GET /sync/blob/:hash` while Render still served an older sync build (app-ahead-of-API); Prepare transfer failed with Fastify `404 Route PUT:/sync/blob/… not found`. Stay on Render — redeploy by hand when auto-deploy does not fire (see agent-store hosting notes).
+**Never ship an APK that calls a new `/sync/*` route until that route is live on production.** v69 called `PUT/GET /sync/blob/:hash` while production still served an older sync build (app-ahead-of-API); Prepare transfer failed with `404`. Production sync is the Cloudflare Worker. Redeploy that Worker before the APK.
 
 Gate before tip APK / GitHub release:
 
 ```bash
 cd server && npm run smoke:prod
-# → scripts/smoke-sync-prod.sh against https://zetteldraw-sync.onrender.com
+# → scripts/smoke-sync-prod.sh against https://zetteldraw-sync.eltonlin1998.workers.dev
 # Pass = unauthenticated 401/403 (route registered). Fail = 404 (not deployed).
 ```
 
-After `server/` lands on GitHub `main`, trigger a Render deploy for `zetteldraw-sync` and re-run the smoke before bumping `versionCode`.
+After the sync Worker is deployed, re-run the smoke before bumping `versionCode`.
 
 ---
 
@@ -248,7 +248,7 @@ State these out loud; do not paper over them.
 | **Missing S3 objects** | Pull refuses to advance; stuck until a device that still has the file re-pushes. |
 | **Documents mirror auto-import after uninstall** | Written on pull; manual last resort only. |
 | **Instant first paint after Play install** | Cold start / first sync delay (Render ~30–60s). |
-| **Intentional Wipe / Delete / Lasso Cut** | By design, after confirm. |
+| **Intentional Wipe / Delete / Lasso Cut** | By design. Wipe and Delete are undoable until the snackbar window commits. |
 | **Pre-v63 misfiles already synced** | Wrong-dest Moves from older tip may still sit in a parent notebook on device/cloud. |
 | **SDK fence microsecond edge** | Theoretical pen-up at the exact instant a scroll starts; firmware may deliver or drop an in-progress stroke when raw drawing pauses. |
 

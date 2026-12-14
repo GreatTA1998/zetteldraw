@@ -42,11 +42,11 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
     fetcher,
     { refreshInterval: open ? 8_000 : 0 },
   );
-  const [busy, setBusy] = useState<"hand-off" | "cancel" | "lost-device" | null>(null);
+  const [busy, setBusy] = useState<"hand-off" | "cancel" | "lost-device" | "hand-back" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmLost, setConfirmLost] = useState(false);
 
-  async function run(action: "hand-off" | "cancel" | "lost-device") {
+  async function run(action: "hand-off" | "cancel" | "lost-device" | "hand-back") {
     setBusy(action);
     setActionError(null);
     try {
@@ -55,7 +55,9 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
           ? await api.handOffWriter()
           : action === "cancel"
             ? await api.cancelHandOff()
-            : await api.ackLostDevice();
+            : action === "hand-back"
+              ? await api.handBackWriter()
+              : await api.ackLostDevice();
       await mutate(next, { revalidate: false });
       if (action === "lost-device") setConfirmLost(false);
     } catch (err) {
@@ -106,25 +108,34 @@ export function HandOffDialog({ open, onOpenChange }: Props) {
         ) : null}
 
         <DialogFooter className="sm:justify-between">
-          {data?.state === "handoff_open" ? (
+          {data?.state === "handoff_open" || data?.can_cancel_cloud ? (
             <Button
               variant="outline"
               disabled={busy !== null}
               onClick={() => run("cancel")}
             >
-              {busy === "cancel" ? "Cancelling…" : "Cancel Hand off"}
+              {busy === "cancel" ? "Cancelling…" : data?.state === "cloud_live" ? "Cancel — return lease to Boox" : "Cancel Hand off"}
             </Button>
           ) : (
             <span className="text-xs text-muted-foreground">
               {footerHint(data)}
             </span>
           )}
-          {data?.state === "live" && (
+          {((data?.state === "live" && data.can_hand_off) || (data?.state === "handoff_open" && data.writer_kind !== "cloud")) && (
             <Button
-              disabled={!data.can_hand_off || busy !== null}
+              disabled={busy !== null}
               onClick={() => run("hand-off")}
             >
-              {busy === "hand-off" ? "Opening…" : "Hand off"}
+              {busy === "hand-off"
+                ? "Opening…"
+                : data.state === "handoff_open"
+                  ? "Make cloud the writer"
+                  : "Hand off"}
+            </Button>
+          )}
+          {data?.can_hand_back && (
+            <Button disabled={busy !== null} onClick={() => run("hand-back")}>
+              {busy === "hand-back" ? "Opening…" : "Hand back to a Boox"}
             </Button>
           )}
         </DialogFooter>
@@ -152,12 +163,30 @@ function Steps({ status }: { status: WriterStatus }) {
       </ol>
     );
   }
+  if (status.state === "cloud_live") {
+    return (
+      <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+        <li>Cloud is the only writer. Devices stay read-only.</li>
+        <li>Delete or drag pages on this site. Ink itself stays read-only.</li>
+        <li>To give writing back: Hand back, then sign in on the Boox and wait for sync.</li>
+      </ol>
+    );
+  }
+  if (status.state === "handoff_open" && status.writer_kind !== "cloud") {
+    return (
+      <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+        <li>The earlier Hand off opened a claim window and left the Boox as the named writer.</li>
+        <li>Tap Make cloud the writer. That closes the claim window. The Boox stays read-only.</li>
+        <li>After that, delete and drag pages on this site.</li>
+      </ol>
+    );
+  }
   if (status.state === "handoff_open") {
     return (
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
-        <li>Install Play (or the new tip) on the new Boox.</li>
+        <li>Hand back is open. Cloud stays the writer until a Boox claims.</li>
         <li>Sign in with the same Google account and wait for sync.</li>
-        <li>The new device claims live writer automatically. Old device stays blocked.</li>
+        <li>That device becomes the live writer. The web stays read-only after the claim.</li>
       </ol>
     );
   }
@@ -170,11 +199,10 @@ function Steps({ status }: { status: WriterStatus }) {
       </li>
       <li>
         When this page shows transfer prepared + backup ready, tap{" "}
-        <span className="text-foreground">Hand off</span> — the old Boox can no longer upload.
+        <span className="text-foreground">Hand off</span> — the cloud becomes the live writer and every Boox is read-only.
       </li>
       <li>
-        Install Play (or the new tip), sign in with the same Google account, wait for sync. The new
-        device claims live writer automatically.
+        Organize on the web if you want. To write on a Boox again, Hand back, then sign in on that device and wait for sync.
       </li>
     </ol>
   );
@@ -241,6 +269,7 @@ function StatusBlock({ status }: { status: WriterStatus }) {
   return (
     <div className={cn("rounded-lg border px-3 py-2.5 text-sm", tone)}>
       <p className="font-medium text-foreground">
+        {status.state === "cloud_live" && "Cloud is the live writer"}
         {status.state === "none" && "No live device yet"}
         {status.state === "live" &&
           (status.transfer_prepared
@@ -256,7 +285,11 @@ function StatusBlock({ status }: { status: WriterStatus }) {
         <p className="mt-1 text-xs text-muted-foreground">
           Last seen {relative(status.last_seen_at)}
           {status.device_id ? ` · ${status.device_id.slice(0, 8)}…` : ""}
-          {status.backup_ready ? " · backup ready" : " · backup not ready"}
+          {status.state === "live" && !status.transfer_prepared && !status.lost_device_ack
+            ? " · cloud is a backup"
+            : status.backup_ready
+              ? " · backup ready"
+              : " · backup not ready"}
           {status.transfer_prepared ? " · prepared" : ""}
           {status.lost_device_ack ? " · lost-device ack" : ""}
         </p>
@@ -268,30 +301,33 @@ function StatusBlock({ status }: { status: WriterStatus }) {
 /** ASCII-style flow that stays readable without becoming a card collage. */
 function HandoffDiagram({ status }: { status: WriterStatus }) {
   const oldActive = status.state === "live";
+  const cloudLive = status.state === "cloud_live";
   const waiting = status.state === "handoff_open";
   const none = status.state === "none";
   const prepared = status.transfer_prepared || status.lost_device_ack;
   const mid = waiting
-    ? "Hand off open — waiting for new device…"
-    : none
-      ? "first sign-in claims live writer"
-      : prepared
-        ? "Hand off unlocked → new device claims"
-        : "Boox: Prepare transfer → then Hand off";
+    ? "Hand off open — waiting for Boox pull + claim…"
+    : cloudLive
+      ? "Cloud is live writer — tap Hand back to invite a Boox"
+      : none
+        ? "first sign-in claims live writer"
+        : prepared
+          ? "Hand off unlocked → Cloud becomes live writer"
+          : "Boox: Prepare transfer → then Hand off";
   return (
     <div
       aria-hidden
       className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-3 font-mono text-[11px] leading-relaxed text-muted-foreground sm:text-xs"
     >
-      <pre className="overflow-x-auto whitespace-pre">{`  ${none ? "[ no live Boox ]" : oldActive ? (prepared ? "[ Live Boox ]  prepared" : "[ Live Boox ]*") : "[ Old Boox ]"}
-           |  ${none ? "push" : prepared || waiting ? "push blocked after Hand off" : "push · Prepare transfer"}
+      <pre className="overflow-x-auto whitespace-pre">{`  ${none ? "[ no live Boox ]" : oldActive ? (prepared ? "[ Live Boox ]  prepared" : "[ Live Boox ]*") : "[ Old Boox ] (read-only)"}
+           |  ${none ? "push" : cloudLive || waiting ? "blocked" : prepared ? "ready to Hand off" : "push · Prepare transfer"}
            v
-      [ Cloud backup ]
+      ${cloudLive ? "[ Cloud ]* (live writer)" : "[ Cloud backup ]"}
            |
            ${mid}
            |
            v
-  ${waiting ? "[ New Boox ]  ← pull, then claim*" : "[ New Boox ]"}`}</pre>
+  ${waiting ? "[ Boox ]  ← pull to rev, then claim*" : "[ Next Boox ]"}`}</pre>
     </div>
   );
 }

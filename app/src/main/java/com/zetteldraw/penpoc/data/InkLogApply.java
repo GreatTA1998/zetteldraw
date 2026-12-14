@@ -67,12 +67,36 @@ public final class InkLogApply {
             boolean unflushedLocal,
             boolean pendingLocal,
             long localUpdatedAt,
-            long remoteUpdatedAt) {
+            long remoteUpdatedAt,
+            boolean claimAdopt) {
+        public Facts(
+                boolean remoteIsConflictCopy,
+                boolean remoteDeleted,
+                boolean hasRemoteBody,
+                boolean allowAdoptRemote,
+                int localSlices,
+                int remoteSlices,
+                long localBytes,
+                long remoteBytes,
+                Long localRev,
+                long remoteRev,
+                boolean holdFlush,
+                boolean unflushedLocal,
+                boolean pendingLocal,
+                long localUpdatedAt,
+                long remoteUpdatedAt) {
+            this(remoteIsConflictCopy, remoteDeleted, hasRemoteBody, allowAdoptRemote,
+                    localSlices, remoteSlices, localBytes, remoteBytes, localRev, remoteRev,
+                    holdFlush, unflushedLocal, pendingLocal, localUpdatedAt, remoteUpdatedAt, false);
+        }
     }
 
     public static Decision decide(Facts f) {
         if (f.remoteIsConflictCopy()) {
             return Decision.SHELVE_CONFLICT_COPY;
+        }
+        if (f.claimAdopt() && f.hasRemoteBody() && !f.remoteDeleted()) {
+            return Decision.LWW_REPLACE;
         }
         if (f.hasRemoteBody() && !f.remoteDeleted()) {
             boolean remoteHasMoreBytes = f.remoteBytes() > f.localBytes();
