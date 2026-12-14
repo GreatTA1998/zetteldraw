@@ -145,11 +145,14 @@ ZD_SERVER_URL=http://127.0.0.1:8787 npm run dev            # http://localhost:43
 npm test && npm run lint && npm run typecheck
 ```
 
+Production web deploy is `scripts/deploy-web.sh`. It builds the OpenNext assets, deploys the `zetteldraw` Worker, and rolls that Worker back if `/apk`, `/aab`, or `/api/session` fail. It does not move custom domains. `zetteldraw-door-preview` and `zetteldraw-web` stay deployed.
+
 Deploy smoke: `scripts/smoke/web.mjs` drives the real UI in Chrome (Playwright).
 It takes the writer lease for the smoke account, adds a page in a `smoke-web`
-notebook and draws on it, reloads, checks that a fresh browser restores the
-page from the cloud, then deletes the page. Set `SESSION_SECRET` or
-`ZD_SESSION_SECRET_FILE`; `ZD_SMOKE_ORIGIN` and `ZD_SMOKE_USER` pick the target.
+notebook and draws on it, reloads, moves the page into `smoke-web-moved`, checks
+that a fresh browser restores both notebooks from the cloud, then deletes the
+page. Set `SESSION_SECRET` or `ZD_SESSION_SECRET_FILE`; `ZD_SMOKE_ORIGIN` and
+`ZD_SMOKE_USER` pick the target.
 
 Web endpoints on the sync Worker (session cookie):
 

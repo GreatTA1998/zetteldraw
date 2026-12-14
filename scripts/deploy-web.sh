@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the web app and deploy it as zetteldraw-door-preview.
+# Build the web app and deploy it as zetteldraw.
 # Does not change zone routes or custom domains. zetteldraw.com stays on that Worker.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,14 +14,14 @@ DOMAINS="$domains" node -e '
   const rows = JSON.parse(process.env.DOMAINS).result || [];
   for (const host of ["zetteldraw.com", "www.zetteldraw.com"]) {
     const row = rows.find((d) => d.hostname === host);
-    if (!row || row.service !== "zetteldraw-door-preview") {
-      console.error(host + " is not on zetteldraw-door-preview");
+    if (!row || row.service !== "zetteldraw") {
+      console.error(host + " is not on zetteldraw");
       process.exit(1);
     }
   }
 '
 
-prev=$(cd "$root/web" && npx wrangler deployments list --name zetteldraw-door-preview --json | node -e '
+prev=$(cd "$root/web" && npx wrangler deployments list --name zetteldraw --json | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
@@ -47,6 +47,6 @@ apk_code=${apk%% *}
 aab_code=${aab%% *}
 if [ "$apk_code" != 200 ] || [ "$aab_code" != 200 ] || ! printf '%s' "$session" | grep -q '"google":true'; then
   echo "deploy check failed; rolling back door to $prev" >&2
-  (cd "$root/web" && npx wrangler rollback "$prev" --name zetteldraw-door-preview --yes -m "door deploy check failed")
+  (cd "$root/web" && npx wrangler rollback "$prev" --name zetteldraw --yes -m "door deploy check failed")
   exit 1
 fi
