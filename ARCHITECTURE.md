@@ -19,7 +19,9 @@ origin-private file system (OPFS). Both clients talk to the sync Worker
 Nothing else holds notebook state. React state holds what the engine returned
 for the open notebook (`heldPaper()`) so the canvas can draw it; it is a copy
 that the next engine reply replaces. A stroke being drawn is pixels until
-pen-up.
+pen-up. Page cards paint from it at their on-screen pixel size while they are
+near the viewport and drop their canvas when they leave: there is no bitmap
+cache.
 
 ## Layers
 

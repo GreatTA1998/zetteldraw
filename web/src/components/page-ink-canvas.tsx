@@ -9,6 +9,7 @@ export const PAGE_ASPECT = "1264 / 1680";
  * Paints one page of the open notebook from the engine's arrays. Returns the stroke count.
  * Segments are batched by width, quantized to a quarter output pixel: one stroke() per width
  * instead of one per segment. Ink is one opaque colour, so draw order does not show.
+ * Points closer than half an output pixel to the last drawn one are skipped.
  */
 function paint(canvas: HTMLCanvasElement, ink: PageInk, pageId: string, outWidth: number): number {
   const slice = pageSlice(ink, pageId);
@@ -24,6 +25,7 @@ function paint(canvas: HTMLCanvasElement, ink: PageInk, pageId: string, outWidth
   ctx.lineCap = "round";
   ctx.strokeStyle = ctx.fillStyle = "#111111";
   const minWidth = 1.1 / scale;
+  const near = 0.5 / scale;
   const widths = new Map<number, Path2D>();
   const dots = new Path2D();
   let p = slice.pointAt;
@@ -34,11 +36,14 @@ function paint(canvas: HTMLCanvasElement, ink: PageInk, pageId: string, outWidth
       dots.moveTo(ink.xy[p * 2] + width(0) / 2, ink.xy[p * 2 + 1]);
       dots.arc(ink.xy[p * 2], ink.xy[p * 2 + 1], width(0) / 2, 0, Math.PI * 2);
     }
-    for (let i = 1; i < n; i++) {
-      const key = Math.round(((width(i - 1) + width(i)) / 2) * scale * 4);
+    for (let i = 1, from = 0; i < n; i++) {
+      const [fx, fy, x, y] = [ink.xy[(p + from) * 2], ink.xy[(p + from) * 2 + 1], ink.xy[(p + i) * 2], ink.xy[(p + i) * 2 + 1]];
+      if (i < n - 1 && Math.abs(x - fx) + Math.abs(y - fy) < near) continue;
+      const key = Math.round(((width(from) + width(i)) / 2) * scale * 4);
       const path = widths.get(key) ?? widths.set(key, new Path2D()).get(key)!;
-      path.moveTo(ink.xy[(p + i - 1) * 2], ink.xy[(p + i - 1) * 2 + 1]);
-      path.lineTo(ink.xy[(p + i) * 2], ink.xy[(p + i) * 2 + 1]);
+      path.moveTo(fx, fy);
+      path.lineTo(x, y);
+      from = i;
     }
   }
   for (const [key, path] of widths) {
@@ -63,10 +68,18 @@ export function PageInkCanvas({ ink, pageId, className, compact, quiet, onStroke
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const strokeRef = useRef<{ xy: number[]; pressure: number[] } | null>(null);
   const [strokes, setStrokes] = useState(-1);
+  const [shown, setShown] = useState(0);
+  const outWidth = compact ? shown : ink.pageWidth;
 
   useEffect(() => {
-    if (canvasRef.current) setStrokes(paint(canvasRef.current, ink, pageId, compact ? 480 : ink.pageWidth));
-  }, [ink, pageId, compact]);
+    const observer = new ResizeObserver(([entry]) => setShown(Math.ceil(entry.contentRect.width * devicePixelRatio)));
+    observer.observe(canvasRef.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (canvasRef.current && outWidth) setStrokes(paint(canvasRef.current, ink, pageId, outWidth));
+  }, [ink, pageId, outWidth]);
 
   function paperPoint(event: React.PointerEvent<HTMLCanvasElement>) {
     const box = event.currentTarget.getBoundingClientRect();
