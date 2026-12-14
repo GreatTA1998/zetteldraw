@@ -14,7 +14,7 @@ export { cancelHandOff, confirmLostDevice, writerStatus, type WriterStatus } fro
 export type EngineMode = "starting" | "editing" | "elsewhere" | "failed";
 
 const LOCK = "zetteldraw-engine";
-const BUDGET_BYTES = 48 * 1024 * 1024;
+const BUDGET_BYTES = 64 * 1024 * 1024;
 const PAGE_HEIGHT = 1407;
 
 let worker: Worker | null = null;

@@ -69,7 +69,7 @@ outbox.
 ## Memory is a cache that can be dropped at any instant
 
 Open notebooks are Boox `InkSheetStore` sheets. `Engine.fit()` keeps the open
-notebook plus the least recently used others up to 48 MB of log bytes and
+notebook plus the least recently used others up to 64 MB of log bytes and
 evicts the rest with `evictSheet` (`InkSheetStore.invalidate`). Eviction is
 safe at any point between engine calls because:
 

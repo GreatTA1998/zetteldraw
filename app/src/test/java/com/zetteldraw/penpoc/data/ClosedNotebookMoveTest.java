@@ -91,6 +91,27 @@ public class ClosedNotebookMoveTest {
     }
 
     @Test
+    public void inkOnTheLastPageEdgeStaysThereOnBothMovePaths() throws Exception {
+        Board edge = drawn(dest, 10f);
+        float end = edge.paperOrigin + edge.slicePx - 0.005f;
+        edge.paper.appendStroke(TestInk.stroke(10f, end - 22f, 12));
+        repo.saveInk(edge);
+        Board moving = drawn(null, 40f);
+        NotebookPaper expectedDest = NotebookPaper.replay(log(dest));
+        NotebookPaper expectedSource = NotebookPaper.replay(log(null));
+        expectedSource.tearMoveAfter(expectedSource.indexOfSliceId(moving.id), expectedDest,
+                expectedDest.sliceCount() - 1);
+        assertTrue(expectedDest.strokes().stream()
+                .anyMatch(s -> Math.abs(s.yAt(s.pointCount() - 1) - end) < 0.001f));
+        assertTrue(repo.evictSheet(dest));
+
+        assertTrue(repo.movePageToNotebook(moving.id, dest));
+
+        assertFalse(repo.isSheetReady(dest));
+        assertSamePaper(expectedDest, NotebookPaper.replay(log(dest)));
+    }
+
+    @Test
     public void closedSourceAndDestinationStayClosed() throws Exception {
         drawn(dest, 10f);
         Board moving = drawn(null, 40f);
