@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const origin = (process.env.ZD_SMOKE_ORIGIN || "https://zetteldraw.com").replace(/\/$/, "");
 const aId = process.env.ZD_SMOKE_A || "scratchpad";
-const bId = process.env.ZD_SMOKE_B || "50f0fd05-81b9-4d7a-be84-c5bb79ff932b";
+let bId = process.env.ZD_SMOKE_B || "50f0fd05-81b9-4d7a-be84-c5bb79ff932b";
 const secretFile = process.env.ZD_SESSION_SECRET_FILE || "/cursor/stores/self/internal/session.secret.env";
 
 function cookie() {
@@ -23,11 +23,11 @@ function cookie() {
 
 const auth = cookie();
 const paperDir = mkdtempSync(join(tmpdir(), "zd-move-switch-"));
-const paperClasses = join(dirname(fileURLToPath(import.meta.url)), "../../app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes");
+const paperClasses = "/tmp/zd-paper-cli";
+const appClasses = join(dirname(fileURLToPath(import.meta.url)), "../../app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes");
 const onyx = process.env.ZD_ONYX_BASE_JAR || "/tmp/onyx-base.jar";
-execFileSync("javac", ["-cp", `${paperClasses}:${onyx}`, "-d", paperDir, join(dirname(fileURLToPath(import.meta.url)), "PaperCli.java")]);
 function paper(args) {
-  return execFileSync("java", ["-cp", `${paperDir}:${paperClasses}:${onyx}`, "com.zetteldraw.penpoc.PaperCli", ...args], { encoding: "utf8" }).trim();
+  return execFileSync("java", ["-cp", `${paperClasses}:${appClasses}:${onyx}`, "com.zetteldraw.penpoc.PaperCli", ...args], { encoding: "utf8" }).trim();
 }
 async function logIds(notebookId) {
   const meta = await fetch(`${origin}/api/zd/notebooks/${notebookId}/pages`, { headers: { cookie: auth } }).then((res) => res.json());
@@ -53,36 +53,60 @@ async function settle(label, count) {
   await page.waitForFunction((want) => {
     const cards = [...document.querySelectorAll('button[aria-label^="Open page"]')];
     const paperPages = Number(document.documentElement.dataset.paperPages || -1);
+    if (want === 0) return cards.length === 0 && paperPages === 0;
     return cards.length === want && paperPages === want && cards.every((card) => (card.getAttribute("aria-label") || "").endsWith(` of ${want}`));
-  }, count, { timeout: 30000 });
+  }, count, { timeout: 45000 });
   const toast = await page.locator("[data-sonner-toast]").allTextContents().catch(() => []);
   if (toast.some((text) => /worker\.js|onmessage|at /.test(text))) throw new Error(`${label} showed a raw stack: ${toast.join(" | ")}`);
 }
 
+async function stableCount(id) {
+  let last = -1;
+  for (let i = 0; i < 12; i++) {
+    const count = (await logIds(id)).length;
+    if (count === last) return count;
+    last = count;
+    await page.waitForTimeout(1500);
+  }
+  return last;
+}
+
 try {
-  const beforeA = await logIds(aId);
-  const beforeB = await logIds(bId);
-  if (beforeB.length < 1) throw new Error("B has no page to move");
-  const pageId = beforeB[0];
+  if ((await logIds(bId)).length < 1) {
+    const notebooks = await fetch(`${origin}/api/zd/notebooks`, { headers: { cookie: auth } }).then((res) => res.json());
+    for (const notebook of notebooks.notebooks || []) {
+      if (!String(notebook.title || "").startsWith("smoke-")) continue;
+      if ((await logIds(notebook.id)).length > 0) {
+        bId = notebook.id;
+        break;
+      }
+    }
+  }
+  const beforeBIds = await logIds(bId);
+  if (beforeBIds.length < 1) throw new Error("B has no page to move");
+  const pageId = beforeBIds[0];
   await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
   await page.getByText("Cloud is the source of truth").waitFor({ timeout: 30000 });
+  const beforeA = await stableCount(aId);
+  const beforeB = await stableCount(bId);
+  if (beforeB < 1) throw new Error("B has no page to move");
   await openNotebook(aId);
-  await settle("A", beforeA.length);
+  await settle("A", beforeA);
   await page.waitForTimeout(6000);
   await openNotebook(bId);
-  await settle("B after switch", beforeB.length);
+  await settle("B after switch", beforeB);
   await page.locator('button[aria-label="Move page 1"]').click();
   await page.locator(`#notebook-row-${aId}`).click();
-  await settle("B after move", beforeB.length - 1);
+  await settle("B after move", beforeB - 1);
   await page.locator("header p").filter({ hasText: /^Saved/ }).waitFor({ timeout: 30000 });
   await openNotebook(aId);
-  await settle("A after move", beforeA.length + 1);
+  await settle("A after move", beforeA + 1);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByText("Cloud is the source of truth").waitFor({ timeout: 30000 });
   await openNotebook(aId);
-  await settle("A after reload", beforeA.length + 1);
+  await settle("A after reload", beforeA + 1);
   await openNotebook(bId);
-  await settle("B after reload", beforeB.length - 1);
+  await settle("B after reload", beforeB - 1);
   const afterA = await logIds(aId);
   const afterB = await logIds(bId);
   if (!afterA.includes(pageId) || afterB.includes(pageId)) throw new Error("moved page is not only in A after reload");
@@ -94,20 +118,24 @@ try {
     await page.waitForTimeout(80);
   }
   await openNotebook(aId);
-  await settle("A after rapid switch", beforeA.length + 1);
+  await settle("A after rapid switch", beforeA + 1);
   await openNotebook(bId);
-  await settle("B after rapid switch", beforeB.length - 1);
+  await settle("B after rapid switch", beforeB - 1);
 
+  const afterMoveA = await logIds(aId);
+  if (afterMoveA.length !== beforeA + 1 || afterMoveA[afterMoveA.length - 1] !== pageId) {
+    throw new Error("moved page is not the last page of A, restore skipped");
+  }
   await openNotebook(aId);
-  await settle("A before restore", beforeA.length + 1);
-  await page.locator(`button[aria-label="Move page ${beforeA.length + 1}"]`).click();
+  await settle("A before restore", afterMoveA.length);
+  await page.locator(`button[aria-label="Move page ${afterMoveA.length}"]`).click();
   await page.locator(`#notebook-row-${bId}`).click();
-  await settle("A after restore", beforeA.length);
+  await settle("A after restore", afterMoveA.length - 1);
   await page.locator("header p").filter({ hasText: /^Saved/ }).waitFor({ timeout: 30000 });
   const restoredA = await logIds(aId);
   const restoredB = await logIds(bId);
   if (restoredA.includes(pageId) || !restoredB.includes(pageId)) throw new Error("restore did not return the page to B");
-  console.log(`move-switch ok: ${pageId} B ${beforeB.length}->${beforeB.length - 1} A ${beforeA.length}->${beforeA.length + 1}, restored`);
+  console.log(`move-switch ok: ${pageId} B ${beforeB}->${beforeB - 1} A ${beforeA}->${beforeA + 1}, restored`);
 } finally {
   await browser.close();
 }

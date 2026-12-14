@@ -332,6 +332,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     const ink = await paperPages();
     forgetNotebookPaper(notebookId);
     if (ink.notebookId !== notebookId) return;
+    document.documentElement.dataset.paperDigest = ink.digest;
+    document.documentElement.dataset.paperPages = String(ink.pageIds.length);
     const inkHash = hash ?? log?.ink_hash ?? "";
     rememberPaper(notebookId, inkHash, ink);
     const nextRev = rev ?? log?.rev ?? 0;
