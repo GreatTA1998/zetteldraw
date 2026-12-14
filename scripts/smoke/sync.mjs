@@ -144,9 +144,16 @@ try {
     }
     throw new Error(label);
   };
+  await until(`document.body && document.body.innerText.includes("Scratchpad")`, "library did not open");
+  await evaluate(`(() => {
+    const current = [...document.querySelectorAll("button")].find((el) => /Scratchpad|smoke-|Notebooks/.test(el.textContent || ""));
+    if (!current) throw new Error("notebook menu missing");
+    current.click();
+    return true;
+  })()`);
   await until(`document.body && document.body.innerText.includes(${JSON.stringify(book.title)})`, "library did not list the notebook");
   await evaluate(`(() => {
-    const row = [...document.querySelectorAll("button, a, [role=button]")].find((el) => (el.textContent || "").includes(${JSON.stringify(book.title)}));
+    const row = [...document.querySelectorAll("button")].find((el) => (el.textContent || "").trim() === ${JSON.stringify(book.title)});
     if (!row) throw new Error("notebook control missing");
     row.click();
     return true;
