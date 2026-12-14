@@ -2,7 +2,8 @@
 // Deploy smoke through the real UI on the throwaway library. Signed out, the page
 // offers Google sign-in. Signed in, this browser takes the writer lease, adds a
 // page and draws on it, and reloads. A second browser with an empty OPFS must
-// restore the same page count from the cloud. Then the page is deleted again.
+// restore the same page count from the cloud. The page is moved into a second
+// notebook, a fresh browser checks both, and then the page is deleted again.
 // Reads SESSION_SECRET or ZD_SESSION_SECRET_FILE. The token is never printed.
 // ZD_SMOKE_ORIGIN defaults to https://zetteldraw.com. ZD_PROOF_DIR keeps a video.
 import { createHmac } from "node:crypto";
@@ -14,6 +15,7 @@ const origin = (process.env.ZD_SMOKE_ORIGIN || "https://zetteldraw.com").replace
 const OWNER = process.env.ZD_SMOKE_USER || "staging-throwaway-gate0-20261213";
 if (OWNER === "107887656487385459243") throw new Error("the smoke never signs in as Elton");
 const NOTEBOOK = "smoke-web";
+const MOVED = "smoke-web-moved";
 const SLOW = { timeout: 180_000 };
 
 function secret() {
@@ -57,17 +59,24 @@ async function synced(page) {
 }
 
 // Every account shares Boox's Scratchpad log id, and Elton's account owns it,
-// so the throwaway account writes in its own notebook.
-async function openSmokeNotebook(page) {
-  await page.getByRole("button", { name: "Scratchpad", exact: true }).click();
-  const row = page.getByRole("button", { name: NOTEBOOK, exact: true });
+// so the throwaway account writes in its own notebooks.
+async function openSmokeNotebook(page, name = NOTEBOOK) {
+  await page.locator("button.bg-foreground").first().click();
+  const row = page.getByRole("dialog").getByRole("button", { name, exact: true });
   if (await row.count()) {
     await row.click();
   } else {
-    await page.getByRole("textbox", { name: "New notebook" }).fill(NOTEBOOK);
+    await page.getByRole("textbox", { name: "New notebook" }).fill(name);
     await page.getByRole("button", { name: "Create" }).click();
   }
   await page.getByRole("dialog").waitFor({ state: "hidden", ...SLOW });
+  await page.locator("[aria-busy='true']").waitFor({ state: "detached", ...SLOW });
+  await page.waitForTimeout(600);
+}
+
+async function pagesIn(page, name) {
+  await openSmokeNotebook(page, name);
+  return page.locator("[aria-label^='Open page']").count();
 }
 
 async function darkPixels(page) {
@@ -122,22 +131,33 @@ try {
   if ((await pageCount(page)) !== before + 1) throw new Error("the new page is missing after reload");
   console.log("page still there after reload");
 
+  const movedBefore = await pagesIn(page, MOVED);
+  await openSmokeNotebook(page);
+  await page.locator("[aria-label^='Open page']").last().hover();
+  await page.getByRole("button", { name: `Move page ${before + 1}`, exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: MOVED, exact: true }).click();
+  await page.getByText(/Page moved to/).waitFor(SLOW);
+  await synced(page);
+  if ((await pageCount(page)) !== before) throw new Error("the moved page is still in " + NOTEBOOK);
+  console.log(`page moved to ${MOVED} (${movedBefore} -> ${movedBefore + 1} pages), synced`);
+
   const reader = await signedIn(browser);
   try {
     await reader.context.addCookies([{ name: "zd_token", value: token, url: origin }]);
     await reader.page.goto(origin + "/", { waitUntil: "domcontentloaded" });
     await reader.page.getByText("Read-only copy").waitFor(SLOW);
-    await openSmokeNotebook(reader.page);
-    if ((await pageCount(reader.page)) !== before + 1) throw new Error("a fresh browser restored a different page count");
-    console.log("fresh browser restored the page from the cloud");
+    if ((await pagesIn(reader.page, NOTEBOOK)) !== before) throw new Error("a fresh browser restored a different " + NOTEBOOK);
+    if ((await pagesIn(reader.page, MOVED)) !== movedBefore + 1) throw new Error("a fresh browser restored a different " + MOVED);
+    console.log("fresh browser restored both notebooks from the cloud");
   } finally {
     await reader.context.close();
   }
 
-  await page.getByRole("button", { name: `Delete page ${before + 1}` }).click();
+  await openSmokeNotebook(page, MOVED);
+  await page.getByRole("button", { name: `Delete page ${movedBefore + 1}` }).click();
   await page.getByRole("button", { name: "Undo" }).waitFor({ state: "detached", timeout: 60_000 });
   await synced(page);
-  if ((await pageCount(page)) !== before) throw new Error("the smoke page was not deleted");
+  if ((await page.locator("[aria-label^='Open page']").count()) !== movedBefore) throw new Error("the smoke page was not deleted");
   console.log("smoke page deleted");
 } finally {
   const video = page.video();
