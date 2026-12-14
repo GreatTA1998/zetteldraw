@@ -51,7 +51,8 @@ public final class InkSheetStore {
 
         void queueLogUpsert(String sheetId);
 
-        void mirrorLog(String sheetId, byte[] bytes);
+        /** Back up the on-disk log; reads the file on the mirror thread. */
+        void mirrorLog(String sheetId);
 
         /** After remote/local paper install: point cached boards at the new paper. */
         void bindPaperToBoards(String sheetId, NotebookPaper paper);
@@ -117,8 +118,14 @@ public final class InkSheetStore {
     }
 
     private static final class EnsureFlight {
+        /** A Move appending onto the closed log, not an open: joiners open after it. */
+        private final boolean append;
         private boolean finished;
         private boolean result;
+
+        EnsureFlight(boolean append) {
+            this.append = append;
+        }
 
         synchronized void complete(boolean ok) {
             finished = true;
@@ -164,6 +171,39 @@ public final class InkSheetStore {
         }
     }
 
+    /** Hold off opening a closed sheet while a Move appends to its log. */
+    boolean claimClosedAppendLocked(String sheetId) {
+        if (sheets.containsKey(sheetId) || ensuring.containsKey(sheetId)) {
+            return false;
+        }
+        ensuring.put(sheetId, new EnsureFlight(true));
+        return true;
+    }
+
+    void finishClosedAppend(String sheetId) {
+        EnsureFlight flight;
+        synchronized (deps.lock()) {
+            flight = ensuring.remove(sheetId);
+        }
+        flight.complete(false);
+    }
+
+    /** {@link #invalidate} only when nothing of the sheet is held back from disk. */
+    boolean evictIfFlushed(String notebookId) {
+        synchronized (deps.lock()) {
+            String sheetId = NotebookPaper.sheetId(notebookId);
+            OpenSheet open = sheets.get(sheetId);
+            if (open == null) {
+                return !ensuring.containsKey(sheetId);
+            }
+            if (!open.ready || open.holdFlush || open.paper.logLength() != open.flushed) {
+                return false;
+            }
+            invalidate(notebookId);
+            return true;
+        }
+    }
+
     /**
      * Switch this notebook onto its ink log. Returns true when Ready afterward.
      * Meta heal never queues; first empty open queues. Single-flight per sheet:
@@ -190,12 +230,13 @@ public final class InkSheetStore {
             }
             join = ensuring.get(sheetId);
             if (join == null) {
-                mine = new EnsureFlight();
+                mine = new EnsureFlight(false);
                 ensuring.put(sheetId, mine);
             }
         }
         if (join != null) {
-            return join.await();
+            boolean joined = join.await();
+            return join.append ? ensureSheet(notebookId, pageWidth, pageHeight) : joined;
         }
         boolean ok = false;
         try {
@@ -270,7 +311,7 @@ public final class InkSheetStore {
                             + (sliceNotes.isEmpty() ? "" : "; " + String.join("; ", sliceNotes))
                             + (preimage == null ? "" : "; preimage → " + preimage.getName()));
                 }
-                installSheet(notebookId, sheetId, paper, healed.length, false, healed);
+                installSheet(notebookId, sheetId, paper, healed.length, false);
                 return isSheetReady(notebookId);
             } catch (IOException | RuntimeException e) {
                 // Header-level corruption: quarantine the file (keep bytes on disk),
@@ -308,39 +349,21 @@ public final class InkSheetStore {
             Log.e(TAG, "empty Ready write failed " + sheetId, e);
             return false;
         }
-        installSheet(notebookId, sheetId, empty, bytes.length, queue, bytes);
+        installSheet(notebookId, sheetId, empty, bytes.length, queue);
         return isSheetReady(notebookId);
     }
 
+    /** {@code paper} replays the first {@code flushed} bytes on disk, which it stops holding. */
     void installSheet(String notebookId, String sheetId, NotebookPaper paper, int flushed,
                       boolean queue) {
-        installSheet(notebookId, sheetId, paper, flushed, queue, null);
-    }
-
-    /**
-     * @param knownBytes when non-null (caller just read/replayed), skip a second
-     *     multi-MB {@code readLog} of the same file
-     */
-    void installSheet(String notebookId, String sheetId, NotebookPaper paper, int flushed,
-                      boolean queue, byte[] knownBytes) {
-        byte[] bytes = knownBytes;
-        if (bytes == null) {
-            try {
-                bytes = deps.ink().readLog(sheetId);
-            } catch (IOException e) {
-                return;
-            }
-        }
-        if (bytes == null) {
-            bytes = paper.logBytes();
-        }
         synchronized (deps.lock()) {
             OpenSheet open = new OpenSheet(sheetId, notebookId, paper, flushed);
             open.ready = true;
             sheets.put(sheetId, open);
-            ensureNotebookLogMetaLocked(open, bytes, queue);
-            if (queue && bytes != null) {
-                deps.mirrorLog(sheetId, bytes);
+            ensureNotebookLogMetaLocked(open, paper.logLength(), paper.logSha256(), queue);
+            paper.releaseLog(flushed);
+            if (queue) {
+                deps.mirrorLog(sheetId);
             }
         }
     }
@@ -360,33 +383,23 @@ public final class InkSheetStore {
         OpenSheet open = sheets.get(remote.id);
         if (remote.conflictOf == null
                 && local == null && open != null && open.ready && open.paper != null) {
-            local = ensureNotebookLogMetaLocked(open, open.paper.logBytes(), false);
+            local = ensureNotebookLogMetaLocked(open, open.paper.logLength(), open.paper.logSha256(), false);
         }
 
         boolean conflictCopy = remote.conflictOf != null;
-        // Same omitted-blob rule as MetaPullApply boards: hash match ⇒ local body is SoT.
-        boolean hasBody = !conflictCopy && remote.deletedAt == null && remote.inkHash != null;
-        byte[] bytes = null;
+        // No staged body means the .zdl already holds this log (RoomBoardRepository#applyPull).
+        StagedLog staged = stagedLogs.remove(remote.id);
+        boolean hasBody = !conflictCopy && staged != null;
+        byte[] bytes = staged == null ? null : staged.bytes();
         NotebookPaper paper = null;
         int localSlices = -1;
         int remoteSlices = -1;
         long diskBytes = 0L;
-        if (conflictCopy) {
-            StagedLog staged = stagedLogs.remove(remote.id);
-            bytes = staged == null ? null : staged.bytes();
-        } else if (hasBody) {
-            StagedLog staged = stagedLogs.remove(remote.id);
-            if (staged != null && staged.bytes() != null && staged.paper() != null) {
-                bytes = staged.bytes();
-                paper = staged.paper();
-                localSlices = localReadySliceCountLocked(remote.id, open);
-                diskBytes = localInkLogBytes(remote.id);
-                remoteSlices = paper.sliceCount();
-            } else if (local != null && remote.inkHash.equals(local.inkHash)) {
-                hasBody = false;
-            } else {
-                throw new IOException("bad ink log for " + remote.id);
-            }
+        if (hasBody) {
+            paper = staged.paper();
+            localSlices = localReadySliceCountLocked(remote.id, open);
+            diskBytes = localInkLogBytes(remote.id);
+            remoteSlices = paper.sliceCount();
         }
 
         boolean holdFlush = open != null && open.ready && open.holdFlush;
@@ -414,8 +427,7 @@ public final class InkSheetStore {
             case SHELVE_CONFLICT_COPY:
                 if (bytes != null) {
                     deps.ink().writeLog(remote.id, bytes);
-                    byte[] copy = bytes;
-                    mirrorOps.add(() -> deps.mirrorLog(remote.id, copy));
+                    mirrorOps.add(() -> deps.mirrorLog(remote.id));
                 }
                 upsertLogClearOutbox(remote);
                 return;
@@ -483,7 +495,7 @@ public final class InkSheetStore {
                     + " remoteBytes=" + bytes.length + " diskBytes=" + disk);
         }
         deps.ink().writeLog(remote.id, bytes);
-        mirrorOps.add(() -> deps.mirrorLog(remote.id, bytes));
+        mirrorOps.add(() -> deps.mirrorLog(remote.id));
         // Catch-up / restore: disk is SoT. Update an already-open sheet; do not
         // pin every adopted notebook in RAM (50+ papers OOMs a 256MB Boox).
         if (deps.allowRemoteInkAdopt() && open == null) {
@@ -497,6 +509,7 @@ public final class InkSheetStore {
             open.flushed = bytes.length;
             open.generation++;
         }
+        paper.releaseLog(bytes.length);
         open.ready = true;
         deps.bindPaperToBoards(remote.id, paper);
     }
@@ -569,13 +582,20 @@ public final class InkSheetStore {
             return false;
         }
         byte[] all;
+        String hash;
         int generation;
         synchronized (deps.lock()) {
             OpenSheet open = sheets.get(sheetId);
             if (open == null || !open.ready) {
                 return false;
             }
-            all = open.paper.logBytes();
+            try {
+                all = liveLogLocked(open);
+            } catch (IOException e) {
+                Log.e(TAG, "ink log rewrite read failed " + sheetId, e);
+                return false;
+            }
+            hash = open.paper.logSha256();
             generation = open.generation;
         }
         try {
@@ -595,9 +615,10 @@ public final class InkSheetStore {
             if (open.generation != generation) {
                 LaunchLog.mark("rewrite aborted; sheet generation advanced " + sheetId);
                 try {
-                    byte[] live = open.paper.logBytes();
+                    byte[] live = liveLogLocked(open);
                     deps.ink().writeLog(sheetId, live);
                     open.flushed = live.length;
+                    open.paper.releaseLog(live.length);
                 } catch (IOException e) {
                     Log.e(TAG, "rewrite repair failed " + sheetId, e);
                     return false;
@@ -606,10 +627,27 @@ public final class InkSheetStore {
             }
             open.flushed = all.length;
             // One post-write spine: meta via ensureNotebookLogMetaLocked, then mirror.
-            ensureNotebookLogMetaLocked(open, all, true);
-            deps.mirrorLog(sheetId, all);
+            ensureNotebookLogMetaLocked(open, all.length, hash, true);
+            open.paper.releaseLog(all.length);
+            deps.mirrorLog(sheetId);
         }
         return true;
+    }
+
+    /** Whole live log: the released prefix from disk plus the held tail. Caller holds the lock. */
+    private byte[] liveLogLocked(OpenSheet open) throws IOException {
+        int released = open.paper.logReleased();
+        byte[] tail = open.paper.logTail(released);
+        if (released == 0) {
+            return tail;
+        }
+        byte[] disk = deps.ink().readLog(open.sheetId);
+        if (disk == null || disk.length < released) {
+            throw new IOException("log prefix missing on disk " + open.sheetId);
+        }
+        byte[] all = java.util.Arrays.copyOf(disk, released + tail.length);
+        System.arraycopy(tail, 0, all, released, tail.length);
+        return all;
     }
 
     /**
@@ -708,8 +746,9 @@ public final class InkSheetStore {
                 compactedPaper.adoptLog(compacted);
                 open = new OpenSheet(sheetId, from.notebookId(), compactedPaper, compacted.length);
             }
-            ensureNotebookLogMetaLocked(open, compacted, true);
-            deps.mirrorLog(sheetId, compacted);
+            ensureNotebookLogMetaLocked(open, compacted.length, open.paper.logSha256(), true);
+            open.paper.releaseLog(compacted.length);
+            deps.mirrorLog(sheetId);
             return true;
         }
     }
@@ -742,7 +781,7 @@ public final class InkSheetStore {
             return false;
         }
         byte[] suffix;
-        byte[] all;
+        String hash;
         int flushed;
         synchronized (deps.lock()) {
             OpenSheet open = sheets.get(sheetId);
@@ -754,13 +793,12 @@ public final class InkSheetStore {
                 // source (or a rewritten dest suffix) ahead of dest-first persist.
                 return true;
             }
-            // Alias — not a fat copy. Suffix is the only extra heap alloc.
-            all = open.paper.logBytes();
-            if (all.length <= open.flushed) {
+            flushed = open.paper.logLength();
+            if (flushed <= open.flushed) {
                 return true;
             }
-            suffix = java.util.Arrays.copyOfRange(all, open.flushed, all.length);
-            flushed = all.length;
+            suffix = open.paper.logTail(open.flushed);
+            hash = open.paper.logSha256();
         }
         try {
             deps.ink().appendLog(sheetId, suffix);
@@ -769,21 +807,20 @@ public final class InkSheetStore {
             LaunchLog.mark("ink log append failed " + sheetId + ": " + e.getMessage());
             return false;
         }
-        // Meta from the snapshot we flushed — no second full-file read beside Ready.
-        String hash = InkFileStore.sha256(all);
         synchronized (deps.lock()) {
             OpenSheet open = sheets.get(sheetId);
             if (open == null) {
                 return false;
             }
             open.flushed = Math.max(open.flushed, flushed);
+            open.paper.releaseLog(open.flushed);
             NotebookLogEntity row = deps.dao().notebookLog(sheetId);
             // Append already on disk; skip Room/outbox/mirror when meta already matches.
             if (row != null && java.util.Objects.equals(row.inkHash, hash)) {
                 return true;
             }
-            ensureNotebookLogMetaLocked(open, all, true);
-            deps.mirrorLog(sheetId, all);
+            ensureNotebookLogMetaLocked(open, flushed, hash, true);
+            deps.mirrorLog(sheetId);
         }
         return true;
     }
@@ -820,6 +857,7 @@ public final class InkSheetStore {
                 } else {
                     open.paper = NotebookPaper.replay(existing);
                     open.flushed = existing.length;
+                    open.paper.releaseLog(existing.length);
                 }
             } catch (IOException e) {
                 Log.e(TAG, "reload sheet replay failed " + sheetId, e);
@@ -836,8 +874,7 @@ public final class InkSheetStore {
         copy.deletedAt = null;
         deps.ink().writeLog(copy.id, remoteBytes);
         String id = copy.id;
-        byte[] bytes = remoteBytes;
-        mirrorOps.add(() -> deps.mirrorLog(id, bytes));
+        mirrorOps.add(() -> deps.mirrorLog(id));
         deps.dao().upsertNotebookLog(copy);
         deps.queueLogUpsert(copy.id);
     }
@@ -853,7 +890,7 @@ public final class InkSheetStore {
             throws IOException {
         byte[] localBytes = null;
         if (open != null && open.ready && open.paper != null) {
-            localBytes = open.paper.logBytes();
+            localBytes = liveLogLocked(open);
         }
         if (localBytes == null || localBytes.length == 0) {
             localBytes = deps.ink().readLog(primaryId);
@@ -881,8 +918,7 @@ public final class InkSheetStore {
         }
         deps.ink().writeLog(copy.id, localBytes);
         String id = copy.id;
-        byte[] bytes = localBytes;
-        mirrorOps.add(() -> deps.mirrorLog(id, bytes));
+        mirrorOps.add(() -> deps.mirrorLog(id));
         deps.dao().upsertNotebookLog(copy);
         deps.queueLogUpsert(copy.id);
         LaunchLog.mark("shelved losing local log " + primaryId + " as " + copy.id);
@@ -901,7 +937,7 @@ public final class InkSheetStore {
 
     private void ensureLocalLogQueuedLocked(String sheetId, OpenSheet open) {
         if (open != null && open.ready && open.paper != null) {
-            ensureNotebookLogMetaLocked(open, open.paper.logBytes(), true);
+            ensureNotebookLogMetaLocked(open, open.paper.logLength(), open.paper.logSha256(), true);
             return;
         }
         NotebookLogEntity row = deps.dao().notebookLog(sheetId);
@@ -914,22 +950,35 @@ public final class InkSheetStore {
      * Upserts live {@code notebook_logs} metadata. Queues only when {@code queue}
      * is true — never merely because the row is new.
      */
-    NotebookLogEntity ensureNotebookLogMetaLocked(OpenSheet open, byte[] bytes, boolean queue) {
+    NotebookLogEntity ensureNotebookLogMetaLocked(OpenSheet open, int length, String sha256, boolean queue) {
         if (open == null || open.paper == null) {
             return null;
         }
+        return noteLogLocked(open.sheetId, open.notebookId, open.paper.sliceHeight, length, sha256, queue);
+    }
+
+    /** A closed notebook's log grew on disk (Move onto its end): new meta, queued. */
+    void noteClosedLogLocked(String sheetId, String notebookId, int length, String sha256) {
+        NotebookLogEntity row = deps.dao().notebookLog(sheetId);
+        noteLogLocked(sheetId, notebookId, row == null ? 0 : row.sliceHeight, length, sha256, true);
+    }
+
+    private NotebookLogEntity noteLogLocked(String sheetId, String notebookId, int sliceHeight,
+                                            int length, String sha256, boolean queue) {
         long now = deps.clock().getAsLong();
-        NotebookLogEntity row = deps.dao().notebookLog(open.sheetId);
+        NotebookLogEntity row = deps.dao().notebookLog(sheetId);
         if (row == null) {
             row = new NotebookLogEntity();
-            row.id = open.sheetId;
-            row.notebookId = open.notebookId;
+            row.id = sheetId;
+            row.notebookId = notebookId;
             row.createdAt = now;
             row.rev = 0;
         }
-        row.inkHash = bytes == null ? null : InkFileStore.sha256(bytes);
-        row.inkBytes = bytes == null ? 0 : bytes.length;
-        row.sliceHeight = open.paper.sliceHeight;
+        row.inkHash = sha256;
+        row.inkBytes = length;
+        if (sliceHeight > 0) {
+            row.sliceHeight = sliceHeight;
+        }
         if (queue) {
             row.updatedAt = Math.max(row.updatedAt, now);
         } else if (row.updatedAt == 0L) {

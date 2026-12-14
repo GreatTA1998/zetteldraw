@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { SCRATCHPAD, type Notebook } from "@/lib/api";
+import { SCRATCHPAD, type Notebook } from "@/engine";
 import { notebookMenuRows, subtreeIds } from "@/lib/notebook-tree";
 
 export type MenuMode =
@@ -46,17 +46,10 @@ export function NotebookMenu({
   onMode: (mode: MenuMode) => void;
 }) {
   const [archiveView, setArchiveView] = useState(false);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(() => (mode?.kind === "rename" ? (notebooks.find((n) => n.id === mode.notebookId)?.title ?? "") : ""));
   const [dragId, setDragId] = useState<string | null>(null);
   useEffect(() => {
-    if (mode === null) {
-      setArchiveView(false);
-      setName("");
-    } else if (mode.kind !== "rename") setName("");
-  }, [mode]);
-  useEffect(() => {
     if (!highlightId || mode === null) return;
-    setName("");
     const row = document.getElementById(`notebook-row-${highlightId}`);
     row?.scrollIntoView({ block: "nearest" });
   }, [highlightId, mode, notebooks]);
@@ -120,7 +113,7 @@ export function NotebookMenu({
           <>
             {mode?.kind === "browse" && writable && selected?.kind === "notebook" ? (
               <div className="flex flex-wrap gap-1">
-                <Button size="sm" variant="outline" onClick={() => { onMode({ kind: "rename", notebookId: selected.id }); setName(selected.title); }}>
+                <Button size="sm" variant="outline" onClick={() => onMode({ kind: "rename", notebookId: selected.id })}>
                   Rename
                 </Button>
                 {!selected.archived ? (
@@ -192,6 +185,7 @@ export function NotebookMenu({
                     e.preventDefault();
                     const parent = mode?.kind === "move" ? null : selected?.kind === "notebook" ? selected.id : null;
                     onCreate(name, parent, mode?.kind === "move" ? mode.pageId : null);
+                    setName("");
                   }}
                 >
                   <Input aria-label="New notebook" placeholder="New notebook" value={name} onChange={(e) => setName(e.target.value)} />

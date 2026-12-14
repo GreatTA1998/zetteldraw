@@ -4,7 +4,9 @@ import com.onyx.android.sdk.data.note.TouchPoint;
 import com.zetteldraw.penpoc.InkRenderer;
 import com.zetteldraw.penpoc.StrokePoints;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -14,6 +16,8 @@ import java.io.OutputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -59,8 +63,14 @@ public final class NotebookPaper {
     private final ArrayList<Integer> heights = new ArrayList<>();
     private final ArrayList<String> sliceIds = new ArrayList<>();
     private final ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>();
-    /** Bytes of the log so far. Appending a record only adds to the end. */
+    /**
+     * Log bytes from {@link #logBase} to the end. Bytes before {@code logBase}
+     * are on disk only ({@link #releaseLog}); the paper is the same either way.
+     */
     private byte[] log;
+    private int logBase;
+    /** SHA-256 over the whole log, kept current on append; null until first asked. */
+    private MessageDigest digest;
     /**
      * Highest slice that holds ink, or -1. Updated while the log is applied
      * and when a stroke moves, so opening a notebook does not walk the pages.
@@ -220,18 +230,66 @@ public final class NotebookPaper {
         return notes;
     }
 
-    /** Defensive copy — tests / callers that retain the array across mutations. */
+    /** Defensive copy of the whole log. Only while no prefix was released to disk. */
     public byte[] bytes() {
-        return Arrays.copyOf(log, log.length);
+        return Arrays.copyOf(logBytes(), log.length);
+    }
+
+    /** Whole-log alias (do not mutate). Only while no prefix was released to disk. */
+    byte[] logBytes() {
+        if (logBase != 0) {
+            throw new IllegalStateException("log prefix is on disk");
+        }
+        return log;
+    }
+
+    /** Length of the prefix released to disk; {@link #logTail} starts no earlier. */
+    int logReleased() {
+        return logBase;
+    }
+
+    /** Log bytes from {@code from} to the end. {@code from} must not be before the released prefix. */
+    byte[] logTail(int from) {
+        if (from < logBase || from > logLength()) {
+            throw new IllegalStateException("log tail " + from + " outside held " + logBase + ".." + logLength());
+        }
+        return Arrays.copyOfRange(log, from - logBase, log.length);
     }
 
     /**
-     * Live log alias (do not mutate). Flush/rewrite/meta use this so Ready fat
-     * is never mirrored by a second full-file {@code byte[]} — append replaces
-     * the ref, so a captured alias stays a stable snapshot.
+     * The first {@code persisted} bytes are durable on disk: stop holding them.
+     * Only {@link #logLength}, {@link #logSha256} and the unpersisted tail stay.
      */
-    byte[] logBytes() {
-        return log;
+    void releaseLog(int persisted) {
+        if (persisted <= logBase || persisted > logLength()) {
+            return;
+        }
+        digest();
+        log = Arrays.copyOfRange(log, persisted - logBase, log.length);
+        logBase = persisted;
+    }
+
+    private MessageDigest digest() {
+        if (digest == null) {
+            if (logBase != 0) {
+                throw new IllegalStateException("log digest lost with released prefix");
+            }
+            try {
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
+            digest.update(log);
+        }
+        return digest;
+    }
+
+    private static MessageDigest copyOf(MessageDigest digest) {
+        try {
+            return digest == null ? null : (MessageDigest) digest.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -528,6 +586,8 @@ public final class NotebookPaper {
         private final ArrayList<String> sliceIds;
         private final ArrayList<InkRenderer.InkStroke> strokes;
         private final byte[] log;
+        private final int logBase;
+        private final MessageDigest digest;
         private final int lastInked;
 
         private State(NotebookPaper paper) {
@@ -535,6 +595,8 @@ public final class NotebookPaper {
             sliceIds = new ArrayList<>(paper.sliceIds);
             strokes = new ArrayList<>(paper.strokes);
             log = paper.log;
+            logBase = paper.logBase;
+            digest = paper.digest;
             lastInked = paper.lastInked;
         }
     }
@@ -551,6 +613,8 @@ public final class NotebookPaper {
         strokes.clear();
         strokes.addAll(state.strokes);
         log = state.log;
+        logBase = state.logBase;
+        digest = state.digest;
         lastInked = state.lastInked;
     }
 
@@ -588,7 +652,13 @@ public final class NotebookPaper {
 
     /** Drop fat history so it can GC before a compacted rewrite. */
     void releaseHistory() {
-        log = headerBytes();
+        setLog(headerBytes());
+    }
+
+    private void setLog(byte[] bytes) {
+        log = bytes;
+        logBase = 0;
+        digest = null;
     }
 
     /** Structural Compact snapshot: shared strokes, header-only log (no fat copy). */
@@ -610,7 +680,7 @@ public final class NotebookPaper {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-        log = raw.toByteArray();
+        setLog(raw.toByteArray());
     }
 
     /**
@@ -619,25 +689,27 @@ public final class NotebookPaper {
      * ({@link InkSheetStore}) proved equivalence and swapped the disk file.
      */
     void adoptLog(byte[] equivalentLog) {
-        log = equivalentLog;
+        setLog(equivalentLog);
     }
 
     /** True when the log is exactly {@code length} bytes hashing to {@code sha256} — without copying it. */
     boolean logIs(int length, String sha256) {
-        return log.length == length && InkFileStore.sha256(log).equals(sha256);
+        return logLength() == length && logSha256().equals(sha256);
     }
 
     int logLength() {
-        return log.length;
+        return logBase + log.length;
     }
 
     String logSha256() {
-        return InkFileStore.sha256(log);
+        return InkFileStore.toHex(copyOf(digest()).digest());
     }
 
     /** Insert an empty slice at {@code index} and shift ink at/below it down. */
     private void openGap(int index, int height, String id) {
-        shiftStrokesFrom(origin(index) - 0.01f, height);
+        if (index < heights.size()) {
+            shiftStrokesFrom(origin(index) - 0.01f, height);
+        }
         heights.add(index, height);
         sliceIds.add(index, id);
     }
@@ -882,6 +954,10 @@ public final class NotebookPaper {
     private void extend(String id, int height) {
         heights.add(height);
         sliceIds.add(id);
+        append(record(OP_EXTEND, extendPayload(id, height)));
+    }
+
+    private static byte[] extendPayload(String id, int height) {
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         try {
             DataOutputStream out = new DataOutputStream(raw);
@@ -891,7 +967,142 @@ public final class NotebookPaper {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-        append(record(OP_EXTEND, raw.toByteArray()));
+        return raw.toByteArray();
+    }
+
+    /** End of an on-disk log: its length and where a page appended after its last page starts. */
+    public record Tail(long length, float origin, List<String> sliceIds) {
+    }
+
+    /**
+     * Streams the header and page records of {@code log}, skipping stroke
+     * payloads, so memory is one page list. Null when only a full open can
+     * read it: a short or damaged tail, or pages the open heal would change.
+     */
+    public static Tail scanTail(File log) throws IOException {
+        long size = log.length();
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(log), 1 << 16))) {
+            byte[] head = new byte[4];
+            in.readFully(head);
+            int version = head[3] & 0xff;
+            if (head[0] != MAGIC[0] || head[1] != MAGIC[1] || head[2] != MAGIC[2]
+                    || (version != VERSION && version != VERSION_LEGACY)) {
+                return null;
+            }
+            long at = version == VERSION ? 16 : 12;
+            if (version == VERSION) {
+                in.readInt();
+            }
+            in.readInt();
+            int count = in.readInt();
+            if (count < 0 || count > 100_000) {
+                return null;
+            }
+            ArrayList<Integer> heights = new ArrayList<>();
+            ArrayList<String> ids = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                heights.add(in.readInt());
+                byte[] id = new byte[in.readUnsignedShort()];
+                in.readFully(id);
+                ids.add(new String(id, StandardCharsets.UTF_8));
+                at += 6 + id.length;
+            }
+            while (at < size) {
+                if (size - at < 5) {
+                    return null;
+                }
+                int op = in.readUnsignedByte();
+                int len = in.readInt();
+                at += 5;
+                if (len < 0 || len > size - at) {
+                    return null;
+                }
+                if (op == OP_APPEND) {
+                    // Same bounds readStroke checks; the points themselves are skipped.
+                    int idLength = in.readUnsignedShort();
+                    long points = idLength + 14L > len ? -1 : (skip(in, idLength) ? in.readInt() : -1);
+                    if (points < 0 || points > (len - idLength - 14L) / STROKE_POINT_BYTES
+                            || !skip(in, len - idLength - 6L)) {
+                        return null;
+                    }
+                } else if (op >= OP_DELETE && op <= OP_EXTEND) {
+                    byte[] payload = new byte[len];
+                    in.readFully(payload);
+                    ByteBuffer body = ByteBuffer.wrap(payload);
+                    if (op == OP_EXTEND) {
+                        ids.add(readId(body));
+                        heights.add(body.getInt());
+                    } else if (op == OP_TEAR) {
+                        int kind = body.get() & 0xff;
+                        int slice = body.getInt();
+                        readIds(body);
+                        if (kind != TEAR_WIPE && slice >= 0 && slice < heights.size()) {
+                            heights.remove(slice);
+                            ids.remove(slice);
+                        }
+                    } else if (readIds(body) != null && op == OP_TRANSLATE && body.remaining() < 8) {
+                        return null;
+                    }
+                } else {
+                    return null;
+                }
+                at += len;
+            }
+            float origin = 0f;
+            for (int i = 0; i < heights.size(); i++) {
+                int h = heights.get(i);
+                if (h <= 0 || h > MAX_SLICE_HEIGHT || ids.get(i).isEmpty() || ids.indexOf(ids.get(i)) != i) {
+                    return null;
+                }
+                origin += h;
+            }
+            return new Tail(size, origin, ids);
+        } catch (java.io.EOFException | BufferUnderflowException e) {
+            return null;
+        }
+    }
+
+    private static boolean skip(InputStream in, long n) throws IOException {
+        while (n > 0) {
+            long skipped = in.skip(n);
+            if (skipped <= 0) {
+                return false;
+            }
+            n -= skipped;
+        }
+        return true;
+    }
+
+    /**
+     * Cross-notebook Move onto the end of a notebook that is not open. Tears
+     * {@code slice} here as {@link #tearMoveAfter} does and returns the
+     * destination records: EXTEND for the page, then its strokes shifted to
+     * {@code destOrigin}. Appended to that log they replay to the page
+     * {@link #installTaken} adds at the end. On failure this paper is unchanged.
+     */
+    public byte[] tearMoveOntoEnd(int slice, float destOrigin) {
+        if (slice < 0 || slice >= heights.size()) {
+            throw new IllegalArgumentException("slice " + slice);
+        }
+        String id = sliceIds.get(slice);
+        int height = heights.get(slice);
+        float shift = destOrigin - origin(slice);
+        State before = snapshot();
+        try {
+            Tear cut = cut(slice, null);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            out.write(record(OP_EXTEND, extendPayload(id, height)));
+            for (InkRenderer.InkStroke piece : cut.taken) {
+                out.write(record(OP_APPEND, strokePayload(shiftY(piece, shift))));
+            }
+            closeGap(slice);
+            rememberTear(slice, TEAR_DELETE, cut);
+            refreshLastInked();
+            return out.toByteArray();
+        } catch (IOException | RuntimeException e) {
+            restore(before);
+            throw new IllegalStateException("move tear failed", e);
+        }
     }
 
     private void applyOp(int op, ByteBuffer in) throws IOException {
@@ -1102,6 +1313,10 @@ public final class NotebookPaper {
     private void append(byte[] record) {
         byte[] next = Arrays.copyOf(log, log.length + record.length);
         System.arraycopy(record, 0, next, log.length, record.length);
+        if (digest != null) {
+            digest = copyOf(digest);
+            digest.update(record);
+        }
         log = next;
     }
 

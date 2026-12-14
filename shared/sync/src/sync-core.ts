@@ -24,7 +24,7 @@ import {
   type NotebookRow,
   type Status,
 } from "./lww.js";
-import { assertWritablePosition } from "./log-store.js";
+import { assertWritablePosition } from "./order-key.js";
 import {
   BadRequest,
   base64ToBytes,
@@ -145,7 +145,7 @@ export async function recordLogVersionTx(
     inkHash: string;
     inkBytes: number;
     replacedByHash: string | null;
-    source: "push" | "prepare_reconcile" | "cloud_structure" | "cloud_undo" | "cloud_move_dest" | "cloud_move_src";
+    source: "push" | "prepare_reconcile";
     rev: number;
     now: number;
   },
@@ -223,16 +223,6 @@ async function stampOwnership(tx: SqlClient, table: OwnerTable, rowId: string, s
 }
 
 /** Insert a notebook or log row the same way device push does, and stamp the owner. */
-export async function insertOwnedRow(
-  tx: SqlClient,
-  table: "notebooks" | "notebook_logs",
-  row: Record<string, unknown>,
-  scope: SyncScope,
-): Promise<void> {
-  await upsertRow(tx, table, table === "notebooks" ? NOTEBOOK_COLS : LOG_COLS, row);
-  await stampOwnership(tx, table, String(row.id), scope);
-}
-
 async function assertWritable(tx: SqlClient, table: OwnerTable, rowId: string, scope: SyncScope): Promise<boolean> {
   const owner = await rowOwner(tx, table, rowId);
   return scope.kind === "user" ? owner === null || owner === scope.userId : owner === null;

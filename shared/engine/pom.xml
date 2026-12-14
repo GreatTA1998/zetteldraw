@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Boox's app/ sources compiled to WebAssembly for the web. Build: scripts/build-web-engine.sh -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.zetteldraw</groupId>
+  <artifactId>web-engine</artifactId>
+  <version>0</version>
+  <properties>
+    <teavm.version>0.14.1</teavm.version>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <dependencies>
+    <dependency><groupId>org.teavm</groupId><artifactId>teavm-classlib</artifactId><version>${teavm.version}</version><scope>provided</scope></dependency>
+    <dependency><groupId>org.teavm</groupId><artifactId>teavm-core</artifactId><version>${teavm.version}</version><scope>provided</scope></dependency>
+    <dependency><groupId>org.teavm</groupId><artifactId>teavm-jso-apis</artifactId><version>${teavm.version}</version><scope>provided</scope></dependency>
+    <dependency><groupId>com.vaadin.external.google</groupId><artifactId>android-json</artifactId><version>0.0.20131108.vaadin1</version></dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.0</version>
+        <executions><execution><id>src</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals>
+          <configuration><sources><source>src/jre</source><source>src/android</source><source>../../app/src/main/java</source></sources></configuration></execution></executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version>
+        <configuration>
+          <includes><include>com/zetteldraw/web/**</include><include>com/zetteldraw/penpoc/WebPaint.java</include><include>android/**</include><include>androidx/**</include><include>com/onyx/**</include></includes>
+          <compilerArgs><arg>-proc:none</arg><arg>-implicit:class</arg></compilerArgs>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.teavm</groupId><artifactId>teavm-maven-plugin</artifactId><version>${teavm.version}</version>
+        <executions><execution><id>wasm</id><phase>process-classes</phase><goals><goal>compile</goal></goals>
+          <configuration>
+            <mainClass>com.zetteldraw.web.Engine</mainClass>
+            <targetType>WEBASSEMBLY_GC</targetType>
+            <targetDirectory>${project.build.directory}/wasm</targetDirectory>
+            <targetFileName>engine.wasm</targetFileName>
+            <optimizationLevel>ADVANCED</optimizationLevel>
+            <debugInformationGenerated>false</debugInformationGenerated><strict>true</strict><obfuscated>false</obfuscated>
+          </configuration></execution></executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

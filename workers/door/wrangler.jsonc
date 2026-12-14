@@ -1,6 +1,6 @@
 {
   // One Worker for zetteldraw.com. This file has no routes. Deploy must not move custom domains.
-  "name": "zetteldraw-door-preview",
+  "name": "zetteldraw",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
@@ -12,7 +12,7 @@
   "services": [
     {
       "binding": "WORKER_SELF_REFERENCE",
-      "service": "zetteldraw-door-preview"
+      "service": "zetteldraw"
     }
   ],
   "r2_buckets": [

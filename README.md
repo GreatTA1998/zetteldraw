@@ -120,17 +120,24 @@ cd shared/sync && npm ci && npm test              # lease, LWW, backup gates, CA
 
 Tested target: Boox Go 7 Color II (Android 13, Kaleido 3, optional InkSense stylus).
 
-## Web overview (`web/`)
+## Web companion (`web/`)
 
-A read-only companion for a big monitor: notebooks sidebar, text page list (column slider / `−` / `=`), full-size viewer that **replays Ready `.zdl` strokes on a canvas** (click a page; arrows flip, Esc closes). **No drawing and no library edits from the browser** — rename/move/reorder are refused. The intentional web writes are the lease ceremony: Settings → **Move to a new device** → **Hand off** / Cancel / lost-device confirm (Hand off blocked until the live Boox **Prepare transfer** or lost-device ack, and backup-status is ready). Notebook titles alone are not a hydrate proof; use the backup banner before Play cutover.
+The browser works like a Boox: it runs Boox's own notebook code, compiled to
+WebAssembly, on the browser's private storage. When this browser is the writer
+(Hand off → **Hand off to this browser** or **Switch editing to this browser**),
+you can draw, add, move, reorder and delete pages, and create, rename, nest,
+archive and delete notebooks. Each change is saved in the browser before the UI
+confirms it and syncs like a Boox. Otherwise the browser is a read-only copy.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for who owns state and why it can't drift.
 
-Next.js 16 + TypeScript + Tailwind + shadcn/ui. Sign in with Google (or a local device token for demos). The token is kept in an httpOnly cookie, and the Next server proxies `/api/zd/*` to the sync server's `/web/*`, so the browser never talks to the sync server directly.
+Next.js 16, TypeScript, Tailwind and shadcn/ui. Sign in with Google (or a local
+device token for demos). In production the door Worker routes `/healthz`,
+`/sync/*` and `/web/*` to the sync Worker; `next dev` proxies them to
+`ZD_SERVER_URL`.
 
-The overview lists notebooks that already exist in Postgres.
-
-Set `ZD_DEVICE_TOKEN` on the web service to drop sign-in entirely: the Next server uses that token for every call, and anyone who can open the site sees and can reorder the library. The hosted site at zetteldraw.com runs this way.
-
-Dev mode, against a running sync Worker:
+Local stack: Postgres 17 (the lease gates use `transaction_timeout`), the sync
+Worker with `wrangler dev`, then the web app. `npm run dev` and `npm run build`
+first compile the engine with `scripts/build-web-engine.sh` (JDK 17 and Maven).
 
 ```bash
 cd web && npm ci
@@ -138,20 +145,23 @@ ZD_SERVER_URL=http://127.0.0.1:8787 npm run dev            # http://localhost:43
 npm test && npm run lint && npm run typecheck
 ```
 
-Production web deploy is `scripts/deploy-web.sh`. It builds, deploys `zetteldraw-web`, runs `scripts/smoke/web.mjs` against the throwaway library, and rolls the previous Worker version back if smoke fails. The smoke account must already hold the notebook shape in `scripts/smoke/notebook-shape.json`. Set `SESSION_SECRET` and `DATABASE_URL`, or `ZD_SESSION_SECRET_FILE` and `ZD_DATABASE_URL_FILE`.
+Production web deploy is `scripts/deploy-web.sh`. It builds the OpenNext assets, deploys the `zetteldraw` Worker, and rolls that Worker back if `/apk`, `/aab`, or `/api/session` fail. It does not move custom domains. `zetteldraw-door-preview` and `zetteldraw-web` stay deployed.
 
-**Ink preview.** There is no separate thumbnail / ZDI picture pipeline. The companion fetches the Ready notebook log (`GET /web/notebooks/:id/ink`) and the browser replays strokes onto a canvas (same APPEND/DELETE/TRANSLATE/TEAR/EXTEND rules as `NotebookPaper`). Lists are text-only; opening a page shows real Ready ink, not a blank placeholder or a parallel `.zdi` PNG SoT. See [docs/web-ready-stroke-preview.md](docs/web-ready-stroke-preview.md).
+Deploy smoke: `scripts/smoke/web.mjs` drives the real UI in Chrome (Playwright).
+It takes the writer lease for the smoke account, adds a page in a `smoke-web`
+notebook and draws on it, reloads, moves the page into `smoke-web-moved`, checks
+that a fresh browser restores both notebooks from the cloud, then deletes the
+page. Set `SESSION_SECRET` or `ZD_SESSION_SECRET_FILE`; `ZD_SMOKE_ORIGIN` and
+`ZD_SMOKE_USER` pick the target.
 
-Web endpoints (bearer device token, no schema header):
+Web endpoints on the sync Worker (session cookie):
 
 | Endpoint | |
 | --- | --- |
-| `GET /web/notebooks` | Scratchpad first (`id: "scratchpad"`), then notebooks by `position`, with page counts |
-| `GET /web/notebooks/:id/pages` | Live Ready pages in order; includes `ink_url` for the notebook log |
-| `GET /web/notebooks/:id/ink` | Ready `.zdl` bytes (client canvas replay) |
-| `GET /web/backup-status` | Ready only when every owned board + `notebook_log` ink blob exists in S3 |
-| `GET /web/writer`, `POST /web/writer/hand-off`, `POST /web/writer/lost-device`, `POST /web/writer/cancel` | Live-writer status and Hand off ceremony (Hand off requires Prepare transfer or lost-device ack + backup ready) |
-| `POST /sync/prepare-transfer` | Live Boox final-sync ack; unlocks web Hand off |
+| `GET /web/session` | The signed-in account |
+| `GET /web/backup-status` | Ready only when every owned log blob is in R2 |
+| `GET /web/writer`, `POST /web/writer/hand-off`, `/hand-back`, `/lost-device`, `/cancel` | Live-writer status and the Hand off ceremony |
+| `/sync/*` | The Boox sync protocol, used by the browser's engine |
 
 ## Build
 

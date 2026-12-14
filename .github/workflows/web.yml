@@ -1,0 +1,27 @@
+# Web companion gates: Boox engine compiles to wasm, the UI keeps to the engine
+# boundary (eslint), types, unit tests, and the lease/sync tests.
+name: web
+on:
+  pull_request:
+  push:
+    branches: [main, tip]
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm --prefix shared/sync ci && npm --prefix shared/sync test
+      - run: npm --prefix workers/sync ci && npm --prefix workers/sync run check
+      - run: npm --prefix web ci
+      - run: npm --prefix web run lint
+      - run: npm --prefix web run typecheck
+      - run: npm --prefix web test
+      - run: npm --prefix web run build

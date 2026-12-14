@@ -6,7 +6,7 @@ Short description of **what Zetteldraw does** and **how the Boox UI works**. Use
 | --- | --- |
 | Irreversible bugs + enforced guarantees | [CORRECTNESS.md](./CORRECTNESS.md) |
 | Live writer, Prepare transfer, Hand off | [CORRECTNESS.md](./CORRECTNESS.md) + README sync sections |
-| Web ink preview | [web-ready-stroke-preview.md](./web-ready-stroke-preview.md) |
+| Web companion | [ARCHITECTURE.md](../ARCHITECTURE.md) |
 
 Tip APK: [https://zetteldraw.com/apk](https://zetteldraw.com/apk). Target device: **Boox Go 7 Color II**.
 

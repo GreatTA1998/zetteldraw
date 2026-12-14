@@ -48,6 +48,25 @@ public class NotebookPaperTest {
     }
 
     @Test
+    public void packedPointsKeepPenTimeAndTilt() throws Exception {
+        long now = 1_765_700_000_000L;
+        ArrayList<TouchPoint> points = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            points.add(new TouchPoint(30f + i, 40f, 0.4f, 3f, -60 + 20 * i, 45 - 9 * i, now + 7L * i));
+        }
+        NotebookPaper paper = NotebookPaper.empty(800);
+        TestInk.appendCovering(paper, InkRenderer.strokeFrom("pen", points), "p0");
+
+        InkRenderer.InkStroke back = NotebookPaper.replay(paper.bytes()).stroke("pen");
+
+        for (int i = 0; i < points.size(); i++) {
+            assertEquals(points.get(i).timestamp, back.points.get(i).timestamp);
+            assertEquals(points.get(i).tiltX, back.points.get(i).tiltX);
+            assertEquals(points.get(i).tiltY, back.points.get(i).tiltY);
+        }
+    }
+
+    @Test
     public void newSheetsStoreCreatingDevicePageWidth() throws Exception {
         NotebookPaper air = NotebookPaper.empty(1860, 2200);
         assertEquals(1860, air.pageWidth);

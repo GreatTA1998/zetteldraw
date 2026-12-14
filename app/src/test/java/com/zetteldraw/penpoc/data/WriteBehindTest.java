@@ -146,7 +146,7 @@ public class WriteBehindTest {
         byte[] onDisk = new InkFileStore(inkDir).readLog(NotebookPaper.sheetId(null));
         assertNotNull(onDisk);
         assertEquals(6, TestInk.strokesOf(page).size());
-        assertTrue(onDisk.length >= page.paper.bytes().length - 64);
+        assertTrue(onDisk.length >= page.paper.logLength() - 64);
     }
 
     @Test

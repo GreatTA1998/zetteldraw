@@ -89,7 +89,7 @@ public class PageDeleteTest {
         Board second = drawnScratchpadPage(a, 20f);
         String firstId = first.id;
         NotebookPaper paper = first.paper;
-        byte[] logBefore = paper.bytes();
+        byte[] logBefore = TestInk.logOf(a, first);
         java.util.Set<String> strokeIdsBefore = paper.strokeIdSet();
         // Drawing already queued a LOG outbox; capture size so Undo must not add more.
         // Do not call placeOf here — it ensureSheet()s every notebook and queues logs.
@@ -101,7 +101,7 @@ public class PageDeleteTest {
         assertEquals(List.of(firstId, second.id), inkedIds(a.repo.scratchpadPages()));
         assertEquals("Undo must not queue a new LOG", outboxBefore, a.repo.outboxSize());
         // Exact pre-tear sheet, bit for bit, and still equal to the untouched disk log.
-        assertArrayEquals(logBefore, paper.bytes());
+        TestInk.assertLog(logBefore, paper);
         assertArrayEquals(logBefore, java.nio.file.Files.readAllBytes(
                 new java.io.File(a.inkDir(), NotebookPaper.sheetId(null) + ".zdl").toPath()));
         assertEquals(strokeIdsBefore, paper.strokeIdSet());

@@ -9,7 +9,6 @@ import {
   backupStatus,
   cancelHandOff,
   claimWriter,
-  commitLog,
   getWriterStatus,
   HANDOFF_MS,
   handBack,
@@ -20,18 +19,29 @@ import {
   pull,
   push,
   SCHEMA_VERSION,
-  undoDelete,
 } from "../src/index.js";
 import { FakePostgres, makeZdlBlob, MemoryR2Store } from "./harness.js";
 
 const USER = { kind: "user", userId: "user-elton" } as const;
 const DEV_A = "device-boox-a";
 const DEV_B = "device-boox-b";
+const WEB = "web-0f6c1d2e-browser";
 const LOG_1 = "11111111-1111-4111-8111-111111111111";
 const LOG_2 = "22222222-2222-4222-8222-222222222222";
 const PAGE_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PAGE_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const PAGE_3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+/** The bound browser engine pushes a cloud edit to LOG_1 like any device. */
+async function browserEdit(db: FakePostgres, r2: MemoryR2Store, pages: string[], seed: number, at: number) {
+  const blob = await makeZdlBlob(pages, seed);
+  await r2.put(blob.hash, blob.bytes);
+  const log = db.state.notebook_logs.get(LOG_1)!;
+  const body = { schema_version: SCHEMA_VERSION, device_id: WEB, notebooks: [], links: [], blobs: {} };
+  const row = { id: LOG_1, notebook_id: null, ink_hash: blob.hash, ink_bytes: blob.bytes.byteLength, slice_height: 1420 };
+  await push(db, r2, { ...body, logs: [{ ...row, conflict_of: null, created_at: 100, updated_at: at, deleted_at: null, base_rev: log.rev }] }, USER, at);
+  return blob.hash;
+}
 
 describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
   it("F1 / I-2: non-writer prepareSeal is rejected BEFORE any DB mutation (0 tombstones)", async () => {
@@ -281,7 +291,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     }
   });
 
-  it("I-6 / I-7: cloud edits block Cancel, undo uses storage.size() (0 GETs), handBack enforces pull-before-claim", async () => {
+  it("I-6 / I-7: cloud edits block Cancel, handBack enforces pull-before-claim", async () => {
     const db = new FakePostgres();
     const r2 = new MemoryR2Store();
     const initial = await makeZdlBlob([PAGE_1, PAGE_2, PAGE_3], 7);
@@ -322,38 +332,15 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     const cancelled = await cancelHandOff(db, USER.userId, true, 135);
     expect(cancelled.lease_state).toBe("device_live");
 
-    // Re-prepare -> handOff -> cloud delete + undo + reorder.
+    // Re-prepare -> hand off to a browser -> its pushes are cloud edits.
     await prepareSeal(db, r2, USER, DEV_A, "Boox A", [{ id: LOG_1, ink_hash: initial.hash }], 140);
-    await handOff(db, USER.userId, true, { now: 150 });
-
-    const before = db.state.notebook_logs.get(LOG_1)!;
-    const torn = await makeZdlBlob([PAGE_1, PAGE_3], 8);
-    const del = await commitLog(db, r2, USER, "scratchpad", {
-      baseHash: before.ink_hash!,
-      baseRev: before.rev,
-      bytes: torn.bytes,
-      undoPage: PAGE_2,
-    }, 160);
-    expect(del.ink_hash).toBe(torn.hash);
+    await handOff(db, USER.userId, true, { now: 150, deviceId: WEB });
+    await browserEdit(db, r2, [PAGE_1, PAGE_3], 8, 160);
 
     // Cancel MUST be refused after cloud edit (I-6)!
     await expect(cancelHandOff(db, USER.userId, true, 165)).rejects.toThrow(/edited pages/i);
 
-    // Undo uses storage.size() — ZERO storage.get() calls!
-    r2.resetCounts();
-    const undone = await undoDelete(db, r2, USER, PAGE_2, 170);
-    expect(undone.restored).toBe(true);
-    expect(r2.counts.get).toBe(0);
-    expect(r2.counts.size).toBe(1);
-
-    // Reorder PAGE_3 to front -> rev advances.
-    const ordered = db.state.notebook_logs.get(LOG_1)!;
-    const nextOrder = await makeZdlBlob([PAGE_3, PAGE_1, PAGE_2], 9);
-    await commitLog(db, r2, USER, "scratchpad", {
-      baseHash: ordered.ink_hash!,
-      baseRev: ordered.rev,
-      bytes: nextOrder.bytes,
-    }, 180);
+    await browserEdit(db, r2, [PAGE_3, PAGE_1, PAGE_2], 9, 180);
     const latestRev = db.state.notebook_logs.get(LOG_1)!.rev;
 
     // Hand back stamps handoff_rev = latestRev and 48h handoff_until window.
@@ -507,16 +494,8 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
 
     // Now test 48h expiry from cloud_live (after a cloud edit): MUST return to cloud_live, NEVER device_live!
     await prepareSeal(db, r2, USER, DEV_A, "GoColor7_2", [{ id: LOG_1, ink_hash: bPostSeal.hash }], expiredAt + 10);
-    await handOff(db, USER.userId, true, { target: "cloud", now: expiredAt + 20 });
-    const cloudLog = db.state.notebook_logs.get(LOG_1)!;
-    const edited = await makeZdlBlob([PAGE_1, PAGE_2], 13);
-    await commitLog(db, r2, USER, "scratchpad", {
-      baseHash: cloudLog.ink_hash!,
-      baseRev: cloudLog.rev,
-      bytes: edited.bytes,
-      undoPage: PAGE_3,
-    }, expiredAt + 30);
-    const hashAfterCloudEdit = db.state.notebook_logs.get(LOG_1)!.ink_hash!;
+    await handOff(db, USER.userId, true, { target: "cloud", now: expiredAt + 20, deviceId: WEB });
+    const hashAfterCloudEdit = await browserEdit(db, r2, [PAGE_1, PAGE_2], 13, expiredAt + 30);
     const hb = await handBack(db, USER.userId, true, expiredAt + 40);
     expect(hb.lease_state).toBe("handoff_open");
     expect(hb.handoff_until).toBe(expiredAt + 40 + HANDOFF_MS);
@@ -749,7 +728,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(lost.prepare_reason).toBe("lost_device");
   });
 
-  it("unifies live Render handOff: finishes open device-handoff window to cloud_live, refuses Hand-back window, preserves migrated Elton row", async () => {
+  it("unifies live Render handOff: finishes open device-handoff window to cloud_live, refuses Hand-back window, keeps a migrated cloud_live row", async () => {
     const db = new FakePostgres();
     const r2 = new MemoryR2Store();
     const b1 = await makeZdlBlob([PAGE_1, PAGE_2, PAGE_3], 11);
@@ -805,7 +784,7 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     expect(hb.writer_kind).toBe("cloud");
     await expect(handOff(db, USER.userId, true, { target: "cloud", now: 1_310 })).rejects.toThrow(/already done/i);
 
-    // 3) Simulate Elton's exact live migrated row after 0008 (cloud_live, cloud_edit_count=4, undo token populated).
+    // 3) Simulate Elton's live migrated row after 0008 (cloud_live, cloud_edit_count=4).
     const row = db.state.live_writers.get(USER.userId)!;
     const log = db.state.notebook_logs.get(LOG_1)!;
     log.ink_hash = bAfterDel.hash;
@@ -820,10 +799,6 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
     row.prepared_rev = null;
     row.transfer_prepared_at = 1_797_056_493_670;
     row.cloud_edit_count = 4;
-    row.cloud_undo_log = LOG_1;
-    row.cloud_undo_page = PAGE_2;
-    row.cloud_undo_prev = b1.hash;
-    row.cloud_undo_after = bAfterDel.hash;
 
     const status = await getWriterStatus(db, USER.userId, undefined, 2_000);
     expect(status).toMatchObject({
@@ -847,14 +822,6 @@ describe("shared/sync invariants I-1..I-9 and flaws F1..F9", () => {
         2_010,
       ),
     ).rejects.toBeInstanceOf(NotLiveWriter);
-
-    // Existing undo token still works with 0 blob GETs and keeps cloud_edit_count >= 4 (cancel stays closed).
-    r2.resetCounts();
-    const undone = await undoDelete(db, r2, USER, PAGE_2, 2_020);
-    expect(undone).toEqual({ ok: true, restored: true, page_id: PAGE_2 });
-    expect(r2.counts.get).toBe(0);
-    expect(db.state.notebook_logs.get(LOG_1)!.ink_hash).toBe(b1.hash);
-    expect((await getWriterStatus(db, USER.userId, undefined, 2_030)).cloud_edit_count).toBe(4);
   });
 
 });

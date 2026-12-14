@@ -155,7 +155,7 @@ public class MovePageTearTest {
         assertEquals(0, openScrollIndex(pages));
 
         // Survives a flush + reopen the way a crash after Move would.
-        NotebookPaper replayed = NotebookPaper.replay(pages.get(0).paper.bytes());
+        NotebookPaper replayed = NotebookPaper.replay(TestInk.logOf(device, pages.get(0)));
         assertEquals(DENSE_STROKES, replayed.strokes().size());
         assertTrue(replayed.containsInk(0));
     }

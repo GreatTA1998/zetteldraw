@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # One command to put zetteldraw.com back on zetteldraw-web.
+# The live Worker is zetteldraw. This restore still uses the recorded snapshot.
 # snapshot  record the live Worker version, routes, and custom domains
 # check     confirm the snapshot still matches live state; change nothing
 # --dry-run print the restore actions; change nothing

@@ -9,7 +9,6 @@
 
 import {
   BadRequest,
-  Busy,
   CLOUD_DEVICE_ID,
   currentMaxRev,
   HANDOFF_MS,
@@ -38,17 +37,8 @@ export interface LiveWriterRow {
   prepared_rev?: number | null;
   handoff_rev?: number | null;
   return_state?: ReturnState | null;
-  cloud_undo_log?: string | null;
-  cloud_undo_prev?: string | null;
-  cloud_undo_after?: string | null;
-  cloud_undo_page?: string | null;
-  cloud_undo_dest_log?: string | null;
-  cloud_undo_dest_prev?: string | null;
-  cloud_undo_dest_after?: string | null;
-  cloud_undo_nb_parent?: string | null;
-  cloud_undo_nb_position?: string | null;
-  cloud_undo_nb_after_parent?: string | null;
-  cloud_undo_nb_after_position?: string | null;
+  /** The browser engine that writes while cloud_live; null until a browser takes the lease. */
+  cloud_device_id?: string | null;
 }
 
 export interface WriterStatus {
@@ -74,6 +64,7 @@ export interface WriterStatus {
   can_cancel_cloud: boolean;
   writer_kind: "device" | "cloud" | null;
   cloud_edit_count: number;
+  cloud_device_id?: string | null;
   backup_ready: boolean;
   note: string;
 }
@@ -93,33 +84,7 @@ async function boundLockTx(tx: SqlClient): Promise<void> {
   await tx.query("SET LOCAL transaction_timeout = '45s'");
 }
 
-/** One in-flight write per user. Wait briefly for the holder, then Busy. */
-export async function withUserTryLock<T>(
-  db: SqlRunner,
-  scope: SyncScope,
-  fn: (tx: SqlClient) => Promise<T>,
-): Promise<T> {
-  const deadline = Date.now() + 12_000;
-  for (;;) {
-    try {
-      return await db.transaction(async (tx) => {
-        await boundLockTx(tx);
-        const sql =
-          scope.kind === "user"
-            ? "SELECT pg_try_advisory_xact_lock(7144, hashtext($1)) AS locked"
-            : "SELECT pg_try_advisory_xact_lock(7144, 0) AS locked";
-        const params = scope.kind === "user" ? [scope.userId] : [];
-        const got = await tx.query<{ locked: boolean }>(sql, params);
-        if (!got.rows[0]?.locked) throw new Busy();
-        return fn(tx);
-      });
-    } catch (e) {
-      if (!(e instanceof Busy) || Date.now() >= deadline) throw e;
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-  }
-}
-
+/** One in-flight write per user. */
 export async function withUserLock<T>(
   db: SqlRunner,
   scope: SyncScope,
@@ -282,8 +247,9 @@ export function statusFromRow(
       can_cancel_cloud: edits === 0,
       writer_kind: "cloud",
       cloud_edit_count: edits,
+      cloud_device_id: row.cloud_device_id ?? null,
       backup_ready: backupReady,
-      note: "Cloud is the live writer. The web can delete and reorder pages. Devices are read-only until Hand back." + cancelCopy,
+      note: "A browser is the live writer. Devices are read-only until Hand back." + cancelCopy,
     };
   }
 
@@ -415,6 +381,10 @@ export async function claimWriter(
     const currentLabel = ls === "cloud_live" ? "Cloud" : row.device_label || shortId(row.device_id);
     const currentSince = Number(row.claimed_at);
 
+    if (ls === "cloud_live" && row.cloud_device_id === deviceId) {
+      await tx.query("UPDATE live_writers SET last_seen_at = $2 WHERE user_id = $1", [userId, now]);
+      return { claimed: true, status: "already", sot_label: "Cloud", sot_since: currentSince };
+    }
     if (ls === "cloud_live") {
       throw new NotLiveWriter(
         "Cloud is the live writer. On the web: Hand back, then sync this device to claim.",
@@ -449,11 +419,7 @@ export async function claimWriter(
              handoff_until = NULL, transfer_prepared_at = NULL, lost_device_ack_at = NULL,
              writer_kind = 'device', cloud_edit_count = 0,
              lease_state = 'device_live', prepare_reason = NULL, prepared_rev = NULL,
-             handoff_rev = NULL, return_state = NULL,
-             cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL,
-             cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
-             cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
-             cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL
+             handoff_rev = NULL, return_state = NULL
          WHERE user_id = $1`,
         [userId, deviceId, nextLabel, now],
       );
@@ -520,6 +486,14 @@ export async function requireDeviceWriterTx(
   const ls = leaseStateOf(row, now);
   const label = ls === "cloud_live" ? "Cloud" : row.device_label || shortId(row.device_id);
   const since = Number(row.claimed_at);
+  if (ls === "cloud_live" && row.cloud_device_id === deviceId) {
+    // Any browser push closes Cancel: the previous Boox no longer has every change.
+    await tx.query(
+      "UPDATE live_writers SET last_seen_at = $2, cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1",
+      [scope.userId, now],
+    );
+    return row;
+  }
   if (ls === "cloud_live") {
     throw new NotLiveWriter(
       "Cloud is the live writer. Devices cannot push until a Boox claims after Hand back.",
@@ -556,27 +530,6 @@ export async function assertCanPush(
   await withUserLock(db, scope, async (tx) => {
     await requireDeviceWriterTx(tx, scope, deviceId, now);
   });
-}
-
-/** Inside-lock guard for cloud structure writes (delete/undo/reorder). */
-export async function requireCloudWriterTx(
-  tx: SqlClient,
-  userId: string,
-  now = Date.now(),
-): Promise<LiveWriterRow> {
-  const raw = await loadWriter(tx, userId);
-  if (!raw) {
-    throw new NotLiveWriter(
-      "Cloud is not the live writer. Hand off on the web before deleting or reordering pages.",
-    );
-  }
-  const row = await materializeExpiredHandoffTx(tx, raw, now);
-  if (leaseStateOf(row, now) !== "cloud_live") {
-    throw new NotLiveWriter(
-      "Cloud is not the live writer. Hand off on the web before deleting or reordering pages.",
-    );
-  }
-  return row;
 }
 
 /** Atomically drop device_prepared -> device_live on any mutating push (I-4). */
@@ -655,7 +608,7 @@ export async function handOff(
   db: SqlRunner,
   userId: string,
   backupReady: boolean,
-  opts: { target?: "cloud" | "device"; now?: number } = {},
+  opts: { target?: "cloud" | "device"; deviceId?: string; now?: number } = {},
 ): Promise<WriterStatus> {
   const now = opts.now ?? Date.now();
   const target = opts.target ?? "cloud";
@@ -666,6 +619,15 @@ export async function handOff(
     const ls = leaseStateOf(row, now);
     const finishOpenDeviceWindow =
       target === "cloud" && ls === "handoff_open" && returnStateOf(row) === "device_live";
+    if (ls === "cloud_live" && opts.deviceId) {
+      // Another browser takes the cloud lease; the old one's unsynced changes stay behind.
+      await tx.query("UPDATE live_writers SET cloud_device_id = $2, last_seen_at = $3 WHERE user_id = $1", [
+        userId,
+        opts.deviceId,
+        now,
+      ]);
+      return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+    }
     if (ls === "cloud_live" || (ls === "handoff_open" && !finishOpenDeviceWindow)) {
       throw new BadRequest("Hand off is already done.");
     }
@@ -700,13 +662,10 @@ export async function handOff(
              return_state = NULL,
              prepare_reason = NULL,
              prepared_rev = NULL,
-             cloud_undo_log = NULL, cloud_undo_prev = NULL, cloud_undo_after = NULL, cloud_undo_page = NULL,
-             cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
-             cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
-             cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL,
-             last_seen_at = $2
+             last_seen_at = $2,
+             cloud_device_id = $3
          WHERE user_id = $1`,
-        [userId, now],
+        [userId, now, opts.deviceId ?? null],
       );
     }
     return statusFromRow(await loadWriter(tx, userId), backupReady, now);

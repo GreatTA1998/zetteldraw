@@ -23,6 +23,9 @@
 # production
 /build
 
+# Boox engine, compiled by scripts/build-web-engine.sh
+/public/engine/
+
 # misc
 .DS_Store
 *.pem
