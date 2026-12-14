@@ -108,7 +108,11 @@ self.onmessage = (event: MessageEvent<Request>) => {
             ? (await sync(), { ok: true })
             : await call(op, args);
       await storage.topUp();
-      if (!READS.has(op)) schedule(SYNC_AFTER_WRITE_MS);
+      // The last pass's verdict does not cover this write; the next pass sets a fresh one.
+      if (!READS.has(op)) {
+        status.syncError = null;
+        schedule(SYNC_AFTER_WRITE_MS);
+      }
       const reply: Reply = { id, result };
       if (Array.isArray(result.pageIds)) {
         reply.paint = {

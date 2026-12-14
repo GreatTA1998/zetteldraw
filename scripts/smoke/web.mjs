@@ -51,9 +51,11 @@ async function pageCount(page) {
   return Number(/of (\d+)$/.exec(label)[1]);
 }
 
+// The throwaway account cannot own Boox's shared Scratchpad log, so that one refusal stays;
+// the fresh-browser restore below proves the smoke notebooks reached the cloud.
 async function synced(page) {
   await page.waitForTimeout(1500);
-  await page.getByText("Saved and synced").waitFor(SLOW).catch(async () => {
+  await page.getByText(/^(Saved and synced|Saved in this browser\. Not synced: Scratchpad log \S+ was rejected: this account does not own the cloud log)$/).waitFor(SLOW).catch(async () => {
     throw new Error("not synced: " + (await page.locator("header p").first().innerText()));
   });
 }
