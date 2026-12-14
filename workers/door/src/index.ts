@@ -11,9 +11,11 @@ import site from "../../../web/.open-next/worker.js";
 import sync, { type Env as SyncEnv } from "../../sync/src/index";
 import { sessionResponse } from "../../../web/src/lib/session-api";
 import { crossSiteWrite, syncPath } from "./route";
+import { tipPut } from "./tip-put";
 
 export interface Env extends SyncEnv {
   TIP: R2Bucket;
+  TIP_TOKEN?: string;
   ASSETS: Fetcher;
 }
 
@@ -84,6 +86,8 @@ export default {
     if (AAB.has(path)) {
       return serveObject(request, env.TIP, "closed-testing-unsigned.aab", aabHeaders, "The Zetteldraw AAB is unavailable right now (tip object missing).\n");
     }
+    const published = await tipPut(request, env);
+    if (published) return published;
     if (path === "/api/session") {
       return sessionResponse(request, (upstreamPath, init) =>
         sync.fetch(new Request(new URL(upstreamPath, "https://zetteldraw.internal"), init), env, ctx));
