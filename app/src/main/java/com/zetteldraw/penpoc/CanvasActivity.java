@@ -3595,8 +3595,26 @@ public final class CanvasActivity extends Activity {
                 InkCompaction.Report r = ZettelData.repository(this).compact(
                         msg -> settingsProgress(statusLine, generation, msg));
                 int pct = r.before == 0 ? 0 : (int) Math.round(100.0 * (r.before - r.after) / r.before);
-                StringBuilder text = new StringBuilder(getString(R.string.settings_compact_done,
-                        InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct));
+                String pending = null;
+                try {
+                    SyncConfig cfg = SyncConfig.load(this);
+                    SyncEngine.Result up = syncEngine(cfg, ZettelData.repository(this)).pushAndConfirm(
+                            msg -> settingsProgress(statusLine, generation, msg));
+                    if (up.blockedAsNonWriter) {
+                        pending = up.writerBlockMessage == null || up.writerBlockMessage.isEmpty()
+                                ? getString(R.string.settings_not_live_writer) : up.writerBlockMessage;
+                    }
+                } catch (Throwable e) {
+                    Log.w("zd-compact", "back-up failed", e);
+                    LaunchLog.mark("back-up failed: " + e);
+                    pending = e.getMessage() == null ? "try again" : e.getMessage();
+                }
+                String size = pending == null
+                        ? getString(R.string.settings_compact_done,
+                                InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct)
+                        : getString(R.string.settings_compact_pending,
+                                InkCompaction.mb(r.before), InkCompaction.mb(r.after), pct, pending);
+                StringBuilder text = new StringBuilder(size);
                 for (String problem : r.problems) {
                     text.append('\n').append(problem);
                 }

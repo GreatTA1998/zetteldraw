@@ -233,4 +233,4 @@ Then point `implementation` at `files("libs/onyxsdk-pen-1.5.5.aar")` plus the tr
 - `workers/sync/` — live sync door, live-writer lease, web endpoints (Ready ink bytes). `server/migrations` and `server/account-migrations` remain the Postgres schema files.
 - `web/` — Next.js read-only overview + Hand off Settings ceremony.
 - `docs/CORRECTNESS.md` — invariants, concurrency model, tests, non-guarantees, and **Scale** (heap / sync payload / OOM envelope) for the three irreversible bugs.
-- `docs/compact-backup.md` — Settings → Compact: the sidecar / fixed-point / swap gate.
+- `docs/compact-backup.md` — Settings → Compact & back-up: the sidecar / fixed-point / swap gate, then the shared sync push.

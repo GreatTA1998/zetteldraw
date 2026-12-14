@@ -1,6 +1,6 @@
-# Settings → Compact
+# Settings → Compact & back-up
 
-One manual action. For every live notebook log it rewrites the append-only `.zdl` as header + one `APPEND` per live stroke — no erased strokes, no `DELETE`/`TRANSLATE`/`TEAR` history — then swaps the live file only when that rewrite is shorter and still the same ink. It shows `49 MB → 18 MB (63% smaller)`. No upload, no WorkManager, nothing automatic.
+One manual action, Settings → **Compact & back-up**. For every live notebook log it rewrites the append-only `.zdl` as header + one `APPEND` per live stroke, swaps the live file only when that rewrite is shorter and still the same ink, then calls the same push-and-confirm step Prepare transfer uses. It shows `49 MB → 18 MB (63% smaller) · confirmed`, or `pending` with what is still unconfirmed. That step does not seal, release the lease, or change the writer. No WorkManager, nothing automatic.
 
 Code: `data/InkCompaction` (the pass), `InkSheetStore.stageCompacted` / `swapCompactedLog` (the only places that touch live state), `NotebookPaper.writeCompacted` (one encode path; Move/Reorder rewrite via `rewriteLogCompacted`), `CanvasActivity.startCompact` (Settings). Tests: `InkCompactionTest`.
 

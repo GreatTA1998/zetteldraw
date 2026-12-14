@@ -85,7 +85,7 @@ Move / reorder resolve by **page id**; cross-notebook dest rewrite before source
 
 Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
 
-**Compact** (Settings, manual): rewrites each log to header + live strokes in a sidecar and swaps the live `.zdl` only when the sidecar replayed to the same ink, the result is shorter, and the live log still matches the snapshot — otherwise nothing changes. Ends with `before → after (n% smaller)`. Details: [compact-backup.md](./compact-backup.md).
+**Compact & back-up** (Settings, manual): rewrites each log to header + live strokes in a sidecar and swaps the live `.zdl` only when the sidecar replayed to the same ink, the result is shorter, and the live log still matches the snapshot. Then it pushes through the same sync routes Prepare transfer uses, without sealing the hand-off. Ends with `before → after (n% smaller)` and `confirmed` or `pending`. Details: [compact-backup.md](./compact-backup.md).
 
 ---
 

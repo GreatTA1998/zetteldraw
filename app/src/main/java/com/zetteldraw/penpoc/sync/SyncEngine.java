@@ -77,6 +77,8 @@ public final class SyncEngine {
         public String claimStatus = "";
         public String sotLabel = "";
         public long sotSince;
+        /** Live logs whose cloud head does not yet match this device. Empty when confirmed. */
+        public final List<String> pending = new ArrayList<>();
     }
 
     public Result run() throws IOException {
@@ -195,6 +197,20 @@ public final class SyncEngine {
      */
     public Result prepareTransfer(Consumer<String> onProgress,
                                   java.util.function.BooleanSupplier cancelled) throws IOException {
+        return pushLiveLibrary(onProgress, cancelled, true);
+    }
+
+    /**
+     * Push every live log through the existing sync routes and wait until
+     * {@code GET /sync/log-heads} matches. Does not seal, pull, or change the writer.
+     */
+    public Result pushAndConfirm(Consumer<String> onProgress) throws IOException {
+        return pushLiveLibrary(onProgress, () -> false, false);
+    }
+
+    private Result pushLiveLibrary(Consumer<String> onProgress,
+                                   java.util.function.BooleanSupplier cancelled,
+                                   boolean seal) throws IOException {
         GATE.lock();
         progress = onProgress;
         prepareCancelled = cancelled;
@@ -253,7 +269,13 @@ public final class SyncEngine {
 
                 checkPrepareCancelled();
                 emit(onProgress, "Confirming backup…");
-                sealWithSingleRecovery(manifest, onProgress);
+                confirmHeads(result);
+                if (!result.pending.isEmpty()) {
+                    throw new IOException(unfinishedPrepare("the cloud copy does not match"));
+                }
+                if (seal) {
+                    sealWithSingleRecovery(manifest, onProgress);
+                }
                 store.markSynced(clock.getAsLong());
                 return result;
             } finally {
@@ -265,6 +287,16 @@ public final class SyncEngine {
             prepareCancelled = null;
             prepareDeadlineMs = 0L;
             GATE.unlock();
+        }
+    }
+
+    private void confirmHeads(Result result) throws IOException {
+        Map<String, CloudHead> heads = fetchLogHeads();
+        for (SyncStore.LiveLogEntry entry : store.localLiveLogs()) {
+            CloudHead head = heads.get(entry.id());
+            if (head == null || !entry.inkHash().equals(head.hash) || entry.inkBytes() != head.bytes) {
+                result.pending.add(entry.label());
+            }
         }
     }
 

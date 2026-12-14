@@ -309,6 +309,55 @@ public class PrepareDrainTest {
     }
 
     @Test
+    public void backUpPushesAndConfirmsWithoutSealing() throws Exception {
+        AtomicInteger seals = new AtomicInteger();
+        AtomicInteger claims = new AtomicInteger();
+        server = new TinyHttp((path, body) -> {
+            if (path.startsWith("/sync/claim-writer")) {
+                claims.incrementAndGet();
+                return "{\"ok\":true,\"status\":\"already\"}";
+            }
+            if (path.startsWith("/sync/push")) {
+                return applied(body);
+            }
+            if (path.startsWith("/sync/prepare-transfer")) {
+                seals.incrementAndGet();
+                return "{\"ok\":true}";
+            }
+            return route(path);
+        });
+        SyncEngine.Result r = engine().pushAndConfirm(line -> {});
+        assertTrue(r.pending.toString(), r.pending.isEmpty());
+        assertEquals(0, device.repo.outboxSize());
+        assertEquals("back-up does not seal the hand-off", 0, seals.get());
+        assertEquals(1, claims.get());
+        assertTrue("push-only: back-up does not pull", pulls.get() == 0);
+    }
+
+    @Test
+    public void backUpReportsPendingWhenThePushDoesNotClear() throws Exception {
+        AtomicInteger seals = new AtomicInteger();
+        server = new TinyHttp((path, body) -> {
+            if (path.startsWith("/sync/push")) {
+                return "{\"results\":[]}";
+            }
+            if (path.startsWith("/sync/prepare-transfer")) {
+                seals.incrementAndGet();
+                return "{\"ok\":true}";
+            }
+            return route(path);
+        });
+        try {
+            engine().pushAndConfirm(line -> {});
+            fail("expected pending push");
+        } catch (IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("did not finish"));
+        }
+        assertEquals(0, seals.get());
+        assertTrue(device.repo.outboxSize() > 0);
+    }
+
+    @Test
     public void cancelBeforeSealDoesNotCallPrepareTransfer() throws Exception {
         AtomicInteger seals = new AtomicInteger();
         AtomicBoolean cancel = new AtomicBoolean(false);
@@ -349,7 +398,7 @@ public class PrepareDrainTest {
                 config, device.clock::get);
     }
 
-    private static String route(String path) {
+    private String route(String path) {
         if (path.startsWith("/healthz")) {
             return "{\"ok\":true,\"schema_version\":" + ZettelDatabase.SCHEMA_VERSION + "}";
         }
@@ -363,8 +412,21 @@ public class PrepareDrainTest {
             return "{\"cursor\":1,\"has_more\":false,\"notebooks\":[],\"boards\":[],"
                     + "\"logs\":[],\"links\":[],\"blobs\":{}}";
         }
-        if (path.startsWith("/sync/blob") || path.startsWith("/sync/diag")
-                || path.startsWith("/sync/log-heads")) {
+        if (path.startsWith("/sync/log-heads")) {
+            try {
+                JSONArray arr = new JSONArray();
+                for (SyncStore.LiveLogEntry entry : device.repo.localLiveLogs()) {
+                    arr.put(new JSONObject()
+                            .put("id", entry.id())
+                            .put("ink_hash", entry.inkHash())
+                            .put("ink_bytes", entry.inkBytes()));
+                }
+                return new JSONObject().put("logs", arr).toString();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+        if (path.startsWith("/sync/blob") || path.startsWith("/sync/diag")) {
             return "{\"ok\":true,\"logs\":[]}";
         }
         return "{\"ok\":true}";

@@ -72,9 +72,12 @@ public class ClaimExplicitTest {
                 "resume stray run",
                 "restore run",
                 "Prepare transfer",
+                "Compact back-up",
         };
         for (String trigger : automatic) {
-            SyncEngine.Result r = trigger.startsWith("Prepare")
+            SyncEngine.Result r = "Compact back-up".equals(trigger)
+                    ? engine().pushAndConfirm(line -> {})
+                    : trigger.startsWith("Prepare")
                     ? engine().prepareTransfer(line -> {}, () -> false)
                     : engine().run();
             assertTrue(trigger, r.blockedAsNonWriter);
