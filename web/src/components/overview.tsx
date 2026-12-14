@@ -1,16 +1,16 @@
 "use client";
 
 import { AlertCircle, Grid2x2, Grid3x3, Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { NotebookMenu, type MenuMode } from "@/components/notebook-menu";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
-import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, rememberPaper, restorePaper, undoPendingDelete, type PageInk } from "@/lib/engine";
+import { acceptPush, appendStroke, commitPendingDelete, deletePage, emptyLog, forgetNotebook, heldPaper, lastNotebook, movePageToNotebook, noteNotebookHash, notebookHash, paperPages, placePageBefore, undoPendingDelete, watchPaper } from "@/lib/engine";
 import { busy, movedPagesToast, type WriteOp } from "@/lib/write-queue";
 import { beginPaper, forgetNotebookPaper, forgetPaper } from "@/components/page-ink-canvas";
-import { holdLibrary, loadLibrary, loadPages, prefetchInk } from "@/lib/pages";
+import { enginePages, holdLibrary, loadLibrary, loadPages, logRev, noteLogRev, readyLog } from "@/lib/pages";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -23,7 +23,6 @@ import {
   SCRATCHPAD,
   type BackupStatus,
   type Notebook,
-  type Page,
   type PageLink,
   type WriterStatus,
 } from "@/lib/api";
@@ -33,7 +32,20 @@ const MAX_COLUMNS = 16;
 const REFRESH_MS = 30_000;
 
 type NotebooksResponse = { notebooks: Notebook[] };
-type PagesResponse = { notebook_id: string; rev: number; ink_hash: string; ink_bytes: number; pages: Page[] };
+type Queued = WriteOp & { bytes?: Uint8Array; dest?: Uint8Array; from?: string; hash?: string; rev?: number; destHash?: string; destRev?: number };
+
+async function sha256(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", copy))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function readable(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : "";
+  const line = raw.split("\n")[0].replace(/^Error:\s*/, "").trim();
+  if (!line || /\bat\b|worker\.js|onmessage/.test(line)) return fallback;
+  return line;
+}
 
 function usePersistent<T>(key: string, initial: T): [T, (v: T) => void] {
   const [value, setValue] = useState<T>(() => {
@@ -68,13 +80,6 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
     void fetcher<NotebooksResponse>(api.notebooksKey)
       .then((data) => mutate(api.notebooksKey, data, { revalidate: false }))
       .catch(() => {});
-    let id = SCRATCHPAD;
-    try {
-      const raw = window.localStorage.getItem("zd.notebook");
-      if (raw) id = JSON.parse(raw) as string;
-    } catch {}
-    prefetchInk(id);
-    void restorePaper(id);
   }, [mutate]);
 
   if (session.error) {
@@ -123,7 +128,14 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
 }
 
 function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void; canSignOut?: boolean }) {
-  const [selectedId, setSelectedId] = usePersistent<string>("zd.notebook", SCRATCHPAD);
+  const ink = useSyncExternalStore(watchPaper, heldPaper, () => null);
+  const openId = ink?.notebookId || "";
+  const pages = ink ? enginePages(ink) : undefined;
+  if (ink && typeof document !== "undefined") {
+    document.documentElement.dataset.paperDigest = ink.digest;
+    document.documentElement.dataset.paperPages = String(ink.pageIds.length);
+    document.documentElement.dataset.paperNotebook = openId;
+  }
   const [columns, setColumns] = usePersistent<number>("zd.columns", 8);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -134,16 +146,13 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     return () => mq.removeEventListener("change", sync);
   }, []);
   const shownColumns = narrow ? Math.min(columns, 2) : columns;
-  /** Open by index in the current notebook, or by page id while a notebook switch settles. */
-  const [viewerTarget, setViewerTarget] = useState<
-    { kind: "index"; index: number } | { kind: "page"; pageId: string } | null
-  >(null);
-
+  const [viewerTarget, setViewerTarget] = useState<{ kind: "index"; index: number } | { kind: "page"; pageId: string } | null>(null);
   const writing = useRef(false);
   const [writeBusy, setWriteBusy] = useState(false);
-  const writeGen = useRef(0);
-  const { mutate } = useSWRConfig();
-  const queue = useRef<(WriteOp & { bytes?: Uint8Array; dest?: Uint8Array; from?: string; hash?: string; rev?: number; destHash?: string; destRev?: number; undone?: boolean })[]>([]);
+  const [opening, setOpening] = useState(true);
+  const [openError, setOpenError] = useState<unknown>(null);
+  const openGen = useRef(0);
+  const queue = useRef<Queued[]>([]);
   const draining = useRef(false);
   const holdDelete = useRef(0);
   const refreshMs = viewerTarget !== null || writeBusy ? 0 : REFRESH_MS;
@@ -153,84 +162,52 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     errorRetryCount: 0,
   });
   const notebooks = notebooksRes.data?.notebooks;
-  const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
-  const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
-  const enrichingLinks = useRef(false);
-  const pagesRes = useSWR<PagesResponse>(
-    pagesKey,
-    async (key: string) => {
-      const id = key.slice("/api/zd/notebooks/".length, key.indexOf("/pages"));
-      return loadPages(id, false, true, selected);
-    },
-    {
-    refreshInterval: refreshMs,
-    keepPreviousData: true,
-    errorRetryCount: 0,
-    onSuccess: (data) => {
-      if (!selected || data.notebook_id !== selected.id) return;
-      if (writing.current || queue.current.length) return;
-      if (enrichingLinks.current) {
-        enrichingLinks.current = false;
-        return;
-      }
-      enrichingLinks.current = true;
-      const started = writeGen.current;
-      void loadPages(data.notebook_id, true)
-        .then((full) => {
-          if (started !== writeGen.current || writing.current || queue.current.length) {
-            enrichingLinks.current = false;
-            return;
-          }
-          void mutate(`${api.pagesKey(full.notebook_id)}?links=0`, full, { revalidate: false });
-        })
-        .catch(() => {
-          enrichingLinks.current = false;
-        });
-    },
-  });
-  const [cached, setCached] = useState<{ id: string; hash: string; ink: PageInk } | null>(null);
+  const notebooksRef = useRef(notebooks);
+  notebooksRef.current = notebooks;
+  const selected = notebooks?.find((n) => n.id === openId);
+  const switchTo = useCallback((id: string, quiet = false) => {
+    const gen = ++openGen.current;
+    setOpenError(null);
+    setOpening(true);
+    void loadPages(id, true, true, notebooksRef.current?.find((notebook) => notebook.id === id)).catch(async (err) => {
+      if (gen !== openGen.current) return;
+      if (err instanceof Error && err.message === "Notebook open cancelled") return;
+      await paperPages().catch(() => {});
+      if (gen !== openGen.current) return;
+      setOpenError(heldPaper() ? null : err);
+      if (!quiet || !heldPaper()) toast.error(readable(err, "Could not open that notebook."));
+    }).finally(() => {
+      if (gen === openGen.current) setOpening(false);
+    });
+  }, []);
   useEffect(() => {
     let stop = false;
-    void restorePaper(selectedId).then((ink) => {
-      if (stop || !ink) return;
-      setCached({ id: selectedId, hash: ink.digest, ink });
+    void lastNotebook().then((id) => {
+      if (!stop) switchTo(id);
     });
-    return () => {
-      stop = true;
-    };
-  }, [selectedId]);
-  const freshPages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
-  const pages = freshPages ?? (cached?.id === selectedId
-    ? cached.ink.pageIds.map((id, index) => ({
-        id,
-        notebook_id: selectedId === SCRATCHPAD ? null : selectedId,
-        position: String(index).padStart(10, "0"),
-        ink_hash: cached.hash,
-        ink_bytes: 0,
-        created_at: 0,
-        updated_at: 0,
-        rev: 0,
-        links: [],
-      }))
-    : undefined);
+    return () => { stop = true; };
+  }, [switchTo]);
   useEffect(() => {
-    if (!selected?.id || !pagesRes.data || pagesRes.data.notebook_id === selected.id || pagesRes.isValidating) return;
-    void pagesRes.mutate();
-  }, [selected?.id, pagesRes.data, pagesRes.isValidating, pagesRes.mutate]);
-  const paperUrl = selected
-    ? `/web/notebooks/${selected.id}/ink?v=${pages?.[0]?.rev ?? selected.rev ?? ""}`
-    : pages
-      ? `/web/notebooks/${selectedId}/ink?v=cache`
-      : null;
+    if (!notebooks?.length || !openId || notebooks.some((notebook) => notebook.id === openId)) return;
+    switchTo(notebooks.find((notebook) => notebook.kind === "scratchpad")?.id ?? notebooks[0].id);
+  }, [notebooks, openId, switchTo]);
+  useEffect(() => {
+    if (!refreshMs || !openId) return;
+    const timer = window.setInterval(() => {
+      if (!writing.current && !queue.current.length) switchTo(openId, true);
+    }, refreshMs);
+    return () => window.clearInterval(timer);
+  }, [refreshMs, openId, switchTo]);
+  const paperUrl = openId ? `/web/notebooks/${openId}/ink?v=${logRev(openId)}-${ink?.pageIds.length ?? 0}` : null;
   const [backupReady, setBackupReady] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setBackupReady(true), 0);
     return () => window.clearTimeout(t);
   }, []);
   useEffect(() => {
-    if (!notebooks?.length || !selected?.id || !pages) return;
-    void loadLibrary(notebooks.map((notebook) => notebook.id), selected.id).catch(() => {});
-  }, [notebooks, selected?.id, pages]);
+    if (!notebooks?.length || !openId || !pages) return;
+    void loadLibrary(notebooks.map((notebook) => notebook.id), openId).catch(() => {});
+  }, [notebooks, openId, pages?.length]);
   const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: refreshMs,
     keepPreviousData: true,
@@ -245,27 +222,16 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   const cloudWriter = writerRes.data?.state === "cloud_live";
   const [menu, setMenu] = useState<MenuMode | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
-
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
-    if (viewerTarget.kind === "index") {
-      return viewerTarget.index >= 0 && viewerTarget.index < pages.length ? viewerTarget.index : null;
-    }
+    if (viewerTarget.kind === "index") return viewerTarget.index >= 0 && viewerTarget.index < pages.length ? viewerTarget.index : null;
     const i = pages.findIndex((p) => p.id === viewerTarget.pageId);
     return i >= 0 ? i : null;
   }, [viewerTarget, pages]);
-
-  const unauthorized = [notebooksRes.error, pagesRes.error, backupRes.error].some(
-    (e) => e instanceof ApiError && e.status === 401,
-  );
-  const openCancelled = pagesRes.error instanceof Error && pagesRes.error.message === "Notebook open cancelled";
+  const unauthorized = [notebooksRes.error, openError, backupRes.error].some((e) => e instanceof ApiError && e.status === 401);
   useEffect(() => {
     if (unauthorized) onSignedOut();
   }, [unauthorized, onSignedOut]);
-  useEffect(() => {
-    if (openCancelled && selected?.id && !pagesRes.isValidating) void pagesRes.mutate();
-  }, [openCancelled, selected?.id, pagesRes.isValidating, pagesRes.mutate]);
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -276,23 +242,22 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [columns, setColumns, viewerIndex]);
-
-  const select = useCallback(
-    (id: string) => {
-      beginPaper();
-      setSelectedId(id);
-      setViewerTarget(null);
-      void mutate(`${api.pagesKey(id)}?links=0`);
-    },
-    [mutate, setSelectedId],
-  );
-
-  const openAt = useCallback((index: number) => {
-    setViewerTarget({ kind: "index", index });
-  }, []);
+  const select = useCallback((id: string) => {
+    beginPaper();
+    setViewerTarget(null);
+    switchTo(id);
+  }, [switchTo]);
+  const openAt = useCallback((index: number) => setViewerTarget({ kind: "index", index }), []);
 
   function beginWrite(): boolean {
-    if (writing.current || !selected) return false;
+    if (!heldPaper()?.notebookId) {
+      toast.error("No notebook is open.");
+      return false;
+    }
+    if (writing.current) {
+      toast.error("Still saving. Try again.");
+      return false;
+    }
     writing.current = true;
     setWriteBusy(true);
     return true;
@@ -305,13 +270,14 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     if (queue.current.length) void drain();
   }
 
-  async function showResident(notebookId: string) {
-    const log = await loadPages(notebookId, false, notebookId === selected?.id);
+  async function refreshOpen(notebookId: string, rev?: number, hash?: string) {
+    const inkNow = await paperPages();
     forgetNotebookPaper(notebookId);
-    void mutate(`${api.pagesKey(notebookId)}?links=0`, log, { revalidate: false });
+    if (rev != null) noteLogRev(notebookId, rev);
+    if (hash && inkNow.notebookId === notebookId) noteNotebookHash(hash);
   }
 
-  async function send(op: (typeof queue.current)[number]) {
+  async function send(op: Queued) {
     const writer = await fetcher<WriterStatus>(api.writerKey);
     const decision = acceptPush({
       lease: writer.state === "cloud_live" ? "cloud" : "device",
@@ -320,14 +286,15 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     });
     if (!decision.ok) throw new ApiError(409, decision.reason);
     if (!op.bytes || op.hash == null || op.rev == null) throw new ApiError(500, "Edit did not rewrite the log.");
-    if (op.kind === "delete") {
-      await api.commitLog(op.notebookId, op.bytes, op.hash, op.rev, op.page.id);
-    } else if (op.kind === "move") {
+    if (op.kind === "move") {
       if (!op.dest || !op.from || op.destHash == null || op.destRev == null) throw new ApiError(500, "Move did not rewrite the destination.");
-      await api.commitMove(op.from, op.to, op.bytes, op.dest, op.hash, op.rev, op.destHash, op.destRev);
-    } else {
-      await api.commitLog(op.notebookId, op.bytes, op.hash, op.rev);
+      const saved = await api.commitMove(op.from, op.to, op.bytes, op.dest, op.hash, op.rev, op.destHash, op.destRev);
+      await refreshOpen(op.from, saved.source_rev, await sha256(op.bytes));
+      await refreshOpen(op.to, saved.dest_rev, await sha256(op.dest));
+      return;
     }
+    const saved = await api.commitLog(op.notebookId, op.bytes, op.hash, op.rev, op.kind === "delete" ? op.page.id : undefined);
+    await refreshOpen(op.notebookId, saved.rev, saved.ink_hash);
   }
 
   async function drain() {
@@ -346,11 +313,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           try {
             await send(op);
             queue.current = queue.current.slice(1);
-            if (op.kind === "delete") await import("@/lib/engine").then((engine) => engine.commitPendingDelete());
-            if (op.kind === "move") {
-              forgetNotebook(op.from!);
-              forgetNotebook(op.to);
-            } else if ("notebookId" in op) forgetNotebook(op.notebookId);
+            if (op.kind === "delete") await commitPendingDelete();
             if (op.kind === "move") {
               moved += 1;
               movedTo = op.to;
@@ -365,23 +328,20 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
             const dropped = queue.current.length;
             queue.current = [];
             holdLibrary(false);
+            noteNotebookHash("");
             if (op.kind === "move") {
               forgetNotebook(op.from!);
               forgetNotebook(op.to);
             } else if ("notebookId" in op) forgetNotebook(op.notebookId);
-            void pagesRes.mutate();
-            const message = err instanceof Error ? err.message : "Edit failed";
+            switchTo(heldPaper()?.notebookId || SCRATCHPAD, true);
+            const message = readable(err, "Edit failed");
             toast.error(dropped > 1 ? `${message} Later edits on that notebook were undone.` : message);
             break;
           }
         }
       }
-      if (moved > 0 && movedTo) {
-        void mutate((key) => typeof key === "string" && key.includes("/pages"));
-        void notebooksRes.mutate();
-      }
+      if (moved > 0 && movedTo) void notebooksRes.mutate();
     } finally {
-      writeGen.current += 1;
       draining.current = false;
       writing.current = false;
       setWriteBusy(queue.current.length > 0);
@@ -390,8 +350,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }
 
   function enqueue(op: WriteOp) {
-    const held = queue.current[0];
-    if (held?.kind === "delete" && queue.current.length === 1 && !draining.current) {
+    if (queue.current[0]?.kind === "delete" && queue.current.length === 1 && !draining.current) {
       window.clearTimeout(holdDelete.current);
       void drain().then(() => enqueue(op));
       return;
@@ -404,7 +363,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           const now = await loadPages(op.notebookId, false, false);
           const bytes = await deletePage(op.page.id);
           queue.current = [{ ...op, bytes, hash: now.ink_hash, rev: now.rev }];
-          await showResident(op.notebookId);
+          await refreshOpen(op.notebookId);
           toast("Deleted. Sync to apply.", {
             duration: 5000,
             action: {
@@ -414,7 +373,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                 if (held?.kind !== "delete" || held.page.id !== op.page.id || draining.current) return;
                 window.clearTimeout(holdDelete.current);
                 queue.current = [];
-                void undoPendingDelete().then(() => showResident(held.notebookId)).catch((err) => toast.error(err instanceof Error ? err.message : "Undo failed"));
+                void undoPendingDelete().then(() => refreshOpen(held.notebookId)).catch((err) => toast.error(readable(err, "Undo failed")));
                 holdLibrary(false);
                 setWriteBusy(false);
               },
@@ -424,24 +383,31 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           return;
         }
         if (op.kind === "move") {
-          const fromLog = await loadPages(selected?.id ?? "", false, false);
-          const destLog = await loadPages(op.to, false, false);
+          const open = await paperPages();
+          if (open.notebookId !== op.from) throw new Error("Move failed: the open notebook changed.");
+          if (!open.pageIds.includes(op.pageId)) throw new Error("Move failed: that page is not in the open notebook.");
+          const fromLog = await loadPages(op.from, false, false);
+          const destLog = await readyLog(op.to);
           const moved = await movePageToNotebook(op.pageId, op.to);
+          const after = await paperPages();
+          if (after.notebookId !== op.from || after.pageIds.includes(op.pageId)) throw new Error("Move failed: the page is still in this notebook.");
           queue.current = [{ ...op, bytes: moved.bytes, dest: moved.dest, from: fromLog.notebook_id, hash: fromLog.ink_hash, rev: fromLog.rev, destHash: destLog.ink_hash, destRev: destLog.rev }];
-          await showResident(fromLog.notebook_id);
-          await showResident(op.to);
+          toast(`${movedPagesToast(1, notebooks?.find((n) => n.id === op.to)?.title ?? "notebook")}. Sync to apply.`);
           void drain();
           return;
         }
         const now = await loadPages(op.notebookId, false, false);
         const placed = await placePageBefore(op.pageId, op.beforeId, op.notebookId);
         queue.current = [{ ...op, bytes: placed.bytes, hash: now.ink_hash, rev: now.rev }];
-        await showResident(op.notebookId);
+        await refreshOpen(op.notebookId);
         void drain();
       } catch (err) {
         holdLibrary(false);
         setWriteBusy(false);
-        toast.error(err instanceof Error ? err.message : "Edit failed");
+        noteNotebookHash("");
+        toast.error(readable(err, "Edit failed"));
+        const id = heldPaper()?.notebookId;
+        if (id) switchTo(id, true);
       }
     })();
   }
@@ -466,50 +432,44 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   function notebookWrite(run: () => Promise<void>, fail: string) {
     if (!beginWrite()) return;
     setMenu(null);
-    void run()
-      .then(() => notebooksRes.mutate())
-      .catch((err) => toast.error(err instanceof Error ? err.message : fail))
-      .finally(endWrite);
+    void run().then(() => notebooksRes.mutate()).catch((err) => toast.error(readable(err, fail))).finally(endWrite);
   }
 
   const refreshAll = useCallback(() => {
     if (writing.current) return;
     notebooksRes.mutate();
-    pagesRes.mutate();
+    const id = heldPaper()?.notebookId;
+    if (id) switchTo(id);
     backupRes.mutate();
     writerRes.mutate();
-  }, [notebooksRes, pagesRes, backupRes, writerRes]);
+  }, [notebooksRes, switchTo, backupRes, writerRes]);
 
   async function signOut() {
     await api.signOut().catch(() => {});
     onSignedOut();
   }
 
-  const followLink = useCallback(
-    (link: PageLink) => {
-      const targetNotebook = link.other_notebook_id;
-      if (selected?.id === targetNotebook && pages) {
-        const i = pages.findIndex((p) => p.id === link.other_id);
-        if (i >= 0) {
-          setViewerTarget({ kind: "index", index: i });
-          return;
-        }
+  const followLink = useCallback((link: PageLink) => {
+    if (heldPaper()?.notebookId === link.other_notebook_id && pages) {
+      const i = pages.findIndex((p) => p.id === link.other_id);
+      if (i >= 0) {
+        setViewerTarget({ kind: "index", index: i });
+        return;
       }
-      select(targetNotebook);
-      setViewerTarget({ kind: "page", pageId: link.other_id });
-    },
-    [pages, select, selected?.id],
-  );
+    }
+    select(link.other_notebook_id);
+    setViewerTarget({ kind: "page", pageId: link.other_id });
+  }, [pages, select]);
 
   const libraryEmpty = !(pages && pages.length > 0) && notebooks !== undefined && notebooks.every((n) => n.page_count === 0);
-  const refreshing = notebooksRes.isValidating || pagesRes.isValidating;
+  const refreshing = notebooksRes.isValidating || opening;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <NotebookNav
         notebooks={notebooks}
         loadFailed={Boolean(notebooksRes.error && !notebooks)}
-        selectedId={selected?.id}
+        selectedId={openId || undefined}
         onSignOut={canSignOut ? signOut : undefined}
         onMenu={() => setMenu({ kind: "browse" })}
       />
@@ -549,13 +509,13 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         <div className="flex-1 overflow-y-auto bg-muted/40 p-2 sm:p-3">
           {notebooksRes.error && !unauthorized ? (
             <LoadError error={notebooksRes.error} onRetry={() => refreshAll()} />
-          ) : pagesRes.error && !unauthorized && !openCancelled ? (
+          ) : openError && !pages && !unauthorized ? (
             <LoadError
-              error={pagesRes.error}
+              error={openError}
               onRetry={() => {
                 beginPaper();
                 if (paperUrl) forgetPaper(paperUrl);
-                void pagesRes.mutate();
+                switchTo(heldPaper()?.notebookId || SCRATCHPAD);
               }}
             />
           ) : !pages ? (
@@ -565,7 +525,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           ) : pages.length === 0 ? (
             <EmptyNotebook title={selected?.title ?? "this notebook"} />
           ) : (
-            <div className="grid" style={gridStyle(shownColumns)}>
+            <div key={openId} className="grid" style={gridStyle(shownColumns)}>
               {pages.map((page, i) => (
                 <PageCard
                   key={page.id}
@@ -579,8 +539,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                   onDelete={
                     cloudWriter
                       ? () => {
-                          if (!selected) return;
-                          enqueue({ kind: "delete", page, notebookId: selected.id });
+                          if (!openId) return;
+                          enqueue({ kind: "delete", page, notebookId: openId });
                         }
                       : undefined
                   }
@@ -600,8 +560,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
                           if (dragId.current === overId) return;
                           const moved = dragId.current;
                           dragId.current = null;
-                          if (!selected || moved === overId) return;
-                          enqueue({ kind: "reorder", notebookId: selected.id, pageId: moved, beforeId: overId });
+                          if (!openId || moved === overId) return;
+                          enqueue({ kind: "reorder", notebookId: openId, pageId: moved, beforeId: overId });
                         }
                       : undefined
                   }
@@ -615,7 +575,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       <NotebookMenu
         mode={menu}
         notebooks={notebooks ?? []}
-        selectedId={selected?.id}
+        selectedId={openId || undefined}
         highlightId={createdId}
         writable={cloudWriter}
         onClose={() => {
@@ -628,14 +588,19 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           setMenu(null);
           setCreatedId(null);
         }}
-        onMove={(_pageId, notebookId) => {
+        onMove={(pageId, notebookId) => {
           setMenu(null);
           setCreatedId(null);
-          if (notebookId === createdId) select(notebookId);
-          void loadPages(notebookId, false, false).then(() => {
-            enqueue({ kind: "move", pageId: _pageId, to: notebookId });
-            toast(`${movedPagesToast(1, notebooks?.find((n) => n.id === notebookId)?.title ?? "notebook")}. Sync to apply.`);
-          }).catch((err) => toast.error(err instanceof Error ? err.message : "Move failed"));
+          const from = heldPaper()?.notebookId;
+          if (!from) {
+            toast.error("Move failed: no notebook is open.");
+            return;
+          }
+          if (notebookId === from) {
+            toast.error("Move failed: that page is already in this notebook.");
+            return;
+          }
+          enqueue({ kind: "move", pageId, from, to: notebookId });
         }}
         onPlace={(notebookId, parentId, beforeId) =>
           notebookWrite(async () => {
@@ -644,13 +609,10 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           }, "Place failed")
         }
         onCreate={(title, parentId, movePageId) => {
-          if (!beginWrite()) {
-            toast.error("Still saving. Try again.");
-            return;
-          }
+          if (!beginWrite()) return;
           void (async () => {
             try {
-              const scratch = await paperPages(SCRATCHPAD).catch(() => null);
+              const scratch = await paperPages().catch(() => null);
               const height = scratch?.sliceHeight ?? 1420;
               const log = await emptyLog(scratch?.pageWidth ?? 1264, height);
               const created = await api.createNotebook(title, parentId, log, height);
@@ -659,7 +621,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
               setCreatedId(created.notebook_id);
               if (!movePageId) select(created.notebook_id);
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Create failed");
+              toast.error(readable(err, "Create failed"));
             } finally {
               endWrite();
             }
@@ -674,26 +636,30 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         onArchive={(notebookId, archived) =>
           notebookWrite(async () => {
             await api.archiveNotebook(notebookId, archived);
-            if (archived && selectedId === notebookId) select(SCRATCHPAD);
+            if (archived && openId === notebookId) select(SCRATCHPAD);
             toast(archived ? "Notebook archived" : "Notebook unarchived");
           }, "Archive failed")
         }
         onDelete={(notebookId) =>
           notebookWrite(async () => {
             const doomed = await loadPages(notebookId, false, false);
+            let dest = await readyLog(SCRATCHPAD);
+            let hash = doomed.ink_hash;
+            let rev = doomed.rev;
             for (const page of doomed.pages) {
-              const from = await loadPages(notebookId, false, false);
-              const scratch = await loadPages(SCRATCHPAD, false, false);
               const moved = await movePageToNotebook(page.id, SCRATCHPAD);
-              await api.commitMove(notebookId, SCRATCHPAD, moved.bytes, moved.dest, from.ink_hash, from.rev, scratch.ink_hash, scratch.rev);
+              const saved = await api.commitMove(notebookId, SCRATCHPAD, moved.bytes, moved.dest, hash, rev, dest.ink_hash, dest.rev);
+              hash = await sha256(moved.bytes);
+              rev = saved.source_rev;
+              dest = { ...dest, ink_hash: await sha256(moved.dest), rev: saved.dest_rev };
               forgetNotebook(notebookId);
               forgetNotebook(SCRATCHPAD);
             }
-            const left = await loadPages(notebookId, false, false);
-            if (left.pages.length > 0) throw new ApiError(409, "Delete refused: pages were not returned to Scratchpad.");
-            const deleted = await api.deleteNotebook(notebookId, left.ink_hash);
-            if (selectedId === notebookId) select(SCRATCHPAD);
-            else void pagesRes.mutate();
+            const left = await paperPages();
+            if (left.notebookId !== notebookId || left.pageIds.length > 0) throw new ApiError(409, "Delete refused: pages were not returned to Scratchpad.");
+            const deleted = await api.deleteNotebook(notebookId, hash);
+            noteLogRev(SCRATCHPAD, dest.rev);
+            select(SCRATCHPAD);
             toast(deleted.moved ? `Notebook deleted. ${deleted.moved} page${deleted.moved === 1 ? "" : "s"} moved to Scratchpad` : "Notebook deleted");
           }, "Delete failed")
         }
@@ -704,27 +670,28 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         index={viewerIndex}
         notebookTitle={selected?.title ?? ""}
         inkUrl={paperUrl}
-        canDraw={cloudWriter && !writeBusy && pagesRes.data?.notebook_id === selected?.id}
+        canDraw={cloudWriter && !writeBusy && !!openId}
         onStroke={(pageId, stroke) => {
-          const log = pagesRes.data;
-          if (!selected || !log || log.notebook_id !== selected.id) return;
+          const notebookId = heldPaper()?.notebookId;
+          if (!notebookId) return;
           if (!beginWrite()) return;
+          const baseRev = logRev(notebookId);
+          const baseHash = notebookHash();
           void (async () => {
             try {
               const writer = await fetcher<WriterStatus>(api.writerKey);
               const decision = acceptPush({
                 lease: writer.state === "cloud_live" ? "cloud" : "device",
-                baseRev: log.rev,
-                currentRev: log.rev,
+                baseRev,
+                currentRev: baseRev,
               });
               if (!decision.ok) throw new ApiError(409, decision.reason);
-              const next = await appendStroke(selected.id, pageId, crypto.randomUUID(), stroke.xy, stroke.pressure);
-              const saved = await api.commitLog(selected.id, next.bytes, log.ink_hash, log.rev);
-              rememberPaper(selected.id, saved.ink_hash, next.ink);
-              await showResident(selected.id);
+              const next = await appendStroke(notebookId, pageId, crypto.randomUUID(), stroke.xy, stroke.pressure);
+              const saved = await api.commitLog(notebookId, next.bytes, baseHash, baseRev);
+              await refreshOpen(notebookId, saved.rev, saved.ink_hash);
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Stroke failed");
-              await showResident(selected.id).catch(() => {});
+              toast.error(readable(err, "Stroke failed"));
+              await paperPages().catch(() => {});
             } finally {
               endWrite();
             }
@@ -760,7 +727,7 @@ function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) 
       <AlertCircle />
       <AlertTitle>Couldn&apos;t load the library</AlertTitle>
       <AlertDescription>
-        <p>{error instanceof Error ? error.message.split("\n")[0] : "Something went wrong."}</p>
+        <p>{readable(error, "Something went wrong.")}</p>
         <Button variant="outline" size="sm" className="mt-2" onClick={onRetry}>
           Try again
         </Button>

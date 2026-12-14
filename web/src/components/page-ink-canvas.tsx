@@ -35,10 +35,13 @@ export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<
   let job = paperCache.get(inkUrl);
   if (!job) {
     const id = inkUrl.split("/notebooks/")[1]?.split("/")[0] ?? "";
-    job = paperPages(id).catch(async (err) => {
-      if (!(err instanceof Error) || !err.message.includes("not Ready")) throw err;
+    job = paperPages().catch(async (err) => {
+      if (!(err instanceof Error) || !err.message.includes("No notebook is open")) throw err;
       await loadPages(id, false, false);
-      return paperPages(id);
+      return paperPages();
+    }).then((ink) => {
+      if (ink.notebookId !== id) throw new Error("That notebook is not open.");
+      return ink;
     }).catch((err) => {
       paperCache.delete(inkUrl);
       throw err;
@@ -139,11 +142,12 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
         ctx.restore();
         setStatus(strokes === 0 ? "blank" : "ready");
       })
-      .catch((err) => {
-        if (cancelled) return;
-        setStatus("error");
-        setMessage(err instanceof Error ? err.message : "Ink failed");
-      });
+    .catch((err) => {
+      if (cancelled || (err instanceof Error && err.message === "Notebook open cancelled")) return;
+      const line = err instanceof Error ? err.message.split("\n")[0] : "";
+      setStatus("error");
+      setMessage(!line || /\bat\b|worker\.js|onmessage/.test(line) ? "Ink failed" : line);
+    });
     return () => {
       cancelled = true;
     };

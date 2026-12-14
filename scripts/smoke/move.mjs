@@ -117,6 +117,7 @@ try {
   if (before.source.ids.length < 1) throw new Error("source notebook has no page to move");
   const pageId = before.source.ids[0];
   const strokes = Number(paper(["strokes", before.source.file, pageId]));
+  await openNotebook(destId);
   await openNotebook(sourceId);
   for (let i = 0; i < 40 && (await cards()) < before.source.ids.length; i++) await sleep(250);
   const sourceCards = await cards();

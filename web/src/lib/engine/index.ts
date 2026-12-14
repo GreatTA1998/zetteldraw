@@ -1,26 +1,23 @@
-import { TeaVmEngine } from "./teavm";
-import type { EngineRuntime, PaperEngine } from "./types";
-
-export { acceptPush, movePage, pageSlice } from "./types";
+export { acceptPush, pageSlice } from "./types";
 export {
   appendStroke,
   commitPendingDelete,
   deletePage,
   emptyLog,
+  heldPaper,
+  lastNotebook,
   movePageToNotebook,
   forgetNotebook,
-  notebookHeld,
-  notebookReady,
+  notebookHash,
+  noteNotebookHash,
   openNotebook,
   paperPages,
+  readyNotebook,
   rememberPaper,
   restorePaper,
   placePageBefore,
-  rewriteLog,
+  touchPaper,
   undoPendingDelete,
+  watchPaper,
 } from "./teavm";
-export type { EngineRuntime, PageInk, PaperEngine, PushRequest } from "./types";
-
-export function openEngine(_runtime: EngineRuntime = "teavm"): PaperEngine {
-  return new TeaVmEngine();
-}
+export type { PageInk, PushRequest } from "./types";
