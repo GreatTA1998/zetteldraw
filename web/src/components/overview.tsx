@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, rememberPaper, restorePaper, undoPendingDelete, type PageInk } from "@/lib/engine";
 import { busy, movedPagesToast, type WriteOp } from "@/lib/write-queue";
 import { beginPaper, forgetNotebookPaper, forgetPaper } from "@/components/page-ink-canvas";
-import { holdLibrary, loadLibrary, loadPages } from "@/lib/pages";
+import { holdLibrary, loadLibrary, loadPages, prefetchInk } from "@/lib/pages";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -68,6 +68,13 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
     void fetcher<NotebooksResponse>(api.notebooksKey)
       .then((data) => mutate(api.notebooksKey, data, { revalidate: false }))
       .catch(() => {});
+    let id = SCRATCHPAD;
+    try {
+      const raw = window.localStorage.getItem("zd.notebook");
+      if (raw) id = JSON.parse(raw) as string;
+    } catch {}
+    prefetchInk(id);
+    void restorePaper(id);
   }, [mutate]);
 
   if (session.error) {

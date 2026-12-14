@@ -11,6 +11,32 @@ export interface LogPages {
 }
 
 let holdReady = false;
+let earlyInk: { id: string; body: Promise<ArrayBuffer> } | null = null;
+
+/** Start the selected log download before the page list returns. */
+export function prefetchInk(notebookId: string): void {
+  if (earlyInk?.id === notebookId) return;
+  earlyInk = {
+    id: notebookId,
+    body: fetch(`/web/notebooks/${notebookId}/ink`, { credentials: "same-origin" }).then(async (res) => {
+      if (!res.ok) throw new Error("Ink fetch failed");
+      return res.arrayBuffer();
+    }),
+  };
+  void earlyInk.body.catch(() => {});
+}
+
+async function readNotebookInk(notebookId: string, url: string, bytes: number, hash: string): Promise<Uint8Array> {
+  if (earlyInk?.id === notebookId) {
+    const got = await earlyInk.body.catch(() => null);
+    if (got && got.byteLength === bytes) {
+      const digest = await crypto.subtle.digest("SHA-256", got);
+      const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      if (hex === hash) return new Uint8Array(got);
+    }
+  }
+  return readInk(url, bytes, hash);
+}
 
 /** While a tear is held, keep the Ready paper instead of replacing it from the cloud log. */
 export function holdLibrary(hold: boolean): void {
@@ -40,7 +66,7 @@ function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): Page
 /** Page order is the resident paper. A notebook is not shown until its log is Ready. */
 export async function loadPages(notebookId: string, withLinks: boolean, view = true, known?: Notebook): Promise<LogPages> {
   const early = known?.id === notebookId && known.ink_url && known.ink_hash && !notebookReady(notebookId, known.ink_hash)
-    ? readInk(known.ink_url, known.ink_bytes ?? 0, known.ink_hash).then((bytes) => openNotebook(notebookId, bytes, known.ink_hash as string))
+    ? readNotebookInk(notebookId, known.ink_url, known.ink_bytes ?? 0, known.ink_hash).then((bytes) => openNotebook(notebookId, bytes, known.ink_hash as string))
     : null;
   if (early) void early.catch(() => {});
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
@@ -50,7 +76,7 @@ export async function loadPages(notebookId: string, withLinks: boolean, view = t
     ? await paperPages(notebookId)
     : await openNotebook(
         notebookId,
-        await readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash),
+        await readNotebookInk(notebookId, `/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash),
         log.ink_hash,
       );
   if (view && typeof document !== "undefined") {
@@ -82,7 +108,7 @@ export async function loadLibrary(ids: string[], selectedId: string): Promise<vo
   const logs = await Promise.all(order.map(async (id) => {
     const notebook = byId.get(id);
     if (!notebook?.ink_hash || !notebook.ink_url || notebookReady(id, notebook.ink_hash)) return null;
-    return { id, hash: notebook.ink_hash, bytes: await readInk(notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash) };
+    return { id, hash: notebook.ink_hash, bytes: await readNotebookInk(id, notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash) };
   }));
   for (const log of logs) {
     if (log) await openNotebook(log.id, log.bytes, log.hash);
