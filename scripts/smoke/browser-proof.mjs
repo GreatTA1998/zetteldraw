@@ -103,8 +103,9 @@ try {
   await page.getByRole("button", { name: "Scratchpad" }).waitFor({ timeout: 30000 });
   await openNotebook(page, "smoke-00");
   await page.getByText("smoke-00").first().waitFor({ timeout: 15000 });
-  const gridInk = await waitForInk(page, null, 5);
+  const gridInk = await waitForInk(page, "button[aria-label^='Open page'] canvas", 5);
   if (gridInk < 5) throw new Error("notebook opened without ink");
+  await page.waitForTimeout(700);
   console.log("library and ink visible");
 
   await page.locator("canvas").first().click();
@@ -139,8 +140,9 @@ try {
 
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "smoke-00" }).waitFor({ timeout: 30000 });
-  await page.locator("canvas").first().waitFor({ timeout: 30000 });
-  await page.waitForTimeout(600);
+  const againGrid = await waitForInk(page, "button[aria-label^='Open page'] canvas", 5);
+  if (againGrid < 5) throw new Error("thumbnails missing after reload");
+  await page.waitForTimeout(700);
   await page.locator("canvas").first().click();
   await draw.waitFor({ timeout: 20000 });
   await page.waitForFunction(() => {

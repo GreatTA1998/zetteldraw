@@ -187,9 +187,9 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     return () => window.clearTimeout(t);
   }, []);
   useEffect(() => {
-    if (!notebooks?.length || !selected?.id) return;
+    if (!notebooks?.length || !selected?.id || !pages) return;
     void loadLibrary(notebooks.map((notebook) => notebook.id), selected.id).catch(() => {});
-  }, [notebooks, selected?.id]);
+  }, [notebooks, selected?.id, pages]);
   const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: refreshMs,
     keepPreviousData: true,
