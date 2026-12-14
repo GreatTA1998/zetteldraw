@@ -1,14 +1,11 @@
 import postgres from "postgres";
 import {
   ackLostDevice,
-  applyNotebookWrite,
   assertCanPush,
   backupStatus,
   BadRequest,
   cancelHandOff,
   claimWriter,
-  commitLog,
-  commitMove,
   getWriterStatus,
   handBack,
   handOff,
@@ -17,7 +14,6 @@ import {
   MissingBlobsError,
   NotFound,
   NotLiveWriter,
-  notebookLog,
   parseHeldLogs,
   parseSyncDiagBody,
   prepareSeal,
@@ -25,10 +21,6 @@ import {
   push,
   SCHEMA_VERSION,
   SYNC_DIAG_MAX_BYTES,
-  listNotebooks,
-  notebookInkHash,
-  type SyncScope,
-  undoDelete,
   type PushBody,
   type SqlClient,
   type SqlRunner,
@@ -36,7 +28,6 @@ import {
 import {
   issueAccessToken,
   resolveBearer,
-  verifyAccessToken,
   verifyGoogleIdToken,
   type GoogleUser,
   type Principal,
@@ -72,57 +63,6 @@ function requestBearer(request: Request): string | undefined {
   const cookie = request.headers.get("cookie") || "";
   const match = /(?:^|;\s*)zd_token=([^;]+)/.exec(cookie);
   return match ? `Bearer ${match[1]}` : undefined;
-}
-
-async function inkSig(secret: string, userId: string, hash: string, exp: number): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${userId}\n${hash}\n${exp}`));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function signedInk(secret: string, userId: string, hash: string, exp: number): Promise<string> {
-  return `/web/ink/${hash}?u=${encodeURIComponent(userId)}&exp=${exp}&sig=${await inkSig(secret, userId, hash, exp)}`;
-}
-
-/** Stream one Ready log from R2. The list call already checked the session and signed this hash. */
-async function serveInk(request: Request, env: Env, url: URL, hash: string): Promise<Response> {
-  const userId = url.searchParams.get("u") || "";
-  const exp = Number(url.searchParams.get("exp"));
-  const sig = url.searchParams.get("sig") || "";
-  if (!userId || !Number.isInteger(exp) || exp * 1000 < Date.now() || sig !== await inkSig(env.SESSION_SECRET, userId, hash, exp)) {
-    return json({ error: "unauthorized" }, 401);
-  }
-  const opened = await new R2BlobStore(env.INK).open(hash);
-  if (!opened) return json({ error: "not_found", message: "ink log blob missing" }, 404);
-  const headers = {
-    "content-type": "application/octet-stream",
-    "content-length": String(opened.size),
-    "cache-control": "private, max-age=60",
-  };
-  if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-  return new Response(opened.body, { status: 200, headers });
-}
-
-async function notebookInk(request: Request, db: SqlClient, ink: R2BlobStore, id: string, scope: SyncScope | null): Promise<Response> {
-  if (!scope) return json({ error: "forbidden", message: "Google sign-in required" }, 403);
-  const hash = await notebookInkHash(db, id, scope);
-  const etag = `"${hash}"`;
-  const headers = new Headers({
-    "content-type": "application/octet-stream",
-    "cache-control": "private, max-age=60",
-    etag,
-  });
-  if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
-  if (request.method === "HEAD") {
-    const bytes = await ink.size(hash);
-    if (bytes === null) return json({ error: "not_found", message: "ink log blob missing" }, 404);
-    headers.set("content-length", String(bytes));
-    return new Response(null, { status: 200, headers });
-  }
-  const opened = await ink.open(hash);
-  if (!opened) return json({ error: "not_found", message: "ink log blob missing" }, 404);
-  headers.set("content-length", String(opened.size));
-  return new Response(opened.body, { status: 200, headers });
 }
 
 function sqlClient(env: Env) {
@@ -194,27 +134,6 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
-    const inkHash = /^\/web\/ink\/([0-9a-f]{64})$/.exec(path);
-    if (inkHash && (request.method === "GET" || request.method === "HEAD")) {
-      return serveInk(request, env, url, inkHash[1]);
-    }
-    const sessionInk = /^\/web\/notebooks\/([^/]+)\/ink$/.exec(path);
-    if (sessionInk && (request.method === "GET" || request.method === "HEAD")) {
-      const bearer = requestBearer(request) || "";
-      const token = bearer.startsWith("Bearer ") ? bearer.slice(7).trim() : "";
-      const user = token ? await verifyAccessToken(token, env.SESSION_SECRET) : null;
-      if (user) {
-        const sql = sqlClient(env);
-        try {
-          const res = await notebookInk(request, createSqlRunner(sql), new R2BlobStore(env.INK), sessionInk[1], { kind: "user", userId: user.id });
-          ctx.waitUntil(sql.end({ timeout: 2 }).catch(() => {}));
-          return res;
-        } catch (e) {
-          ctx.waitUntil(sql.end({ timeout: 2 }).catch(() => {}));
-          return mapError(e);
-        }
-      }
-    }
     const sql = sqlClient(env);
     const db = createSqlRunner(sql);
     const ink = new R2BlobStore(env.INK);
@@ -413,66 +332,6 @@ export default {
         );
       }
 
-      if (request.method === "GET" && path === "/web/notebooks") {
-        if (!scope || !uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const exp = Math.floor(Date.now() / 1000) + 600;
-        const notebooks = await listNotebooks(db, scope);
-        return finish(json({
-          notebooks: await Promise.all(notebooks.map(async (notebook) => ({
-            ...notebook,
-            ink_url: notebook.ink_hash ? await signedInk(env.SESSION_SECRET, uid, notebook.ink_hash, exp) : null,
-          }))),
-        }));
-      }
-
-      const pagesMatch = path.match(/^\/web\/notebooks\/([^/]+)\/pages$/);
-      if (request.method === "GET" && pagesMatch) {
-        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(
-          json({
-            ...(await notebookLog(db, pagesMatch[1], scope)),
-            pages: [],
-            ink_url: `/web/notebooks/${pagesMatch[1]}/ink`,
-          }),
-        );
-      }
-
-      const inkMatch = path.match(/^\/web\/notebooks\/([^/]+)\/ink$/);
-      if ((request.method === "GET" || request.method === "HEAD") && inkMatch) {
-        return finish(await notebookInk(request, db, ink, inkMatch[1], scope));
-      }
-
-      const logWrite = path.match(/^\/web\/notebooks\/([^/]+)\/(log|move)$/);
-      if (request.method === "POST" && logWrite) {
-        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        const baseHash = request.headers.get("x-base-hash") || "";
-        const baseRev = Number(request.headers.get("x-base-rev"));
-        if (logWrite[2] === "log") {
-          return finish(json(await commitLog(db, ink, scope, logWrite[1], {
-            baseHash,
-            baseRev,
-            bytes,
-            undoPage: request.headers.get("x-undo-page"),
-          })));
-        }
-        const destBytes = Number(request.headers.get("x-dest-bytes"));
-        const dest = request.headers.get("x-dest-notebook") || "";
-        return finish(json(await commitMove(
-          db,
-          ink,
-          scope,
-          logWrite[1],
-          dest,
-          { baseHash, baseRev, bytes: bytes.subarray(destBytes) },
-          {
-            baseHash: request.headers.get("x-dest-hash") || "",
-            baseRev: Number(request.headers.get("x-dest-rev")),
-            bytes: bytes.subarray(0, destBytes),
-          },
-        )));
-      }
-
       if (request.method === "GET" && path === "/web/backup-status") {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         return finish(json(await backupStatus(db, ink, scope)));
@@ -506,19 +365,6 @@ export default {
       if (request.method === "POST" && path === "/web/writer/hand-back") {
         if (!uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
         return finish(json(await handBack(db, uid, true)));
-      }
-
-      const undoWrite = path.match(/^\/web\/pages\/([^/]+)\/undo$/);
-      if (request.method === "POST" && undoWrite) {
-        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(json(await undoDelete(db, ink, scope, undoWrite[1])));
-      }
-
-      const nbWrite = path === "/web/notebooks" ? ["", "", "create"] : path.match(/^\/web\/notebooks\/([^/]+)\/(place|rename|archive|delete)$/);
-      if (request.method === "POST" && nbWrite) {
-        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-        return finish(json(await applyNotebookWrite(db, ink, scope, nbWrite[2], nbWrite[1] || null, body)));
       }
 
       return finish(new Response("not found", { status: 404, headers: { "cache-control": "no-store" } }));

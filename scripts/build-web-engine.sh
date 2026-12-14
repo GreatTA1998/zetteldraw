@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compile Boox's notebook code (app/src/main/java) to WebAssembly for the web
-# engine worker. CI runs this and fails when web/public/engine differs.
+# engine worker. npm run dev and npm run build run it first.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/shared/engine"

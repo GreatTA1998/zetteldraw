@@ -125,6 +125,13 @@ export async function handOff(): Promise<void> {
   await boot(true);
 }
 
+/** A read-only browser is frozen like a Boox that is not the writer; this restores the cloud's copy again. */
+export async function refreshCopy(): Promise<void> {
+  if (status?.outbox) throw new Error("This browser has changes the cloud never received. Refreshing would drop them.");
+  held = null;
+  await boot(true);
+}
+
 /** Let a Boox take the lease back once this browser's changes are on the server. */
 export async function handBack(): Promise<void> {
   await syncNow();

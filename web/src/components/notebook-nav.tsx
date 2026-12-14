@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Notebook } from "@/lib/api";
+import type { Notebook } from "@/engine";
 
 interface Props {
   notebooks: Notebook[] | undefined;
@@ -21,9 +21,10 @@ interface Props {
   selectedId: string | undefined;
   onSignOut?: () => void;
   onMenu?: () => void;
+  deviceId: string | null;
 }
 
-export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSignOut, onMenu }: Props) {
+export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSignOut, onMenu, deviceId }: Props) {
   const [handOffOpen, setHandOffOpen] = useState(false);
   const selected = notebooks?.find((n) => n.id === selectedId);
 
@@ -68,7 +69,7 @@ export function NotebookNav({ notebooks, loadFailed = false, selectedId, onSignO
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <HandOffDialog open={handOffOpen} onOpenChange={setHandOffOpen} />
+      <HandOffDialog open={handOffOpen} onOpenChange={setHandOffOpen} deviceId={deviceId} />
     </div>
   );
 }

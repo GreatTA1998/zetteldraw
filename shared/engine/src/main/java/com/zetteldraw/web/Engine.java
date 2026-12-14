@@ -132,7 +132,9 @@ public final class Engine {
     @JSExport
     public static JSPromise<JSString> createPage() {
         return run(() -> {
-            if (repo.createPage(boox(open)) == null) throw new IllegalStateException("Could not add a page.");
+            Board page = repo.createPage(boox(open));
+            if (page == null) throw new IllegalStateException("Could not add a page.");
+            saved(repo.flushInk(page));
             return pages();
         });
     }
@@ -179,7 +181,11 @@ public final class Engine {
 
     @JSExport
     public static JSPromise<JSString> createNotebook(String title, String parentId) {
-        return run(() -> status().put("id", repo.createNotebook(title, boox(parentId)).id()));
+        return run(() -> {
+            BoardRepository.NotebookInfo created = repo.createNotebook(title, boox(parentId));
+            if (created == null) throw new IllegalStateException("Give the notebook a name.");
+            return status().put("id", created.id());
+        });
     }
 
     @JSExport
@@ -202,6 +208,7 @@ public final class Engine {
     public static JSPromise<JSString> deleteNotebook(String notebookId) {
         return run(() -> {
             repo.deleteNotebook(notebookId);
+            if (!titleOf(notebookId).isEmpty()) throw new IllegalStateException("Not deleted: its pages could not be moved to Scratchpad.");
             resident.remove(notebookId);
             return status();
         });

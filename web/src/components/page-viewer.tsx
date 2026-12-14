@@ -3,24 +3,23 @@
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { type Page, type PageLink } from "@/lib/api";
-import { PAGE_ASPECT } from "@/components/page-grid";
-import { PageInkCanvas } from "@/components/page-ink-canvas";
+import { linkLabel } from "@/components/page-grid";
+import { PAGE_ASPECT, PageInkCanvas } from "@/components/page-ink-canvas";
+import type { PageInk, PageLink } from "@/engine";
 
 interface Props {
-  pages: Page[];
+  ink: PageInk | null;
   index: number | null;
   notebookTitle: string;
-  /** Proxied Ready log URL for this notebook, or null when missing. */
-  inkUrl: string | null;
   canDraw: boolean;
   onStroke: (pageId: string, stroke: { xy: Float32Array; pressure: Float32Array }) => void;
   onIndexChange: (index: number | null) => void;
   onFollowLink: (link: PageLink) => void;
 }
 
-export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStroke, onIndexChange, onFollowLink }: Props) {
-  const open = index !== null && index < pages.length;
+export function PageViewer({ ink, index, notebookTitle, canDraw, onStroke, onIndexChange, onFollowLink }: Props) {
+  const pages = ink?.pageIds ?? [];
+  const open = ink !== null && index !== null && index < pages.length;
   const page = open ? pages[index] : null;
   const prev = open && index > 0 ? pages[index - 1] : null;
   const next = open && index < pages.length - 1 ? pages[index + 1] : null;
@@ -52,7 +51,7 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStr
         className="flex h-dvh w-screen max-w-none flex-col gap-0 rounded-none p-0 text-neutral-100 ring-0 sm:max-w-none"
         style={{ backgroundColor: "#1a1a1a" }}
       >
-        {page && index !== null && (
+        {ink && page && index !== null && (
           <>
             <header className="flex h-12 shrink-0 items-center gap-3 px-3 sm:px-4">
               <div className="min-w-0 flex-1">
@@ -61,7 +60,7 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStr
                   <span className="text-neutral-400">· {index + 1}</span>
                 </DialogTitle>
                 <DialogDescription className="text-xs text-neutral-400">
-                  {canDraw ? "Draw on the page. The Boox stays read-only until Hand back." : "Hand off to draw. The Boox is the writer."}
+                  {canDraw ? "Draw on the page. Each stroke is saved in this browser, then synced." : "Read-only here. Hand off to this browser to draw."}
                 </DialogDescription>
               </div>
               <span className="hidden text-xs text-neutral-500 md:inline">← → to flip · Esc to close</span>
@@ -80,8 +79,8 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStr
               <div className="flex h-full max-h-full items-stretch justify-center gap-1">
                 {prev ? (
                   <NeighborPeek
-                    page={prev}
-                    inkUrl={inkUrl}
+                    ink={ink}
+                    pageId={prev}
                     side="left"
                     label={String(index)}
                     onClick={() => onIndexChange(index - 1)}
@@ -94,23 +93,22 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStr
                   style={{ aspectRatio: PAGE_ASPECT }}
                 >
                   <PageInkCanvas
-                    key={page.id}
-                    inkUrl={inkUrl}
-                    pageId={page.id}
+                    key={page}
+                    ink={ink}
+                    pageId={page}
                     className="absolute inset-0 size-full"
-                    onStroke={canDraw ? (stroke) => onStroke(page.id, stroke) : undefined}
+                    onStroke={canDraw ? (stroke) => onStroke(page, stroke) : undefined}
                   />
-                  {(page.links?.length ?? 0) > 0 && (
+                  {(ink.links[page]?.length ?? 0) > 0 && (
                     <div className="absolute bottom-3 left-3 z-20 flex max-w-[85%] flex-col items-start gap-0.5">
-                      {(page.links ?? []).map((link) => (
+                      {ink.links[page].map((link) => (
                         <button
                           key={`${link.id}-${link.direction}`}
                           type="button"
                           onClick={() => onFollowLink(link)}
                           className="rounded-sm bg-white/95 px-2 py-1 text-left text-sm text-neutral-900 shadow-sm ring-1 ring-black/10 transition hover:bg-white"
                         >
-                          <span className="font-bold">{link.direction === "out" ? "→" : "←"}</span>{" "}
-                          {link.other_notebook_title} {link.other_index}/{link.other_count}
+                          {linkLabel(link)}
                         </button>
                       ))}
                     </div>
@@ -118,8 +116,8 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStr
                 </div>
                 {next ? (
                   <NeighborPeek
-                    page={next}
-                    inkUrl={inkUrl}
+                    ink={ink}
+                    pageId={next}
                     side="right"
                     label={String(index + 2)}
                     onClick={() => onIndexChange(index + 1)}
@@ -139,14 +137,14 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStr
 }
 
 function NeighborPeek({
-  page,
-  inkUrl,
+  ink,
+  pageId,
   side,
   label,
   onClick,
 }: {
-  page: Page;
-  inkUrl: string | null;
+  ink: PageInk;
+  pageId: string;
   side: "left" | "right";
   label: string;
   onClick: () => void;
@@ -165,7 +163,7 @@ function NeighborPeek({
           ...(side === "left" ? { right: 0 } : { left: 0 }),
         }}
       >
-        <PageInkCanvas inkUrl={inkUrl} pageId={page.id} compact className="absolute inset-0 size-full" />
+        <PageInkCanvas ink={ink} pageId={pageId} compact className="absolute inset-0 size-full" />
         <span
           className={`absolute top-1 z-10 text-[0.65rem] tabular-nums text-neutral-500 ${
             side === "left" ? "left-1.5" : "right-1.5"

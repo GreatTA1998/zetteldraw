@@ -10,7 +10,7 @@ export const http = {
     for (let i = 0; i + 1 < lines.length; i += 2) xhr.setRequestHeader(lines[i], lines[i + 1]);
     if (timeout > 0) xhr.timeout = timeout;
     try {
-      xhr.send(body ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : null);
+      xhr.send(body ? new Uint8Array(body.buffer as ArrayBuffer, body.byteOffset, body.byteLength) : null);
     } catch {
       last = null;
       return 0;

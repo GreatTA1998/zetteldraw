@@ -133,7 +133,6 @@ export class FakePostgres implements SqlRunner {
   };
 
   private readonly lockQueues = new Map<string, Promise<void>>();
-  private readonly heldKeys = new Set<string>();
   lockAcquisitions = 0;
 
   private acquireLock(key: string): Promise<() => void> {
@@ -163,15 +162,6 @@ export class FakePostgres implements SqlRunner {
     const sql = rawSql.replace(/\s+/g, " ").trim();
 
     if (sql.startsWith("SET LOCAL ")) return { rows: [] };
-
-    if (sql.startsWith("SELECT pg_try_advisory_xact_lock")) {
-      const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
-      if (this.heldKeys.has(key)) return { rows: [{ locked: false }] };
-      this.heldKeys.add(key);
-      heldLocks?.push(() => this.heldKeys.delete(key));
-      this.lockAcquisitions++;
-      return { rows: [{ locked: true }] };
-    }
 
     if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
       const key = params.length > 0 ? `user:${String(params[0])}` : "unowned";
@@ -204,17 +194,6 @@ export class FakePostgres implements SqlRunner {
         prepared_rev: null,
         handoff_rev: null,
         return_state: null,
-        cloud_undo_log: null,
-        cloud_undo_prev: null,
-        cloud_undo_after: null,
-        cloud_undo_page: null,
-        cloud_undo_dest_log: null,
-        cloud_undo_dest_prev: null,
-        cloud_undo_dest_after: null,
-        cloud_undo_nb_parent: null,
-        cloud_undo_nb_position: null,
-        cloud_undo_nb_after_parent: null,
-        cloud_undo_nb_after_position: null,
       });
       return { rows: [] };
     }
@@ -245,17 +224,6 @@ export class FakePostgres implements SqlRunner {
           prepared_rev: null,
           handoff_rev: null,
           return_state: null,
-          cloud_undo_log: null,
-          cloud_undo_prev: null,
-          cloud_undo_after: null,
-          cloud_undo_page: null,
-          cloud_undo_dest_log: null,
-          cloud_undo_dest_prev: null,
-          cloud_undo_dest_after: null,
-          cloud_undo_nb_parent: null,
-          cloud_undo_nb_position: null,
-          cloud_undo_nb_after_parent: null,
-          cloud_undo_nb_after_position: null,
         });
       } else if (sql.includes("prepare_reason = 'prepared'")) {
         const [, rev, now, label] = params as [string, number, number, string];
@@ -297,17 +265,6 @@ export class FakePostgres implements SqlRunner {
         row.return_state = null;
         row.prepare_reason = null;
         row.prepared_rev = null;
-        row.cloud_undo_log = null;
-        row.cloud_undo_prev = null;
-        row.cloud_undo_after = null;
-        row.cloud_undo_page = null;
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
         row.last_seen_at = Number(params[1]);
         row.cloud_device_id = params[2] == null ? null : String(params[2]);
       } else if (sql.includes("lease_state = 'cloud_live'") && sql.includes("return_state = NULL")) {
@@ -327,62 +284,8 @@ export class FakePostgres implements SqlRunner {
           row.transfer_prepared_at = null;
           row.lost_device_ack_at = null;
         }
-      } else if (sql.includes("cloud_undo_dest_log = $6")) {
-        row.cloud_undo_log = String(params[1]);
-        row.cloud_undo_prev = String(params[2]);
-        row.cloud_undo_after = String(params[3]);
-        row.cloud_undo_page = String(params[4]);
-        row.cloud_undo_dest_log = String(params[5]);
-        row.cloud_undo_dest_prev = String(params[6]);
-        row.cloud_undo_dest_after = String(params[7]);
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
+      } else if (sql.includes("cloud_edit_count = cloud_edit_count + 1")) {
         row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_undo_nb_parent = $3")) {
-        row.cloud_undo_page = String(params[1]);
-        row.cloud_undo_nb_parent = params[2] == null ? null : String(params[2]);
-        row.cloud_undo_nb_position = String(params[3]);
-        row.cloud_undo_nb_after_parent = params[4] == null ? null : String(params[4]);
-        row.cloud_undo_nb_after_position = String(params[5]);
-        row.cloud_undo_log = null;
-        row.cloud_undo_prev = null;
-        row.cloud_undo_after = null;
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_undo_log = $2")) {
-        row.cloud_undo_log = String(params[1]);
-        row.cloud_undo_prev = String(params[2]);
-        row.cloud_undo_after = String(params[3]);
-        row.cloud_undo_page = String(params[4]);
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_edit_count = cloud_edit_count + 1") && !sql.includes("cloud_undo")) {
-        row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-      } else if (sql.includes("cloud_undo_log = NULL")) {
-        row.cloud_undo_log = null;
-        row.cloud_undo_prev = null;
-        row.cloud_undo_after = null;
-        row.cloud_undo_page = null;
-        row.cloud_undo_dest_log = null;
-        row.cloud_undo_dest_prev = null;
-        row.cloud_undo_dest_after = null;
-        row.cloud_undo_nb_parent = null;
-        row.cloud_undo_nb_position = null;
-        row.cloud_undo_nb_after_parent = null;
-        row.cloud_undo_nb_after_position = null;
-        if (sql.includes("cloud_edit_count = cloud_edit_count + 1")) {
-          row.cloud_edit_count = Number(row.cloud_edit_count ?? 0) + 1;
-        }
       } else if (sql.includes("SET last_seen_at = $2")) {
         row.last_seen_at = Number(params[1]);
         if (params[2]) row.device_label = String(params[2]);
