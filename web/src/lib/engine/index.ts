@@ -1,10 +1,25 @@
+import { CheerpJEngine } from "./cheerpj";
 import { TeaVmEngine } from "./teavm";
-import type { PaperEngine } from "./types";
+import type { EngineRuntime, PaperEngine } from "./types";
 
-export { acceptPush, pageSlice } from "./types";
-export { cancelOpen, emptyLog, rewriteLog } from "./teavm";
+export { acceptPush, movePage, pageSlice } from "./types";
+export {
+  appendStroke,
+  cancelOpen,
+  commitPendingDelete,
+  deletePage,
+  emptyLog,
+  movePageToNotebook,
+  forgetNotebook,
+  notebookReady,
+  openNotebook,
+  paperPages,
+  placePageBefore,
+  rewriteLog,
+  undoPendingDelete,
+} from "./teavm";
 export type { EngineRuntime, PageInk, PaperEngine, PushRequest } from "./types";
 
-export function openEngine(): PaperEngine {
-  return new TeaVmEngine();
+export function openEngine(runtime: EngineRuntime = "teavm"): PaperEngine {
+  return runtime === "cheerpj" ? new CheerpJEngine() : new TeaVmEngine();
 }

@@ -1,5 +1,5 @@
-import { expectInk, loadPaper, paperGeneration } from "@/components/page-ink-canvas";
-import { fetcher, notebookInkUrl, type Page, type PageLink } from "@/lib/api";
+import { notebookReady, openNotebook, paperPages } from "@/lib/engine";
+import { api, fetcher, readInk, type Notebook, type Page, type PageLink } from "@/lib/api";
 
 export interface LogPages {
   notebook_id: string;
@@ -8,6 +8,13 @@ export interface LogPages {
   ink_bytes: number;
   links: { id: string; source_id: string; target_id: string }[];
   pages: Page[];
+}
+
+let holdReady = false;
+
+/** While a tear is held, keep the Ready paper instead of replacing it from the cloud log. */
+export function holdLibrary(hold: boolean): void {
+  holdReady = hold;
 }
 
 function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): PageLink[] {
@@ -30,14 +37,18 @@ function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): Page
   return out;
 }
 
-/** Page order is the engine slice order. The server returns the log, not the pages. */
-export async function loadPages(notebookId: string, withLinks: boolean): Promise<LogPages> {
-  const gen = paperGeneration();
+/** Page order is the resident paper. A notebook is not shown until its log is Ready. */
+export async function loadPages(notebookId: string, withLinks: boolean, view = true): Promise<LogPages> {
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
-  const inkUrl = notebookInkUrl(notebookId, log.rev);
-  expectInk(inkUrl, log.ink_bytes, log.ink_hash);
-  const ink = await loadPaper(inkUrl, gen);
-  if (typeof document !== "undefined") {
+  const ready = notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash));
+  const ink = ready
+    ? await paperPages(notebookId)
+    : await openNotebook(
+        notebookId,
+        await readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash),
+        log.ink_hash,
+      );
+  if (view && typeof document !== "undefined") {
     document.documentElement.dataset.paperDigest = ink.digest;
     document.documentElement.dataset.paperPages = String(ink.pageIds.length);
   }
@@ -56,4 +67,19 @@ export async function loadPages(notebookId: string, withLinks: boolean): Promise
     for (const page of pages) page.links = linksFor(page.id, log.links ?? [], pages);
   }
   return { ...log, pages };
+}
+
+/** One list call, then the signed log bytes. Those reads do not open Postgres. */
+export async function loadLibrary(ids: string[], selectedId: string): Promise<void> {
+  const { notebooks } = await fetcher<{ notebooks: Notebook[] }>(api.notebooksKey);
+  const byId = new Map(notebooks.map((notebook) => [notebook.id, notebook]));
+  const order = [selectedId, ...ids.filter((id) => id !== selectedId)];
+  const logs = await Promise.all(order.map(async (id) => {
+    const notebook = byId.get(id);
+    if (!notebook?.ink_hash || !notebook.ink_url || notebookReady(id, notebook.ink_hash)) return null;
+    return { id, hash: notebook.ink_hash, bytes: await readInk(notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash) };
+  }));
+  for (const log of logs) {
+    if (log) await openNotebook(log.id, log.bytes, log.hash);
+  }
 }

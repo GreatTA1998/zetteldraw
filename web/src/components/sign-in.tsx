@@ -122,7 +122,7 @@ export function SignIn({
           <div className="space-y-2">
             <h1 className="text-xl font-semibold tracking-tight">zetteldraw</h1>
             <p className="text-sm text-muted-foreground">
-              Sign in with the same Google account you use on the Boox to open the library. Drawing stays on the device.
+              Sign in with the same Google account you use on the Boox to open the library. Drawing on the web waits until Hand off makes the cloud the writer.
             </p>
           </div>
           <div ref={buttonRef} className="flex min-h-10 justify-center" />

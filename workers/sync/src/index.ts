@@ -59,8 +59,8 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-function splitCsv(s: string): string[] {
-  return s.split(",").map((x) => x.trim()).filter(Boolean);
+function splitCsv(s: string | undefined): string[] {
+  return (s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 }
 
 /** Bearer header, or the same-origin zd_token cookie the web shell sets. */
@@ -72,10 +72,39 @@ function requestBearer(request: Request): string | undefined {
   return match ? `Bearer ${match[1]}` : undefined;
 }
 
+async function inkSig(secret: string, userId: string, hash: string, exp: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${userId}\n${hash}\n${exp}`));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signedInk(secret: string, userId: string, hash: string, exp: number): Promise<string> {
+  return `/web/ink/${hash}?u=${encodeURIComponent(userId)}&exp=${exp}&sig=${await inkSig(secret, userId, hash, exp)}`;
+}
+
+/** Stream one Ready log from R2. The list call already checked the session and signed this hash. */
+async function serveInk(request: Request, env: Env, url: URL, hash: string): Promise<Response> {
+  const userId = url.searchParams.get("u") || "";
+  const exp = Number(url.searchParams.get("exp"));
+  const sig = url.searchParams.get("sig") || "";
+  if (!userId || !Number.isInteger(exp) || exp * 1000 < Date.now() || sig !== await inkSig(env.SESSION_SECRET, userId, hash, exp)) {
+    return json({ error: "unauthorized" }, 401);
+  }
+  const opened = await new R2BlobStore(env.INK).open(hash);
+  if (!opened) return json({ error: "not_found", message: "ink log blob missing" }, 404);
+  const headers = {
+    "content-type": "application/octet-stream",
+    "content-length": String(opened.size),
+    "cache-control": "private, max-age=60",
+  };
+  if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+  return new Response(opened.body, { status: 200, headers });
+}
+
 function sqlClient(env: Env) {
   return postgres(env.HYPERDRIVE.connectionString, {
     prepare: false,
-    max: 4,
+    max: 1,
     types: {
       bigint: {
         to: 20,
@@ -141,6 +170,10 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const inkHash = /^\/web\/ink\/([0-9a-f]{64})$/.exec(path);
+    if (inkHash && (request.method === "GET" || request.method === "HEAD")) {
+      return serveInk(request, env, url, inkHash[1]);
+    }
     const sql = sqlClient(env);
     const db = createSqlRunner(sql);
     const ink = new R2BlobStore(env.INK);
@@ -340,8 +373,15 @@ export default {
       }
 
       if (request.method === "GET" && path === "/web/notebooks") {
-        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        return finish(json({ notebooks: await listNotebooks(db, scope) }));
+        if (!scope || !uid) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const exp = Math.floor(Date.now() / 1000) + 600;
+        const notebooks = await listNotebooks(db, scope);
+        return finish(json({
+          notebooks: await Promise.all(notebooks.map(async (notebook) => ({
+            ...notebook,
+            ink_url: notebook.ink_hash ? await signedInk(env.SESSION_SECRET, uid, notebook.ink_hash, exp) : null,
+          }))),
+        }));
       }
 
       const pagesMatch = path.match(/^\/web\/notebooks\/([^/]+)\/pages$/);

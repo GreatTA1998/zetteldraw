@@ -64,14 +64,6 @@ public interface ZettelDao {
 
     // Boards
 
-    @Query("SELECT MAX(position) FROM boards WHERE notebook_id IS NULL AND deleted_at IS NULL"
-            + " AND conflict_of IS NULL")
-    String lastScratchpadPosition();
-
-    @Query("SELECT MAX(position) FROM boards WHERE notebook_id = :notebookId AND deleted_at IS NULL"
-            + " AND conflict_of IS NULL")
-    String lastNotebookBoardPosition(String notebookId);
-
     @Query("SELECT * FROM boards WHERE id = :id")
     BoardEntity board(String id);
 

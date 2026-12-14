@@ -278,6 +278,21 @@ function assertShape(rows) {
 }
 
 async function checkLive() {
+  const listed = await fetch(`${origin}/api/zd/notebooks`, { headers: { cookie: `zd_token=${token}` } });
+  if (listed.status === 500) throw new Error(`cold library list 500 ${(await listed.text()).slice(0, 180)}`);
+  if (!listed.ok) throw new Error(`cold library list ${listed.status}`);
+  const library = await listed.json();
+  const logs = await Promise.all(library.notebooks.map(async (notebook) => {
+    if (!notebook.ink_hash || !notebook.ink_url) return 0;
+    const res = await fetch(origin + notebook.ink_url);
+    const body = await res.arrayBuffer();
+    if (res.status === 500) throw new Error(`cold ink ${notebook.id} 500`);
+    if (!res.ok || body.byteLength !== notebook.ink_bytes) throw new Error(`cold ink ${notebook.id} ${res.status} ${body.byteLength} of ${notebook.ink_bytes}`);
+    return body.byteLength;
+  }));
+  const bare = await fetch(`${origin}/web/ink/${library.notebooks.find((notebook) => notebook.ink_hash)?.ink_hash}`);
+  if (bare.status !== 401) throw new Error(`unsigned ink ${bare.status}`);
+  console.log(`cold library ok: ${library.notebooks.length} notebooks, ${logs.reduce((sum, n) => sum + n, 0)} bytes`);
   for (let i = 0; i < 24; i++) {
     const anon = await hit("/", "");
     if (anon !== 200) throw new Error(`cookie-less homepage ${anon}`);
@@ -305,6 +320,11 @@ async function checkLive() {
 async function main() {
   const session = await fetch(`${origin.replace(/\/$/, "")}/api/session`, { headers: { cookie: `zd_token=${token}` } });
   if (!session.ok) throw new Error(`session ${session.status}`);
+  if (process.env.ZD_SMOKE_SEED_ONLY) {
+    await seed();
+    console.log("seed ok");
+    return;
+  }
   const otherBefore = sql(`select count(*) from notebooks n join row_owners o on o.table_name='notebooks' and o.row_id=n.id where o.user_id='${OTHER}' and n.deleted_at is null`);
   await seed();
   let rows = await list();
@@ -336,6 +356,14 @@ async function main() {
     await movePage(host.id, dest.id, page.id);
     if (!pageIds(await inkBytes(dest.id)).includes(page.id)) throw new Error("move did not land");
     await movePage(dest.id, host.id, page.id);
+  });
+  await step("move across notebooks", async () => {
+    execFileSync("node", [join(dirname(fileURLToPath(import.meta.url)), "move.mjs")], {
+      stdio: "inherit",
+      env: { ...process.env, ZD_SMOKE_ORIGIN: origin, ZD_SMOKE_COOKIE: `zd_token=${token}`, ZD_SMOKE_NOTEBOOK: host.id, ZD_SMOKE_OTHER: dest.id },
+    });
+    await movePage(dest.id, host.id, page.id);
+    if (!pageIds(await inkBytes(host.id)).includes(page.id)) throw new Error("moved page was not restored");
   });
   await step("reorder", async () => {
     const order = pageIds(await inkBytes(host.id));

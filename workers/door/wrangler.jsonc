@@ -1,0 +1,28 @@
+{
+  // One Worker for zetteldraw.com. This file has no routes. Deploy must not move custom domains.
+  "name": "zetteldraw-door-preview",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "assets": {
+    "directory": "../../web/.open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "zetteldraw-door-preview"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "INK", "bucket_name": "zetteldraw-ink" },
+    { "binding": "TIP", "bucket_name": "zetteldraw-tip" }
+  ],
+  "hyperdrive": [
+    { "binding": "HYPERDRIVE", "id": "c2b0613503a342ebad7245c0832cabe2" }
+  ],
+  "vars": {
+    "ZD_SERVER_URL": "https://zetteldraw-sync.eltonlin1998.workers.dev"
+  }
+}

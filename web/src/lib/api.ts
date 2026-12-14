@@ -11,6 +11,9 @@ export interface Notebook {
   last_edited_at: number | null;
   updated_at: number | null;
   rev: number | null;
+  ink_hash?: string | null;
+  ink_bytes?: number;
+  ink_url?: string | null;
 }
 
 export interface PageLink {
@@ -36,6 +39,14 @@ export interface Page {
   links?: PageLink[];
 }
 
+export interface PagePlace {
+  page_id: string;
+  notebook_id: string;
+  notebook_title: string;
+  index: number;
+  count: number;
+}
+
 export const SCRATCHPAD = "scratchpad";
 
 export class ApiError extends Error {
@@ -47,10 +58,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Ready .zdl bytes, streamed by the sync worker on this origin. `rev` busts the paper cache after a move. */
-export function notebookInkUrl(notebookId: string, rev?: number | null): string {
-  const url = `/web/notebooks/${notebookId}/ink`;
-  return rev == null ? url : `${url}?v=${rev}`;
+/** Server /web/... paths as served through the Next.js proxy. */
+export function proxied(serverPath: string | null): string | null {
+  return serverPath ? serverPath.replace(/^\/web\//, "/api/zd/") : null;
 }
 
 /** Download a notebook log and refuse a short or altered body. */
@@ -171,11 +181,6 @@ export const api = {
       },
     });
   },
-  undoDeletePage: (pageId: string) =>
-    request<{ ok: true; restored: boolean; page_id: string }>(`/api/zd/pages/${pageId}/undo`, {
-      method: "POST",
-      body: "{}",
-    }),
   placeNotebook: (notebookId: string, parentId: string | null, beforeId: string | null) =>
     request<{ ok: true; notebook_id: string }>(`/api/zd/notebooks/${notebookId}/place`, {
       method: "POST",

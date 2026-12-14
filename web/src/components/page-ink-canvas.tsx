@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { PAGE_ASPECT } from "@/components/page-grid";
-import { readInk } from "@/lib/api";
-import { cancelOpen, openEngine, pageSlice, type PageInk } from "@/lib/engine";
+import { paperPages, pageSlice, type PageInk } from "@/lib/engine";
+import { loadPages } from "@/lib/pages";
 
 const PAGE_WIDTH_PX = 1264;
 const paperCache = new Map<string, Promise<PageInk>>();
@@ -20,7 +20,6 @@ export function expectInk(inkUrl: string, bytes: number, hash: string): void {
 export function beginPaper(): void {
   paperGen += 1;
   paperUrl = "";
-  cancelOpen();
 }
 
 export function paperGeneration(): number {
@@ -32,28 +31,28 @@ export function forgetPaper(inkUrl: string): void {
   paperCache.delete(inkUrl);
 }
 
-/** One engine replay per notebook ink URL. A stale URL does not cancel the current open. */
-export function loadPaper(inkUrl: string, gen = paperGen): Promise<PageInk> {
-  if (gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
-  if (paperUrl && paperUrl !== inkUrl) return Promise.reject(new Error("Notebook open cancelled"));
-  paperUrl = inkUrl;
+/** The resident paper changed. The next paint must read that paper, not the previous one. */
+export function forgetNotebookPaper(notebookId: string): void {
+  for (const key of paperCache.keys()) {
+    if (key.includes(`/notebooks/${notebookId}/`)) paperCache.delete(key);
+  }
+}
+
+/** Paint from the Ready paper of the notebook named by the ink URL. */
+export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<PageInk> {
+  if (hold && gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
+  if (hold) paperUrl = inkUrl;
   let job = paperCache.get(inkUrl);
   if (!job) {
-    const expect = inkExpect.get(inkUrl);
-    job = (expect ? readInk(inkUrl, expect.bytes, expect.hash) : Promise.reject(new Error("Ink log incomplete")))
-      .then(async (bytes) => {
-        if (gen !== paperGen || paperUrl !== inkUrl) throw new Error("Notebook open cancelled");
-        const engine = openEngine();
-        try {
-          return await engine.open(bytes);
-        } finally {
-          engine.close();
-        }
-      })
-      .catch((err) => {
-        paperCache.delete(inkUrl);
-        throw err;
-      });
+    const id = inkUrl.split("/notebooks/")[1]?.split("/")[0] ?? "";
+    job = paperPages(id).catch(async (err) => {
+      if (!(err instanceof Error) || !err.message.includes("not Ready")) throw err;
+      await loadPages(id, false, false);
+      return paperPages(id);
+    }).catch((err) => {
+      paperCache.delete(inkUrl);
+      throw err;
+    });
     paperCache.set(inkUrl, job);
   }
   return job;
@@ -104,10 +103,14 @@ interface Props {
   className?: string;
   compact?: boolean;
   quiet?: boolean;
+  /** Sheet-ready stroke. Absent when the Boox is the writer. */
+  onStroke?: (stroke: { xy: Float32Array; pressure: Float32Array }) => void;
 }
 
-export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, compact, quiet }: Props) {
+export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, compact, quiet, onStroke }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const originRef = useRef(0);
+  const strokeRef = useRef<{ xy: number[]; pressure: number[] } | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "blank" | "error">("loading");
   const [message, setMessage] = useState<string | null>(null);
 
@@ -129,6 +132,7 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
           setStatus("blank");
           return;
         }
+        originRef.current = slice.origin;
         const height = slice.height || pageHeight;
         const outWidth = compact ? 480 : PAGE_WIDTH_PX;
         const scale = outWidth / PAGE_WIDTH_PX;
@@ -159,13 +163,71 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
     };
   }, [inkUrl, pageId, pageHeight, compact]);
 
+  function pagePoint(event: PointerEvent<HTMLCanvasElement>) {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const box = canvas.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return null;
+    const scale = canvas.width / PAGE_WIDTH_PX;
+    const pageHeightPx = scale > 0 ? canvas.height / scale : pageHeight;
+    const x = ((event.clientX - box.left) / box.width) * PAGE_WIDTH_PX;
+    const y = ((event.clientY - box.top) / box.height) * pageHeightPx;
+    return { x, y: y + originRef.current, pressure: event.pressure > 0 ? event.pressure : 0.5 };
+  }
+
+  function paintLive() {
+    const canvas = canvasRef.current;
+    const stroke = strokeRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !stroke || !ctx || stroke.xy.length < 4) return;
+    const scale = canvas.width / PAGE_WIDTH_PX;
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.strokeStyle = "#111111";
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(stroke.xy[0], stroke.xy[1] - originRef.current);
+    for (let i = 2; i < stroke.xy.length; i += 2) ctx.lineTo(stroke.xy[i], stroke.xy[i + 1] - originRef.current);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   return (
     <div className={className ?? "relative size-full overflow-hidden bg-white"} style={{ aspectRatio: PAGE_ASPECT }}>
       <canvas
         ref={canvasRef}
-        aria-hidden={status !== "ready"}
+        aria-hidden={status !== "ready" && !onStroke}
+        aria-label={onStroke ? "Draw on this page" : undefined}
         className="absolute inset-0 size-full object-contain"
-        style={{ opacity: status === "ready" || status === "blank" ? 1 : 0 }}
+        style={{ opacity: status === "ready" || status === "blank" ? 1 : 0, touchAction: onStroke ? "none" : undefined, cursor: onStroke ? "crosshair" : undefined }}
+        onPointerDown={onStroke ? (event) => {
+          if (status !== "ready" && status !== "blank") return;
+          const point = pagePoint(event);
+          if (!point) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          strokeRef.current = { xy: [point.x, point.y], pressure: [point.pressure] };
+        } : undefined}
+        onPointerMove={onStroke ? (event) => {
+          const stroke = strokeRef.current;
+          const point = pagePoint(event);
+          if (!stroke || !point) return;
+          stroke.xy.push(point.x, point.y);
+          stroke.pressure.push(point.pressure);
+          paintLive();
+        } : undefined}
+        onPointerUp={onStroke ? (event) => {
+          const stroke = strokeRef.current;
+          strokeRef.current = null;
+          if (!stroke || stroke.xy.length < 4) return;
+          const point = pagePoint(event);
+          if (point) {
+            stroke.xy.push(point.x, point.y);
+            stroke.pressure.push(point.pressure);
+          }
+          onStroke({ xy: new Float32Array(stroke.xy), pressure: new Float32Array(stroke.pressure) });
+        } : undefined}
       />
       {!quiet && status === "loading" && (
         <div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-400">Loading ink…</div>

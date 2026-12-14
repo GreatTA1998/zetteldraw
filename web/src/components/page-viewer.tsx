@@ -4,7 +4,6 @@ import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { type Page, type PageLink } from "@/lib/api";
-import { dateTime } from "@/lib/format";
 import { PAGE_ASPECT } from "@/components/page-grid";
 import { PageInkCanvas } from "@/components/page-ink-canvas";
 
@@ -14,11 +13,13 @@ interface Props {
   notebookTitle: string;
   /** Proxied Ready log URL for this notebook, or null when missing. */
   inkUrl: string | null;
+  canDraw: boolean;
+  onStroke: (pageId: string, stroke: { xy: Float32Array; pressure: Float32Array }) => void;
   onIndexChange: (index: number | null) => void;
   onFollowLink: (link: PageLink) => void;
 }
 
-export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange, onFollowLink }: Props) {
+export function PageViewer({ pages, index, notebookTitle, inkUrl, canDraw, onStroke, onIndexChange, onFollowLink }: Props) {
   const open = index !== null && index < pages.length;
   const page = open ? pages[index] : null;
   const prev = open && index > 0 ? pages[index - 1] : null;
@@ -60,7 +61,7 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange,
                   <span className="text-neutral-400">· {index + 1}</span>
                 </DialogTitle>
                 <DialogDescription className="text-xs text-neutral-400">
-                  Edited {dateTime(page.updated_at)}
+                  {canDraw ? "Draw on the page. The Boox stays read-only until Hand back." : "Hand off to draw. The Boox is the writer."}
                 </DialogDescription>
               </div>
               <span className="hidden text-xs text-neutral-500 md:inline">← → to flip · Esc to close</span>
@@ -92,7 +93,13 @@ export function PageViewer({ pages, index, notebookTitle, inkUrl, onIndexChange,
                   className="relative h-full max-h-full min-h-0 shrink-0 overflow-hidden rounded-sm bg-white shadow-2xl"
                   style={{ aspectRatio: PAGE_ASPECT }}
                 >
-                  <PageInkCanvas key={page.id} inkUrl={inkUrl} pageId={page.id} className="absolute inset-0 size-full" />
+                  <PageInkCanvas
+                    key={page.id}
+                    inkUrl={inkUrl}
+                    pageId={page.id}
+                    className="absolute inset-0 size-full"
+                    onStroke={canDraw ? (stroke) => onStroke(page.id, stroke) : undefined}
+                  />
                   {(page.links?.length ?? 0) > 0 && (
                     <div className="absolute bottom-3 left-3 z-20 flex max-w-[85%] flex-col items-start gap-0.5">
                       {(page.links ?? []).map((link) => (

@@ -35,6 +35,32 @@ public final class PaperCli {
             Files.write(Path.of(args[3]), paper.bytes());
             return;
         }
+        if ("draw".equals(op)) {
+            int slice = index(paper, args[2]);
+            if (slice < 0) throw new IllegalArgumentException(args[2]);
+            float y = paper.origin(slice) + 90f;
+            ArrayList<TouchPoint> points = new ArrayList<>();
+            points.add(new TouchPoint(48, y, 0.5f, 1f, 0, 0, 1));
+            points.add(new TouchPoint(240, y + 70f, 0.5f, 1f, 0, 0, 2));
+            paper.appendStroke(InkRenderer.strokeOwning(args[3], points));
+            Files.write(Path.of(args[4]), paper.bytes());
+            return;
+        }
+        if ("has".equals(op)) {
+            int slice = index(paper, args[2]);
+            if (slice < 0) {
+                System.out.println("0");
+                return;
+            }
+            for (InkRenderer.InkStroke stroke : paper.touching(slice)) {
+                if (args[3].equals(stroke.id)) {
+                    System.out.println("1");
+                    return;
+                }
+            }
+            System.out.println("0");
+            return;
+        }
         if ("seed".equals(op)) {
             ArrayList<TouchPoint> points = new ArrayList<>();
             points.add(new TouchPoint(40, 80, 0.5f, 1f, 0, 0, 1));
@@ -46,6 +72,24 @@ public final class PaperCli {
         if ("strokes".equals(op)) {
             int slice = index(paper, args[2]);
             System.out.println(slice < 0 ? 0 : paper.touching(slice).size());
+            return;
+        }
+        if ("digest".equals(op)) {
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            for (int i = 0; i < paper.sliceCount(); i++) {
+                sha.update(paper.sliceId(i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                for (com.zetteldraw.penpoc.InkRenderer.InkStroke stroke : paper.touching(i)) {
+                    sha.update(stroke.id.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    for (var point : stroke.points) {
+                        sha.update(java.nio.ByteBuffer.allocate(12).putFloat(point.x).putFloat(point.y).putFloat(point.pressure).array());
+                    }
+                }
+                byte[] hash = sha.digest();
+                StringBuilder hex = new StringBuilder();
+                for (byte b : hash) hex.append(String.format("%02x", b));
+                System.out.println(paper.sliceId(i) + " " + paper.touching(i).size() + " " + hex);
+                sha.reset();
+            }
             return;
         }
         if ("delete".equals(op)) {

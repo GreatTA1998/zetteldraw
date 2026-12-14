@@ -22,8 +22,13 @@ function copyBytes(value) {
   return out;
 }
 
+let teavm = null;
+
 async function boot() {
-  const teavm = await TeaVM.wasmGC.load("/engine/boox.wasm");
+  if (teavm) return teavm;
+  self.__zdl = null;
+  self.__digest = null;
+  teavm = await TeaVM.wasmGC.load("/engine/boox.wasm");
   const entry = teavm.exports.main;
   if (!entry) throw new Error("no main export");
   await new Promise((resolve, reject) => {
@@ -37,86 +42,121 @@ async function boot() {
     await new Promise((r) => setTimeout(r, 10));
   }
   if (!self.__digest || String(self.__digest).includes("FAIL")) {
-    throw new Error(String(self.__digest || "digest missing"));
+    throw new Error(String(self.__digest || "engine did not start"));
   }
   return teavm;
+}
+
+function pages(engine) {
+  const pageIds = [];
+  const count = engine.exports.pageCount ? engine.exports.pageCount() : 0;
+  for (let i = 0; i < count; i++) pageIds.push(String(engine.exports.pageId(i)));
+  const xy = copyNumbers(self.__pageXY) || new Float32Array(0);
+  const widths = copyNumbers(self.__pageWidths) || new Float32Array(0);
+  const counts = copyInts(self.__pageCounts) || new Int32Array(0);
+  const heights = copyInts(self.__pageHeights) || new Int32Array(0);
+  const origins = copyNumbers(self.__pageOrigins) || new Float32Array(0);
+  const strokeAt = copyInts(self.__pageStrokeAt) || new Int32Array(0);
+  return {
+    ok: true,
+    digest: String(self.__digest || ""),
+    xy, widths, counts, heights, origins, strokeAt, pageIds,
+    pageWidth: engine.exports.pageWidth ? engine.exports.pageWidth() : 1264,
+    sliceHeight: engine.exports.sliceHeight ? engine.exports.sliceHeight() : 1420,
+    ready: engine.exports.readyCount ? engine.exports.readyCount() : 0,
+  };
+}
+
+function bytesOf(value) {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return null;
 }
 
 onmessage = async (event) => {
   const t0 = performance.now();
   try {
     const data = event.data || {};
+    const engine = await boot();
     if (data.op === "empty") {
-      const teavm = await TeaVM.wasmGC.load("/engine/boox.wasm");
-      const bytes = copyBytes(teavm.exports.emptyLog(data.pageWidth || 1264, data.sliceHeight || 1420));
+      const bytes = copyBytes(engine.exports.emptyLog(data.pageWidth || 1264, data.sliceHeight || 1420));
       if (!bytes) throw new Error("empty log missing");
       postMessage({ ok: true, bytes }, [bytes.buffer]);
       return;
     }
-    const incoming = data.bytes;
-    const bytes = incoming instanceof Uint8Array
-      ? incoming
-      : incoming instanceof ArrayBuffer
-        ? new Uint8Array(incoming)
-        : null;
-    if (!bytes) throw new Error("ink bytes missing");
-    self.__zdl = bytes;
-    self.__dest = data.dest instanceof ArrayBuffer ? new Uint8Array(data.dest) : data.dest || null;
-    const teavm = await boot();
-    if (data.op) {
-      teavm.exports.rewrite(data.op, data.pageId || "", data.beforeId || "");
-      const out = copyBytes(self.__out);
+    if (data.op === "open") {
+      const bytes = bytesOf(data.bytes);
+      if (!bytes || !data.id) throw new Error("ink bytes missing");
+      self.__zdl = bytes;
+      try {
+        engine.exports.openNotebook(data.id);
+      } catch (err) {
+        const text = String(err && err.stack || err);
+        if (!text.includes("log has no pages")) throw err;
+      }
+      const reply = pages(engine);
+      postMessage({ ...reply, worker_ms: performance.now() - t0 }, [reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      return;
+    }
+    if (data.op === "pages") {
+      if (!data.id || engine.exports.selectNotebook(data.id) < 0) throw new Error("Notebook is not Ready");
+      const reply = pages(engine);
+      postMessage({ ...reply, worker_ms: performance.now() - t0 }, [reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      return;
+    }
+    if (data.op === "move") {
+      const ok = engine.exports.movePageToNotebook(data.pageId || "", data.to || "");
+      if (!ok) throw new Error("Move refused");
+      const bytes = copyBytes(self.__out);
       const dest = copyBytes(self.__destOut);
-      if (!out) throw new Error("rewritten log missing");
-      const transfers = [out.buffer];
+      if (!bytes || !dest) throw new Error("Move did not rewrite both logs");
+      postMessage({ ok: true, bytes, dest }, [bytes.buffer, dest.buffer]);
+      return;
+    }
+    if (data.op === "place") {
+      const ok = engine.exports.placePageBefore(data.pageId || "", data.beforeId || null, data.notebookId || "");
+      if (!ok) throw new Error("Reorder refused");
+      const bytes = copyBytes(self.__out);
+      const dest = copyBytes(self.__destOut);
+      if (!bytes) throw new Error("Reorder did not rewrite the log");
+      const transfers = [bytes.buffer];
       if (dest) transfers.push(dest.buffer);
-      postMessage({ ok: true, bytes: out, dest }, transfers);
+      postMessage({ ok: true, bytes, dest }, transfers);
       return;
     }
-    const pageIds = [];
-    const count = teavm.exports.pageCount ? teavm.exports.pageCount() : 0;
-    for (let i = 0; i < count; i++) pageIds.push(String(teavm.exports.pageId(i)));
-    const xy = copyNumbers(self.__pageXY);
-    const widths = copyNumbers(self.__pageWidths);
-    const counts = copyInts(self.__pageCounts);
-    const heights = copyInts(self.__pageHeights);
-    const strokeAt = copyInts(self.__pageStrokeAt);
-    self.__zdl = null;
-    const buffers = [xy, widths, counts, heights, strokeAt].filter(Boolean).map((item) => item.buffer);
-    postMessage({
-      ok: true,
-      digest: String(self.__digest),
-      xy,
-      widths,
-      counts,
-      heights,
-      strokeAt,
-      pageIds,
-      pageWidth: teavm.exports.pageWidth ? teavm.exports.pageWidth() : 1264,
-      sliceHeight: teavm.exports.sliceHeight ? teavm.exports.sliceHeight() : 1420,
-      worker_ms: performance.now() - t0,
-    }, buffers);
+    if (data.op === "stroke") {
+      if (!data.id || engine.exports.selectNotebook(data.id) < 0) throw new Error("Notebook is not Ready");
+      const xy = data.xy instanceof Float32Array ? data.xy : new Float32Array(data.xy || []);
+      const pressure = data.pressure instanceof Float32Array ? data.pressure : new Float32Array(data.pressure || []);
+      if (!engine.exports.appendStroke(data.id, data.pageId || "", data.strokeId || "", xy, pressure)) {
+        throw new Error("Stroke refused");
+      }
+      const bytes = copyBytes(self.__out);
+      if (!bytes) throw new Error("Stroke did not rewrite the log");
+      const reply = pages(engine);
+      postMessage({ ...reply, bytes }, [bytes.buffer, reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      return;
+    }
+    if (data.op === "delete") {
+      if (!engine.exports.deletePage(data.pageId || "")) throw new Error("Delete refused");
+      const bytes = copyBytes(self.__out);
+      if (!bytes) throw new Error("Delete did not rewrite the log");
+      postMessage({ ok: true, bytes }, [bytes.buffer]);
+      return;
+    }
+    if (data.op === "undo") {
+      if (!engine.exports.undoPendingDelete()) throw new Error("Undo refused");
+      const bytes = copyBytes(self.__out);
+      postMessage({ ok: true, bytes }, bytes ? [bytes.buffer] : []);
+      return;
+    }
+    if (data.op === "commitDelete") {
+      engine.exports.commitPendingDelete();
+      postMessage({ ok: true });
+      return;
+    }
+    throw new Error("unknown engine call");
   } catch (err) {
-    const text = String(err && err.stack || err);
-    if (text.includes("log has no pages")) {
-      const empty = () => new Float32Array(0);
-      const ints = () => new Int32Array(0);
-      const xy = empty();
-      const widths = empty();
-      const counts = ints();
-      const heights = ints();
-      const strokeAt = ints();
-      postMessage({
-        ok: true,
-        digest: "page1_sha256=empty",
-        xy, widths, counts, heights, strokeAt,
-        pageIds: [],
-        pageWidth: 1264,
-        sliceHeight: 1420,
-        worker_ms: performance.now() - t0,
-      }, [xy.buffer, widths.buffer, counts.buffer, heights.buffer, strokeAt.buffer]);
-      return;
-    }
-    postMessage({ ok: false, error: text });
+    postMessage({ ok: false, error: String(err && err.stack || err) });
   }
 };
