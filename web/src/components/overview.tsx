@@ -7,7 +7,7 @@ import { NotebookMenu, type MenuMode } from "@/components/notebook-menu";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
-import { acceptPush, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, undoPendingDelete } from "@/lib/engine";
+import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, undoPendingDelete } from "@/lib/engine";
 import { busy, movedPagesToast, type WriteOp } from "@/lib/write-queue";
 import { beginPaper, forgetNotebookPaper, forgetPaper } from "@/components/page-ink-canvas";
 import { holdLibrary, loadLibrary, loadPages } from "@/lib/pages";
@@ -20,7 +20,6 @@ import {
   api,
   ApiError,
   fetcher,
-  notebookInkUrl,
   SCRATCHPAD,
   type BackupStatus,
   type Notebook,
@@ -181,7 +180,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     if (!selected?.id || !pagesRes.data || pagesRes.data.notebook_id === selected.id || pagesRes.isValidating) return;
     void pagesRes.mutate();
   }, [selected?.id, pagesRes.data, pagesRes.isValidating, pagesRes.mutate]);
-  const paperUrl = selected ? notebookInkUrl(selected.id, pages?.[0]?.rev ?? selected.rev) : null;
+  const paperUrl = selected ? `/web/notebooks/${selected.id}/ink?v=${pages?.[0]?.rev ?? selected.rev ?? ""}` : null;
   const [backupReady, setBackupReady] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setBackupReady(true), 0);
@@ -664,6 +663,31 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         index={viewerIndex}
         notebookTitle={selected?.title ?? ""}
         inkUrl={paperUrl}
+        canDraw={cloudWriter && !writeBusy}
+        onStroke={(pageId, stroke) => {
+          const log = pagesRes.data;
+          if (!selected || !log || log.notebook_id !== selected.id) return;
+          if (!beginWrite()) return;
+          void (async () => {
+            try {
+              const writer = await fetcher<WriterStatus>(api.writerKey);
+              const decision = acceptPush({
+                lease: writer.state === "cloud_live" ? "cloud" : "device",
+                baseRev: log.rev,
+                currentRev: log.rev,
+              });
+              if (!decision.ok) throw new ApiError(409, decision.reason);
+              const next = await appendStroke(selected.id, pageId, crypto.randomUUID(), stroke.xy, stroke.pressure);
+              await api.commitLog(selected.id, next.bytes, log.ink_hash, log.rev);
+              await showResident(selected.id);
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Stroke failed");
+              await showResident(selected.id).catch(() => {});
+            } finally {
+              endWrite();
+            }
+          })();
+        }}
         onIndexChange={(i) => setViewerTarget(i === null ? null : { kind: "index", index: i })}
         onFollowLink={followLink}
       />

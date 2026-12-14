@@ -1,5 +1,5 @@
 import { notebookReady, openNotebook, paperPages } from "@/lib/engine";
-import { api, fetcher, notebookInkUrl, readInk, type Notebook, type Page, type PageLink } from "@/lib/api";
+import { api, fetcher, readInk, type Notebook, type Page, type PageLink } from "@/lib/api";
 
 export interface LogPages {
   notebook_id: string;
@@ -45,7 +45,7 @@ export async function loadPages(notebookId: string, withLinks: boolean, view = t
     ? await paperPages(notebookId)
     : await openNotebook(
         notebookId,
-        await readInk(notebookInkUrl(notebookId, log.rev), log.ink_bytes, log.ink_hash),
+        await readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash),
         log.ink_hash,
       );
   if (view && typeof document !== "undefined") {

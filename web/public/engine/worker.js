@@ -124,6 +124,19 @@ onmessage = async (event) => {
       postMessage({ ok: true, bytes, dest }, transfers);
       return;
     }
+    if (data.op === "stroke") {
+      if (!data.id || engine.exports.selectNotebook(data.id) < 0) throw new Error("Notebook is not Ready");
+      const xy = data.xy instanceof Float32Array ? data.xy : new Float32Array(data.xy || []);
+      const pressure = data.pressure instanceof Float32Array ? data.pressure : new Float32Array(data.pressure || []);
+      if (!engine.exports.appendStroke(data.id, data.pageId || "", data.strokeId || "", xy, pressure)) {
+        throw new Error("Stroke refused");
+      }
+      const bytes = copyBytes(self.__out);
+      if (!bytes) throw new Error("Stroke did not rewrite the log");
+      const reply = pages(engine);
+      postMessage({ ...reply, bytes }, [bytes.buffer, reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      return;
+    }
     if (data.op === "delete") {
       if (!engine.exports.deletePage(data.pageId || "")) throw new Error("Delete refused");
       const bytes = copyBytes(self.__out);

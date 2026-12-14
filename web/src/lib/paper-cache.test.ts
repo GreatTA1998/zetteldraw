@@ -16,6 +16,7 @@ describe("moved page ink cache", () => {
     expect(pages).not.toContain("loadPages(id");
     const worker = readFileSync(new URL("../../public/engine/worker.js", import.meta.url), "utf8");
     expect(worker).toContain("movePageToNotebook");
+    expect(worker).toContain("appendStroke");
     expect(worker).toContain("openNotebook");
     expect(worker).not.toContain("rewriteLog");
     expect(worker).not.toContain("exports.rewrite");

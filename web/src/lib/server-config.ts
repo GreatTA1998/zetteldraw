@@ -10,8 +10,11 @@ export function serverUrl(): string {
 }
 
 /** Web OAuth client ID for Google Identity Services (public). */
+/** Public web client id. Same value the Boox build bakes when no override is passed. */
+const BOOX_WEB_CLIENT_ID = "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com";
+
 export function googleClientId(): string | null {
-  return process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || null;
+  return process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || BOOX_WEB_CLIENT_ID;
 }
 
 /**

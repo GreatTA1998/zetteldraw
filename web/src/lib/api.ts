@@ -63,12 +63,6 @@ export function proxied(serverPath: string | null): string | null {
   return serverPath ? serverPath.replace(/^\/web\//, "/api/zd/") : null;
 }
 
-/** Ready .zdl bytes, streamed by the sync worker on this origin. `rev` busts the paper cache after a move. */
-export function notebookInkUrl(notebookId: string, rev?: number | null): string {
-  const url = `/web/notebooks/${notebookId}/ink`;
-  return rev == null ? url : `${url}?v=${rev}`;
-}
-
 /** Download a notebook log and refuse a short or altered body. */
 export async function readInk(url: string, bytes: number, hash: string): Promise<Uint8Array> {
   const res = await fetch(url, { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(90_000) });

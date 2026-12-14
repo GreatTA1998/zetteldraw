@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { api, notebookInkUrl, readInk, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
+import { api, readInk, SCRATCHPAD, type Notebook, type WriterStatus } from "@/lib/api";
 import { acceptPush, movePage, openEngine, pageSlice, rewriteLog, type PageInk } from "@/lib/engine";
 
 const EXPECTED = "9bf7914f591ee3306a2e5e194f0c6914f17d04ae536f12f74d29244fe491721a";
@@ -11,7 +11,7 @@ async function loadScratchpad(): Promise<{ bytes: Uint8Array; source: string; re
     const pages = await fetch(`/api/zd/notebooks/${SCRATCHPAD}/pages`, { cache: "no-store" });
     if (pages.ok) {
       const log = (await pages.json()) as { ink_hash: string; ink_bytes: number; rev: number };
-      const bytes = await readInk(notebookInkUrl(SCRATCHPAD, log.rev), log.ink_bytes, log.ink_hash);
+      const bytes = await readInk(`/web/notebooks/${SCRATCHPAD}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash);
       return { bytes, source: "cloud", rev: log.rev };
     }
   } catch {
@@ -130,7 +130,7 @@ export default function EnginePage() {
       if (!pages.ok) throw new Error("Could not read the Scratchpad log.");
       const log = (await pages.json()) as { ink_hash: string; ink_bytes: number; rev: number };
       const before = index === 0 ? null : order[index - 1] ?? null;
-      const next = await rewriteLog(await readInk(notebookInkUrl(SCRATCHPAD, log.rev), log.ink_bytes, log.ink_hash), "reorder", pageId, before);
+      const next = await rewriteLog(await readInk(`/web/notebooks/${SCRATCHPAD}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash), "reorder", pageId, before);
       await api.commitLog(SCRATCHPAD, next.bytes, log.ink_hash, log.rev);
       setPushNote("Pushed the page order with the loaded rev.");
     } catch (err) {

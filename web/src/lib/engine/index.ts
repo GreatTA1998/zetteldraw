@@ -4,6 +4,7 @@ import type { EngineRuntime, PaperEngine } from "./types";
 
 export { acceptPush, movePage, pageSlice } from "./types";
 export {
+  appendStroke,
   cancelOpen,
   commitPendingDelete,
   deletePage,

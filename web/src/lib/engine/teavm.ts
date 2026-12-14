@@ -98,6 +98,19 @@ export async function paperPages(id: string): Promise<PageInk> {
   return inkOf(await call({ op: "pages", id }));
 }
 
+/** Pen-up. InkRenderer measures the widths, then NotebookPaper.appendStroke records the stroke. */
+export async function appendStroke(
+  notebookId: string,
+  pageId: string,
+  strokeId: string,
+  xy: Float32Array,
+  pressure: Float32Array,
+): Promise<{ bytes: Uint8Array; ink: PageInk }> {
+  const reply = await call({ op: "stroke", id: notebookId, pageId, strokeId, xy, pressure });
+  if (!reply.bytes) throw new Error("Stroke did not rewrite the log");
+  return { bytes: reply.bytes, ink: inkOf(reply) };
+}
+
 /** CanvasActivity.movePageToNotebook → RoomBoardRepository.movePageToNotebook. */
 export async function movePageToNotebook(pageId: string, destId: string): Promise<{ bytes: Uint8Array; dest: Uint8Array }> {
   const reply = await call({ op: "move", pageId, to: destId });

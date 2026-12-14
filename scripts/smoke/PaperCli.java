@@ -35,6 +35,32 @@ public final class PaperCli {
             Files.write(Path.of(args[3]), paper.bytes());
             return;
         }
+        if ("draw".equals(op)) {
+            int slice = index(paper, args[2]);
+            if (slice < 0) throw new IllegalArgumentException(args[2]);
+            float y = paper.origin(slice) + 90f;
+            ArrayList<TouchPoint> points = new ArrayList<>();
+            points.add(new TouchPoint(48, y, 0.5f, 1f, 0, 0, 1));
+            points.add(new TouchPoint(240, y + 70f, 0.5f, 1f, 0, 0, 2));
+            paper.appendStroke(InkRenderer.strokeOwning(args[3], points));
+            Files.write(Path.of(args[4]), paper.bytes());
+            return;
+        }
+        if ("has".equals(op)) {
+            int slice = index(paper, args[2]);
+            if (slice < 0) {
+                System.out.println("0");
+                return;
+            }
+            for (InkRenderer.InkStroke stroke : paper.touching(slice)) {
+                if (args[3].equals(stroke.id)) {
+                    System.out.println("1");
+                    return;
+                }
+            }
+            System.out.println("0");
+            return;
+        }
         if ("seed".equals(op)) {
             ArrayList<TouchPoint> points = new ArrayList<>();
             points.add(new TouchPoint(40, 80, 0.5f, 1f, 0, 0, 1));
