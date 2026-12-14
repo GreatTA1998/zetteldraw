@@ -31,7 +31,8 @@ function databaseUrl() {
   if (process.env.ZD_DATABASE_URL) return process.env.ZD_DATABASE_URL;
   const file = process.env.ZD_DATABASE_URL_FILE;
   if (!file) return "";
-  const line = readFileSync(file, "utf8").split("\n").find((row) => row.startsWith("DATABASE_URL_POOLER=") || row.startsWith("DATABASE_URL="));
+  const lines = readFileSync(file, "utf8").split("\n");
+  const line = lines.find((row) => row.startsWith("DATABASE_URL_POOLER=")) || lines.find((row) => row.startsWith("DATABASE_URL="));
   if (!line) throw new Error("database url missing");
   return line.slice(line.indexOf("=") + 1).trim();
 }
@@ -91,13 +92,18 @@ const require = createRequire(import.meta.url);
 const postgres = require("../../workers/sync/node_modules/postgres");
 const sql = postgres(url, { prepare: false, max: 1, ssl: "require" });
 try {
-  const aged = await sql.begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(7144, hashtext(${OWNER}))`;
-    return tx`UPDATE live_writers SET last_seen_at = ${Date.now() - TTL_MS - 1000}
-      WHERE user_id = ${OWNER} AND user_id <> ${ELTON}
-        AND lease_state = 'cloud_live' AND cloud_device_id = ${A}
-      RETURNING user_id`;
-  });
+  let aged;
+  try {
+    aged = await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(7144, hashtext(${OWNER}))`;
+      return tx`UPDATE live_writers SET last_seen_at = ${Date.now() - TTL_MS - 1000}
+        WHERE user_id = ${OWNER} AND user_id <> ${ELTON}
+          AND lease_state = 'cloud_live' AND cloud_device_id = ${A}
+        RETURNING user_id`;
+    });
+  } catch {
+    throw new Error("could not age the throwaway heartbeat");
+  }
   if (aged.length !== 1) throw new Error("aged " + aged.length + " rows");
   const expired = await api("/sync/claim-writer", { device_id: A, device_label: "smoke-a", synced_rev: 0 }, true);
   if (expired.status !== 403) throw new Error("expired holder could still claim (" + expired.status + ")");
