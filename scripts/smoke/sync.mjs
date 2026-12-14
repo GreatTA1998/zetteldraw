@@ -100,7 +100,7 @@ console.log("boox stroke reached the pull");
 const port = String(9610 + Math.floor(Math.random() * 20));
 const chrome = spawn("google-chrome", [
   "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
-  "--user-data-dir=/tmp/zd-sync-chrome", "--remote-debugging-port=" + port,
+  "--user-data-dir=/tmp/zd-sync-chrome-" + port, "--remote-debugging-port=" + port,
   "--window-size=1400,900", "about:blank",
 ], { stdio: "ignore" });
 
@@ -129,8 +129,10 @@ try {
   });
   const evaluate = async (expression) => {
     const got = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (got.result?.exceptionDetails) throw new Error(got.result.exceptionDetails.exception?.description || got.result.exceptionDetails.text);
-    return got.result.result.value;
+    // Reload destroys the execution context; the next poll sees the new page.
+    if (!got.result || got.error) return undefined;
+    if (got.result.exceptionDetails) throw new Error(got.result.exceptionDetails.exception?.description || got.result.exceptionDetails.text);
+    return got.result.result?.value;
   };
   await send("Network.enable");
   await send("Network.setCookie", { name: "zd_token", value: token, url: origin, path: "/" });
@@ -142,7 +144,8 @@ try {
       if (value) return value;
       await sleep(250);
     }
-    throw new Error(label);
+    const text = await evaluate("document.body ? document.body.innerText.slice(0, 240) : ''");
+    throw new Error(label + ": " + text);
   };
   await until(`document.body && document.body.innerText.includes("Scratchpad")`, "library did not open");
   await evaluate(`(() => {
@@ -158,23 +161,23 @@ try {
     row.click();
     return true;
   })()`);
-  await until(`document.querySelector("canvas") && document.querySelector("canvas").width > 200`, "notebook ink did not paint");
-  const inked = await evaluate(`(() => {
-    const canvas = [...document.querySelectorAll("canvas")].find((item) => item.width > 400);
-    if (!canvas) return 0;
+  const dark = `(() => {
+    const canvas = [...document.querySelectorAll("canvas")].sort((a, b) => b.width - a.width)[0];
+    if (!canvas || canvas.width < 200) return 0;
     const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
     let n = 0;
-    for (let i = 0; i < data.length; i += 16) if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) n++;
+    for (let i = 0; i < data.length; i += 16) if (data[i + 3] > 10 && data[i] < 40 && data[i + 1] < 40 && data[i + 2] < 40) n++;
     return n;
-  })()`);
-  if (!inked) throw new Error("Boox stroke is not visible on the web page");
-  console.log("boox stroke visible on web");
+  })()`;
+  await until(`document.querySelector("canvas") && ${dark} > 0`, "notebook ink did not paint");
   await evaluate(`(() => {
     const card = [...document.querySelectorAll("button")].find((el) => el.querySelector("canvas"));
     if (!card) throw new Error("page card missing");
     card.click();
     return true;
   })()`);
+  await until(`document.querySelector("[aria-label='Draw on this page']") && ${dark} > 0`, "Boox stroke is not visible on the web page");
+  console.log("boox stroke visible on web");
   const canvasBox = await until(`(() => {
     const canvas = document.querySelector("[aria-label='Draw on this page']");
     if (!canvas) return null;
@@ -199,7 +202,15 @@ try {
   if (!after || strokes(after.file, pageId) <= beforeWeb) throw new Error("web stroke missing from the Boox pull");
   console.log("web stroke reached the Boox pull");
   await send("Page.reload");
-  await until(`document.querySelector("[aria-label='Draw on this page']")`, "reload did not reopen the page");
+  await sleep(500);
+  await until(`document.body && document.body.innerText.includes(${JSON.stringify(book.title)}) && !!document.querySelector("canvas")`, "reload did not reopen the notebook");
+  await evaluate(`(() => {
+    const card = [...document.querySelectorAll("button")].find((el) => el.querySelector("canvas"));
+    if (!card) throw new Error("page card missing after reload");
+    card.click();
+    return true;
+  })()`);
+  await until(`!!document.querySelector("[aria-label='Draw on this page']")`, "reload did not reopen the page");
   const still = await evaluate(`(() => {
     const canvas = document.querySelector("[aria-label='Draw on this page']");
     if (!canvas || canvas.width < 200) return 0;

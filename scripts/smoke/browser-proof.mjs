@@ -87,7 +87,7 @@ try {
   await page.locator("iframe").first().waitFor({ timeout: 20000 });
   console.log("google sign-in visible");
 
-  await context.addCookies([{ name: "zd_token", value: token, url: origin, path: "/" }]);
+  await context.addCookies([{ name: "zd_token", value: token, url: origin }]);
   await page.goto(origin + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
   await page.getByRole("button", { name: "Scratchpad" }).waitFor({ timeout: 30000 });
   await openNotebook(page, "smoke-00");
