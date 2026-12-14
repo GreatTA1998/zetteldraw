@@ -9,6 +9,7 @@ import {
   getWriterStatus,
   handBack,
   handOff,
+  releaseCloudDevice,
   insertSyncDiag,
   logHeads,
   MissingBlobsError,
@@ -341,6 +342,14 @@ export default {
         const deviceId = typeof body.device_id === "string" && body.device_id.length >= 8 ? body.device_id : undefined;
         const backup = await backupStatus(db, ink, scope);
         return finish(json(await handOff(db, scope.userId, backup.ready_for_device_restore, { target, deviceId })));
+      }
+
+      if (request.method === "POST" && path === "/web/writer/release") {
+        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
+        const body = (await request.json().catch(() => ({}))) as { device_id?: unknown };
+        const deviceId = typeof body.device_id === "string" ? body.device_id : "";
+        if (deviceId.length < 8) return finish(json({ error: "bad_request", message: "device_id required" }, 400));
+        return finish(json(await releaseCloudDevice(db, scope.userId, deviceId)));
       }
 
       if (request.method === "POST" && path === "/web/writer/lost-device") {

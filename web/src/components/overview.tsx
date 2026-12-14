@@ -4,6 +4,7 @@ import { AlertCircle, Grid2x2, Grid3x3, Loader2, Plus, RefreshCw } from "lucide-
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import useSWR from "swr";
 import { toast } from "sonner";
+import { HandOffDialog } from "@/components/hand-off-dialog";
 import { NotebookMenu, type MenuMode } from "@/components/notebook-menu";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
@@ -17,6 +18,7 @@ import { api, ApiError, fetcher } from "@/lib/api";
 
 const MIN_COLUMNS = 2;
 const MAX_COLUMNS = 16;
+const HELD = "zd.cloud-held";
 
 /** One readable sentence; never a stack trace or an HTML error page. */
 function readable(err: unknown): string {
@@ -87,7 +89,11 @@ function Library({ onSignedOut, canSignOut }: { onSignedOut: () => void; canSign
   const ready = mode === "editing" && status !== null;
   const loaded = ready && status.lastSyncedAt > 0;
   const writer = useSWR<WriterStatus>(ready ? "/web/writer" : null, engine.writerStatus, { refreshInterval: 30_000 });
-  const writable = writer.data?.state === "cloud_live" && writer.data.cloud_device_id === status?.deviceId;
+  const cloud = writer.data?.state === "cloud_live";
+  const otherBrowser = cloud && !!writer.data?.cloud_device_id && writer.data.cloud_device_id !== status?.deviceId;
+  const writable = cloud && !!writer.data?.cloud_seat_held && writer.data.cloud_device_id === status?.deviceId;
+  const [takeover, setTakeover] = useState(false);
+  const resumed = useRef(false);
 
   const [notebooks, setNotebooks] = useState<Notebook[]>();
   const [openId, setOpenId] = usePersistent("zd.open", SCRATCHPAD);
@@ -119,6 +125,22 @@ function Library({ onSignedOut, canSignOut }: { onSignedOut: () => void; canSign
     });
   }, [loaded, openId, setOpenId]);
 
+  useEffect(() => {
+    const id = status?.deviceId;
+    if (!id) return;
+    if (writable) sessionStorage.setItem(HELD, id);
+    else if (otherBrowser) sessionStorage.removeItem(HELD);
+  }, [writable, otherBrowser, status?.deviceId]);
+  useEffect(() => {
+    const id = status?.deviceId;
+    const data = writer.data;
+    if (!loaded || !id || !data || data.state !== "cloud_live" || status?.restoring || resumed.current) return;
+    if (sessionStorage.getItem(HELD) !== id) return;
+    if (data.cloud_device_id && data.cloud_device_id !== id) return;
+    if (data.cloud_seat_held && data.cloud_device_id === id) return;
+    resumed.current = true;
+    void engine.resumeHere().then(() => writer.mutate(), (err) => toast.error(readable(err)));
+  }, [loaded, status?.deviceId, status?.restoring, writer, writer.data]);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 639px)");
     const sync = () => setNarrow(mq.matches);
@@ -210,6 +232,11 @@ function Library({ onSignedOut, canSignOut }: { onSignedOut: () => void; canSign
           <p className="mr-auto truncate text-xs text-muted-foreground" title={status?.syncError ?? undefined}>
             {statusLine(status, writer.data, writable)}
           </p>
+          {loaded && cloud && !writable ? (
+            <Button variant="outline" size="sm" onClick={() => setTakeover(true)}>
+              Edit in this browser
+            </Button>
+          ) : null}
           {loaded && !writable ? (
             <Button variant="outline" size="sm" onClick={() => void write(engine.refreshCopy)}>
               Refresh copy
@@ -305,6 +332,7 @@ function Library({ onSignedOut, canSignOut }: { onSignedOut: () => void; canSign
         }
       />
 
+      <HandOffDialog open={takeover} onOpenChange={setTakeover} deviceId={status?.deviceId ?? null} />
       <PageViewer
         ink={shown}
         index={viewerIndex >= 0 ? viewerIndex : null}
@@ -321,8 +349,11 @@ function Library({ onSignedOut, canSignOut }: { onSignedOut: () => void; canSign
 function statusLine(status: EngineStatus | null, writer: WriterStatus | undefined, writable: boolean): string {
   if (!status) return "Starting…";
   if (!writable) {
-    const who = writer?.state === "cloud_live" ? "Another browser" : writer?.state === "live" ? writer.device_label || "Your Boox" : null;
-    return who ? `Read-only copy. ${who} is the writer.` : "Read-only copy.";
+    if (writer?.state === "cloud_live") {
+      if (!writer.cloud_device_id) return "Read-only copy. No browser is editing.";
+      return writer.cloud_seat_held ? "Read-only copy. Another browser is the writer." : "Read-only copy. That browser stopped.";
+    }
+    return writer?.state === "live" ? `Read-only copy. ${writer.device_label || "Your Boox"} is the writer.` : "Read-only copy.";
   }
   if (status.syncError) return `Saved in this browser. Not synced: ${readable(status.syncError)}`;
   return status.outbox ? "Saved in this browser. Syncing…" : "Saved and synced";

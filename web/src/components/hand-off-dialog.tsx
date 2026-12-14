@@ -4,7 +4,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { cancelHandOff, confirmLostDevice, handBack, handOff, writerStatus, type WriterStatus } from "@/engine";
+import { cancelHandOff, confirmLostDevice, handBack, handOff, resumeHere, writerStatus, type WriterStatus } from "@/engine";
 
 type Action = "hand-off" | "cancel" | "lost-device" | "hand-back";
 
@@ -27,6 +27,12 @@ function summary(s: WriterStatus, here: boolean): { title: string; steps: string
     };
   }
   if (s.state === "cloud_live") {
+    if (!s.cloud_device_id || !s.cloud_seat_held) {
+      return {
+        title: s.cloud_device_id ? "That browser stopped" : "No browser is editing",
+        steps: ["This browser can take the writer seat.", "Strokes the other browser never synced stay on that browser."],
+      };
+    }
     return {
       title: "Another browser is the writer",
       steps: [
@@ -59,7 +65,11 @@ export function HandOffDialog({ open, onOpenChange, deviceId }: { open: boolean;
     setBusy(action);
     setActionError(null);
     try {
-      if (action === "hand-off") await handOff();
+      if (action === "hand-off") {
+        const other = !!data?.cloud_device_id && data.cloud_device_id !== deviceId;
+        if (data?.state === "cloud_live" && !other) await resumeHere();
+        else await handOff();
+      }
       else if (action === "hand-back") await handBack();
       else await (action === "cancel" ? cancelHandOff() : confirmLostDevice());
       setConfirmLost(false);

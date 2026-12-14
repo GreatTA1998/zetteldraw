@@ -203,7 +203,9 @@ export class FakePostgres implements SqlRunner {
       const row = st.live_writers.get(userId);
       if (!row) return { rows: [] };
 
-      if (sql.includes("SET cloud_device_id = $2")) {
+      if (sql.includes("SET cloud_device_id = NULL")) {
+        if (row.lease_state === "cloud_live" && row.cloud_device_id === String(params[1])) row.cloud_device_id = null;
+      } else if (sql.includes("SET cloud_device_id = $2")) {
         row.cloud_device_id = String(params[1]);
         row.last_seen_at = Number(params[2]);
       } else if (sql.includes("SET device_id = $2")) {

@@ -100,6 +100,12 @@ export function startEngine(steal = false): void {
         changed();
         return;
       }
+      const onHide = () => {
+        const id = status?.deviceId;
+        if (!id) return;
+        navigator.sendBeacon("/web/writer/release", new Blob([JSON.stringify({ device_id: id })], { type: "application/json" }));
+      };
+      addEventListener("pagehide", onHide);
       await boot(false);
       await new Promise(() => {});
     })
@@ -123,6 +129,12 @@ export async function handOff(): Promise<void> {
   await bindHere(status.deviceId);
   held = null;
   await boot(true);
+}
+
+/** Take a vacant cloud seat without dropping this browser's library. */
+export async function resumeHere(): Promise<void> {
+  if (!status?.deviceId) throw new Error("This browser's notebook engine is not running.");
+  await bindHere(status.deviceId);
 }
 
 /** A read-only browser is frozen like a Boox that is not the writer; this restores the cloud's copy again. */

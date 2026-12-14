@@ -5,6 +5,11 @@
  * Single per-user lock: pg_advisory_xact_lock(7144, hashtext(user_id)).
  * 48h handoff_until expiry safely falls back to return_state (same device_live or cloud_live)
  * with zero data deleted and no other device having claimed.
+ *
+ * A cloud seat is one browser: cloud_device_id. claim/push refresh last_seen_at.
+ * The seat is held only while that id is set and last_seen_at is inside CLOUD_LEASE_TTL_MS.
+ * Release clears the id only when it is the caller's. Expiry fences a silent holder;
+ * Hand off is the only way another browser takes the seat.
  */
 
 import {
@@ -65,8 +70,18 @@ export interface WriterStatus {
   writer_kind: "device" | "cloud" | null;
   cloud_edit_count: number;
   cloud_device_id?: string | null;
+  /** cloud_live and a browser id whose heartbeat is inside {@link CLOUD_LEASE_TTL_MS}. */
+  cloud_seat_held?: boolean;
   backup_ready: boolean;
   note: string;
+}
+
+/** Two missed minute-syncs. A closed tab stops heartbeats; expiry fences it if pagehide never ran. */
+export const CLOUD_LEASE_TTL_MS = 3 * 60 * 1000;
+
+/** True only when some browser is bound and its heartbeat is still inside the TTL. */
+export function cloudSeatHeld(row: LiveWriterRow, now = Date.now()): boolean {
+  return !!row.cloud_device_id && now - Number(row.last_seen_at) < CLOUD_LEASE_TTL_MS;
 }
 
 export interface ClaimResult {
@@ -248,6 +263,7 @@ export function statusFromRow(
       writer_kind: "cloud",
       cloud_edit_count: edits,
       cloud_device_id: row.cloud_device_id ?? null,
+      cloud_seat_held: cloudSeatHeld(row, now),
       backup_ready: backupReady,
       note: "A browser is the live writer. Devices are read-only until Hand back." + cancelCopy,
     };
@@ -381,7 +397,7 @@ export async function claimWriter(
     const currentLabel = ls === "cloud_live" ? "Cloud" : row.device_label || shortId(row.device_id);
     const currentSince = Number(row.claimed_at);
 
-    if (ls === "cloud_live" && row.cloud_device_id === deviceId) {
+    if (ls === "cloud_live" && row.cloud_device_id === deviceId && cloudSeatHeld(row, now)) {
       await tx.query("UPDATE live_writers SET last_seen_at = $2 WHERE user_id = $1", [userId, now]);
       return { claimed: true, status: "already", sot_label: "Cloud", sot_since: currentSince };
     }
@@ -486,7 +502,7 @@ export async function requireDeviceWriterTx(
   const ls = leaseStateOf(row, now);
   const label = ls === "cloud_live" ? "Cloud" : row.device_label || shortId(row.device_id);
   const since = Number(row.claimed_at);
-  if (ls === "cloud_live" && row.cloud_device_id === deviceId) {
+  if (ls === "cloud_live" && row.cloud_device_id === deviceId && cloudSeatHeld(row, now)) {
     // Any browser push closes Cancel: the previous Boox no longer has every change.
     await tx.query(
       "UPDATE live_writers SET last_seen_at = $2, cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1",
@@ -669,6 +685,27 @@ export async function handOff(
       );
     }
     return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+  });
+}
+
+/**
+ * Drop this browser's cloud seat. The per-account lock is held, and the update
+ * matches only this user's cloud_live row whose cloud_device_id is deviceId.
+ * A Boox lease and any other browser's seat are left as they are.
+ */
+export async function releaseCloudDevice(
+  db: SqlRunner,
+  userId: string,
+  deviceId: string,
+  now = Date.now(),
+): Promise<WriterStatus> {
+  return withUserLock(db, { kind: "user", userId }, async (tx) => {
+    await tx.query(
+      `UPDATE live_writers SET cloud_device_id = NULL
+       WHERE user_id = $1 AND cloud_device_id = $2 AND lease_state = 'cloud_live'`,
+      [userId, deviceId],
+    );
+    return statusFromRow(await loadWriter(tx, userId), undefined, now);
   });
 }
 

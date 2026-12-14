@@ -3,10 +3,12 @@ import {
   assertCanPush,
   cancelHandOff,
   claimWriter,
+  CLOUD_LEASE_TTL_MS,
   getWriterStatus,
   handOff,
   NotLiveWriter,
   prepareSeal,
+  releaseCloudDevice,
 } from "../src/index.js";
 import { FakePostgres, makeZdlBlob, MemoryR2Store } from "./harness.js";
 
@@ -66,5 +68,52 @@ describe("lease gates that the Fastify twin used to pin", () => {
     expect(moved.cloud_device_id).toBe(SECOND);
     await expect(assertCanPush(db, scope, BROWSER, 170)).rejects.toBeInstanceOf(NotLiveWriter);
     await assertCanPush(db, scope, SECOND, 170);
+  });
+
+  it("fences a cloud browser after the heartbeat expires, and release clears only that browser", async () => {
+    const db = new FakePostgres();
+    const scope = { kind: "user", userId: USER } as const;
+    const A = "web-browser-one";
+    const B = "web-browser-two";
+    const r2 = new MemoryR2Store();
+    const blob = await makeZdlBlob([PAGE], 1);
+    await r2.put(blob.hash, blob.bytes);
+    await claimWriter(db, USER, DEV, "Boox", { now: 100 });
+    await prepareSeal(db, r2, scope, DEV, "Boox", [{ id: LOG, ink_hash: blob.hash }], 110);
+    const t0 = 1_000_000;
+    const taken = await handOff(db, USER, true, { deviceId: A, now: t0 });
+    expect(taken.cloud_seat_held).toBe(true);
+    await expect(claimWriter(db, USER, A, "", { now: t0 + CLOUD_LEASE_TTL_MS })).rejects.toBeInstanceOf(NotLiveWriter);
+    await expect(assertCanPush(db, scope, A, t0 + CLOUD_LEASE_TTL_MS)).rejects.toBeInstanceOf(NotLiveWriter);
+    const stale = await getWriterStatus(db, USER, true, t0 + CLOUD_LEASE_TTL_MS);
+    expect(stale.cloud_device_id).toBe(A);
+    expect(stale.cloud_seat_held).toBe(false);
+    expect(stale.lease_state).toBe("cloud_live");
+
+    const moved = await handOff(db, USER, true, { deviceId: B, now: t0 + CLOUD_LEASE_TTL_MS + 5 });
+    expect(moved.cloud_device_id).toBe(B);
+    expect(moved.cloud_seat_held).toBe(true);
+    await expect(assertCanPush(db, scope, A, t0 + CLOUD_LEASE_TTL_MS + 6)).rejects.toBeInstanceOf(NotLiveWriter);
+    await assertCanPush(db, scope, B, t0 + CLOUD_LEASE_TTL_MS + 6);
+
+    const untouched = await releaseCloudDevice(db, USER, A, t0 + CLOUD_LEASE_TTL_MS + 7);
+    expect(untouched.cloud_device_id).toBe(B);
+    expect(untouched.lease_state).toBe("cloud_live");
+    const vacant = await releaseCloudDevice(db, USER, B, t0 + CLOUD_LEASE_TTL_MS + 8);
+    expect(vacant.cloud_device_id ?? null).toBeNull();
+    expect(vacant.lease_state).toBe("cloud_live");
+    expect(vacant.cloud_seat_held).toBe(false);
+    await expect(assertCanPush(db, scope, B, t0 + CLOUD_LEASE_TTL_MS + 9)).rejects.toBeInstanceOf(NotLiveWriter);
+    const again = await handOff(db, USER, true, { deviceId: A, now: t0 + CLOUD_LEASE_TTL_MS + 10 });
+    expect(again.cloud_device_id).toBe(A);
+    expect(again.cloud_seat_held).toBe(true);
+  });
+
+  it("does not release a Boox device_live lease", async () => {
+    const db = new FakePostgres();
+    await claimWriter(db, USER, DEV, "Boox", { now: 100 });
+    const after = await releaseCloudDevice(db, USER, DEV, 110);
+    expect(after.lease_state).toBe("device_live");
+    await assertCanPush(db, { kind: "user", userId: USER }, DEV, 120);
   });
 });

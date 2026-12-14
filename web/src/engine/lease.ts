@@ -6,6 +6,8 @@ export interface WriterStatus {
   writer_kind?: "device" | "cloud" | null;
   /** The browser engine that holds the cloud lease. */
   cloud_device_id?: string | null;
+  /** Server clock: a browser id is bound and its heartbeat is inside the cloud TTL. */
+  cloud_seat_held?: boolean;
   can_hand_back?: boolean;
   can_cancel_cloud?: boolean;
   cloud_edit_count?: number;

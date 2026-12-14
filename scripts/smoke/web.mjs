@@ -153,6 +153,10 @@ try {
     if ((await pagesIn(reader.page, NOTEBOOK)) !== before) throw new Error("a fresh browser restored a different " + NOTEBOOK);
     if ((await pagesIn(reader.page, MOVED)) !== movedBefore + 1) throw new Error("a fresh browser restored a different " + MOVED);
     console.log("fresh browser restored both notebooks from the cloud");
+    await reader.page.getByRole("button", { name: "Edit in this browser" }).click();
+    await reader.page.getByRole("button", { name: "Switch editing to this browser" }).waitFor(SLOW);
+    await reader.page.keyboard.press("Escape");
+    console.log("second browser stays read-only until it confirms takeover");
   } finally {
     await reader.context.close();
   }
