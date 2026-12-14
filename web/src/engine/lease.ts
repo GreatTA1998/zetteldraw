@@ -21,6 +21,9 @@ export interface WriterStatus {
   note: string;
 }
 
+const LAST = "zd.writer";
+
+/** Like Boox's lease snapshot: while the server can't be reached, the last answer stands. */
 async function writer(path: string, body?: object): Promise<WriterStatus> {
   let res: Response;
   try {
@@ -32,10 +35,13 @@ async function writer(path: string, body?: object): Promise<WriterStatus> {
       signal: AbortSignal.timeout(90_000),
     });
   } catch {
+    const last = body ? null : localStorage.getItem(LAST);
+    if (last) return JSON.parse(last) as WriterStatus;
     throw new Error("Can't reach zetteldraw. Check your connection.");
   }
   const reply = (await res.json().catch(() => null)) as (WriterStatus & { message?: string; error?: string }) | null;
   if (!res.ok || !reply) throw new Error(reply?.message || reply?.error || `Request failed (${res.status}).`);
+  localStorage.setItem(LAST, JSON.stringify(reply));
   return reply;
 }
 

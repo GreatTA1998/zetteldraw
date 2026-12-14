@@ -90,7 +90,11 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         return out;
     }
 
+    /** Every read walks the chain, so past 8 links the stroke is copied out with the same sums. */
     StrokePoints shifted(float dx, float dy) {
+        if (shift != null && shift.depth >= 8) {
+            return copy().shifted(dx, dy);
+        }
         StrokePoints out = new StrokePoints();
         out.x = x;
         out.y = y;

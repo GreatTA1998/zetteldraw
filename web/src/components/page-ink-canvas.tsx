@@ -5,7 +5,11 @@ import { pageSlice, type PageInk } from "@/engine";
 
 export const PAGE_ASPECT = "1264 / 1680";
 
-/** Paints one page of the open notebook from the engine's arrays. Returns the stroke count. */
+/**
+ * Paints one page of the open notebook from the engine's arrays. Returns the stroke count.
+ * Segments are batched by width, quantized to a quarter output pixel: one stroke() per width
+ * instead of one per segment. Ink is one opaque colour, so draw order does not show.
+ */
 function paint(canvas: HTMLCanvasElement, ink: PageInk, pageId: string, outWidth: number): number {
   const slice = pageSlice(ink, pageId);
   const scale = outWidth / ink.pageWidth;
@@ -18,26 +22,30 @@ function paint(canvas: HTMLCanvasElement, ink: PageInk, pageId: string, outWidth
   ctx.scale(scale, scale);
   ctx.translate(0, -slice.origin);
   ctx.lineCap = "round";
-  ctx.lineJoin = "round";
   ctx.strokeStyle = ctx.fillStyle = "#111111";
   const minWidth = 1.1 / scale;
+  const widths = new Map<number, Path2D>();
+  const dots = new Path2D();
   let p = slice.pointAt;
   for (let s = slice.from; s < slice.to; p += ink.counts[s++]) {
     const n = ink.counts[s];
     const width = (i: number) => Math.max(ink.widths[p + i], minWidth);
     if (n === 1) {
-      ctx.beginPath();
-      ctx.arc(ink.xy[p * 2], ink.xy[p * 2 + 1], width(0) / 2, 0, Math.PI * 2);
-      ctx.fill();
+      dots.moveTo(ink.xy[p * 2] + width(0) / 2, ink.xy[p * 2 + 1]);
+      dots.arc(ink.xy[p * 2], ink.xy[p * 2 + 1], width(0) / 2, 0, Math.PI * 2);
     }
     for (let i = 1; i < n; i++) {
-      ctx.lineWidth = (width(i - 1) + width(i)) / 2;
-      ctx.beginPath();
-      ctx.moveTo(ink.xy[(p + i - 1) * 2], ink.xy[(p + i - 1) * 2 + 1]);
-      ctx.lineTo(ink.xy[(p + i) * 2], ink.xy[(p + i) * 2 + 1]);
-      ctx.stroke();
+      const key = Math.round(((width(i - 1) + width(i)) / 2) * scale * 4);
+      const path = widths.get(key) ?? widths.set(key, new Path2D()).get(key)!;
+      path.moveTo(ink.xy[(p + i - 1) * 2], ink.xy[(p + i - 1) * 2 + 1]);
+      path.lineTo(ink.xy[(p + i) * 2], ink.xy[(p + i) * 2 + 1]);
     }
   }
+  for (const [key, path] of widths) {
+    ctx.lineWidth = key / 4 / scale;
+    ctx.stroke(path);
+  }
+  ctx.fill(dots);
   return slice.to - slice.from;
 }
 
