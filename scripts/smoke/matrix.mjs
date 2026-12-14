@@ -278,6 +278,10 @@ try {
   const beforeMove = { source: await ink(source.id), dest: await ink(dest.id) };
   const moved = idsOf(beforeMove.source.digest)[0];
   const strokes = beforeMove.source.digest.split("\n").find((line) => line.startsWith(moved));
+  await openNotebook(dest.id);
+  await cardsBecome(idsOf(beforeMove.dest.digest).length, "destination opened before the move");
+  await openNotebook(source.id);
+  await cardsBecome(idsOf(beforeMove.source.digest).length, "source after destination was opened");
   await evalJs(`document.querySelector('button[aria-label="Move page 1"]')?.click()`);
   for (let i = 0; i < 40; i++) {
     if (await evalJs(`!!document.getElementById("notebook-row-${dest.id}") && document.body.innerText.includes("Move page to notebook")`)) break;
@@ -287,26 +291,57 @@ try {
   await cardsBecome(idsOf(beforeMove.source.digest).length - 1, "source after move");
   await openNotebook(dest.id);
   await cardsBecome(idsOf(beforeMove.dest.digest).length + 1, "destination after move");
-  let movedInk = 0;
+  const destPages = idsOf(beforeMove.dest.digest).length + 1;
+  await evalJs(`document.querySelector('button[aria-label="Open page ${destPages} of ${destPages}"]')?.scrollIntoView({ block: "center" })`);
+  let movedInk = { width: 0, nonwhite: 0 };
   for (let i = 0; i < 40; i++) {
     movedInk = await evalJs(`(() => {
-      const cards = [...document.querySelectorAll('button[aria-label^="Open page"]')];
-      const card = cards[cards.length - 1];
+      const card = document.querySelector('button[aria-label="Open page ${destPages} of ${destPages}"]');
       const canvas = card && card.querySelector("canvas");
-      if (!canvas || !canvas.width) return 0;
+      if (!canvas || canvas.width < 400) return { width: canvas ? canvas.width : 0, nonwhite: 0 };
       const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
       let n = 0;
       for (let p = 0; p < data.length; p += 16) if (data[p] < 250 || data[p + 1] < 250 || data[p + 2] < 250) n++;
-      return n;
+      return { width: canvas.width, nonwhite: n, pixels: canvas.width * canvas.height };
     })()`);
-    if (movedInk > 8) break;
+    if (movedInk.width >= 400 && movedInk.nonwhite > 8 && movedInk.nonwhite < movedInk.pixels) break;
     await sleep(250);
   }
-  if (movedInk <= 8) throw new Error(`moved page on the destination has no strokes (${movedInk})`);
+  if (movedInk.width < 400 || movedInk.nonwhite <= 8 || movedInk.nonwhite >= movedInk.pixels) {
+    throw new Error(`moved page on the destination is blank (${JSON.stringify(movedInk)})`);
+  }
+  await evalJs(`document.querySelector('button[aria-label="Open page ${destPages} of ${destPages}"]')?.click()`);
+  let viewer = "";
+  for (let i = 0; i < 40; i++) {
+    viewer = await evalJs(`document.querySelector("[role=dialog]")?.innerText || ""`);
+    if (viewer.includes("Blank page") || (viewer.includes(`· ${destPages}`) && !viewer.includes("Loading ink"))) break;
+    await sleep(250);
+  }
+  if (!viewer.includes(`· ${destPages}`) || viewer.includes("Blank page") || viewer.includes("Loading ink")) {
+    throw new Error("moved page viewer is blank: " + viewer.slice(0, 180));
+  }
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", windowsVirtualKeyCode: 27 });
+  await sleep(300);
   await openNotebook(source.id);
   await openNotebook(dest.id);
   await cardsBecome(idsOf(beforeMove.dest.digest).length + 1, "destination after switch back");
-  if (movedInk <= 8) throw new Error("moved page blank after A-B-A-B");
+  await evalJs(`document.querySelector('button[aria-label="Open page ${destPages} of ${destPages}"]')?.scrollIntoView({ block: "center" })`);
+  movedInk = { width: 0, nonwhite: 0, pixels: 0 };
+  for (let i = 0; i < 40; i++) {
+    movedInk = await evalJs(`(() => {
+      const card = document.querySelector('button[aria-label="Open page ${destPages} of ${destPages}"]');
+      const canvas = card && card.querySelector("canvas");
+      if (!canvas || canvas.width < 400) return { width: canvas ? canvas.width : 0, nonwhite: 0, pixels: 0 };
+      const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      let n = 0;
+      for (let p = 0; p < data.length; p += 16) if (data[p] < 250 || data[p + 1] < 250 || data[p + 2] < 250) n++;
+      return { width: canvas.width, nonwhite: n, pixels: canvas.width * canvas.height };
+    })()`);
+    if (movedInk.width >= 400 && movedInk.nonwhite > 8 && movedInk.nonwhite < movedInk.pixels) break;
+    await sleep(250);
+  }
+  if (movedInk.width < 400 || movedInk.nonwhite <= 8 || movedInk.nonwhite >= movedInk.pixels) throw new Error("moved page blank after A-B-A-B");
   await openNotebook(source.id);
   await cardsBecome(idsOf(beforeMove.source.digest).length - 1, "source after switch");
   await saved();

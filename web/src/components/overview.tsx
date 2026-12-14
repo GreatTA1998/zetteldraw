@@ -9,7 +9,7 @@ import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
 import { acceptPush, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, undoPendingDelete } from "@/lib/engine";
 import { busy, movedPagesToast, type WriteOp } from "@/lib/write-queue";
-import { beginPaper, forgetPaper } from "@/components/page-ink-canvas";
+import { beginPaper, forgetNotebookPaper, forgetPaper } from "@/components/page-ink-canvas";
 import { holdLibrary, loadLibrary, loadPages } from "@/lib/pages";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
@@ -267,7 +267,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
 
   async function showResident(notebookId: string) {
     const log = await loadPages(notebookId, false, notebookId === selected?.id);
-    if (paperUrl) forgetPaper(paperUrl);
+    forgetNotebookPaper(notebookId);
     void mutate(`${api.pagesKey(notebookId)}?links=0`, log, { revalidate: false });
   }
 

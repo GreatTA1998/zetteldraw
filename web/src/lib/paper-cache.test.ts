@@ -5,7 +5,10 @@ describe("moved page ink cache", () => {
   it("paints from the resident paper, not a second replay", () => {
     const canvas = readFileSync(new URL("../components/page-ink-canvas.tsx", import.meta.url), "utf8");
     expect(canvas).toContain("paperPages");
+    expect(canvas).toContain("forgetNotebookPaper");
     expect(canvas).not.toContain("openEngine");
+    const overview = readFileSync(new URL("../components/overview.tsx", import.meta.url), "utf8");
+    expect(overview).toContain("forgetNotebookPaper(notebookId)");
     const pages = readFileSync(new URL("./pages.ts", import.meta.url), "utf8");
     expect(pages).toContain("openNotebook");
     expect(pages).toContain("loadLibrary");

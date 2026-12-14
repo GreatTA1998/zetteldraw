@@ -31,6 +31,13 @@ export function forgetPaper(inkUrl: string): void {
   paperCache.delete(inkUrl);
 }
 
+/** The resident paper changed. The next paint must read that paper, not the previous one. */
+export function forgetNotebookPaper(notebookId: string): void {
+  for (const key of paperCache.keys()) {
+    if (key.includes(`/notebooks/${notebookId}/`)) paperCache.delete(key);
+  }
+}
+
 /** Paint from the Ready paper of the notebook named by the ink URL. */
 export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<PageInk> {
   if (hold && gen !== paperGen) return Promise.reject(new Error("Notebook open cancelled"));
