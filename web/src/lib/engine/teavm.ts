@@ -158,10 +158,10 @@ export async function openNotebook(id: string, bytes: Uint8Array, hash: string):
   return publish(ink);
 }
 
-/** Replay a log into the engine without changing the notebook that is open. */
-export async function readyNotebook(id: string, bytes: Uint8Array, hash: string): Promise<void> {
+/** Replay a log into the engine without changing the notebook that is open. A log the engine already holds at this hash is not read again. */
+export async function readyNotebook(id: string, hash: string, read: () => Promise<Uint8Array>): Promise<void> {
   if (readyHash.get(id) === hash) return;
-  const payload = transferable(bytes);
+  const payload = transferable(await read());
   await call({ op: "ready", id, bytes: payload }, [payload]);
   readyHash.set(id, hash);
 }

@@ -95,7 +95,7 @@ export function loadPages(notebookId: string, withLinks: boolean, view = true, k
 export async function readyLog(notebookId: string): Promise<LogPages> {
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
   if ((log.rev ?? 0) >= (heldRev.get(notebookId) ?? -1) && heldPaper()?.notebookId !== notebookId) {
-    await readyNotebook(notebookId, await readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash), log.ink_hash);
+    await readyNotebook(notebookId, log.ink_hash, () => readInk(`/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash));
     noteLogRev(notebookId, log.rev);
   }
   return { ...log, notebook_id: notebookId, pages: [] };
@@ -108,7 +108,7 @@ export async function loadLibrary(ids: string[], selectedId: string): Promise<vo
     if (id === selectedId) continue;
     const notebook = byId.get(id);
     if (!notebook?.ink_hash || !notebook.ink_url || (notebook.rev ?? 0) < (heldRev.get(id) ?? -1)) continue;
-    await readyNotebook(id, await readInk(notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash), notebook.ink_hash);
+    await readyNotebook(id, notebook.ink_hash, () => readInk(notebook.ink_url!, notebook.ink_bytes ?? 0, notebook.ink_hash!));
     noteLogRev(id, notebook.rev ?? 0);
   }
 }
