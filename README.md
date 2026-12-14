@@ -138,7 +138,7 @@ ZD_SERVER_URL=http://127.0.0.1:8787 npm run dev            # http://localhost:43
 npm test && npm run lint && npm run typecheck
 ```
 
-Production web deploy is `scripts/deploy-web.sh`. It builds, deploys `zetteldraw-web`, runs `scripts/smoke/web.mjs` against the throwaway library, and rolls the previous Worker version back if smoke fails. The smoke account must already hold the notebook shape in `scripts/smoke/notebook-shape.json`. Set `SESSION_SECRET` and `DATABASE_URL`, or `ZD_SESSION_SECRET_FILE` and `ZD_DATABASE_URL_FILE`.
+Production web deploy is `scripts/deploy-web.sh`. It builds the OpenNext assets, deploys the `zetteldraw` Worker, and rolls that Worker back if `/apk`, `/aab`, or `/api/session` fail. It does not move custom domains. `zetteldraw-door-preview` and `zetteldraw-web` stay deployed.
 
 **Ink preview.** There is no separate thumbnail / ZDI picture pipeline. The companion fetches the Ready notebook log (`GET /web/notebooks/:id/ink`) and the browser replays strokes onto a canvas (same APPEND/DELETE/TRANSLATE/TEAR/EXTEND rules as `NotebookPaper`). Lists are text-only; opening a page shows real Ready ink, not a blank placeholder or a parallel `.zdi` PNG SoT. See [docs/web-ready-stroke-preview.md](docs/web-ready-stroke-preview.md).
 

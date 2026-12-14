@@ -1,7 +1,7 @@
 /**
- * Preview door for the one Worker. Production zetteldraw-web still serves
- * OpenNext directly. This entry is deployed only as zetteldraw-door-preview,
- * with no zone route, so https://zetteldraw.com/apk stays on the current path.
+ * One Worker for zetteldraw.com. Deployed as zetteldraw. Custom domains and
+ * zone routes are moved separately, so a deploy of this Worker does not
+ * by itself change which Worker the apex hostnames invoke.
  *
  * /apk and /aab stream from the TIP bucket with the same download headers the
  * apex returns today. Sync paths call the existing sync handler. Everything
