@@ -109,6 +109,42 @@ function inkOf(reply: WorkerReply): PageInk {
   };
 }
 
+let held: PageInk | null = null;
+const watchers = new Set<() => void>();
+
+function publish(ink: PageInk): PageInk {
+  held = ink;
+  for (const watch of watchers) watch();
+  return ink;
+}
+
+export function watchPaper(cb: () => void): () => void {
+  watchers.add(cb);
+  return () => { watchers.delete(cb); };
+}
+
+/** Last pages the engine returned. Empty until openNotebook or paperPages. */
+export function heldPaper(): PageInk | null {
+  return held;
+}
+
+export function touchPaper(): void {
+  if (held) publish({ ...held });
+}
+
+export function notebookHash(): string {
+  return openHash;
+}
+
+export function noteNotebookHash(hash: string): void {
+  openHash = hash;
+}
+
+export async function lastNotebook(): Promise<string> {
+  const id = await paperRequest<string | undefined>("readonly", (store) => store.get("__open")).catch(() => undefined);
+  return typeof id === "string" && id ? id : "scratchpad";
+}
+
 /** NotebookPaper.replay, kept resident. InkSheetStore keeps every Ready sheet the same way. */
 export async function openNotebook(id: string, bytes: Uint8Array, hash: string): Promise<PageInk> {
   const payload = transferable(bytes);
@@ -118,7 +154,8 @@ export async function openNotebook(id: string, bytes: Uint8Array, hash: string):
   openHash = hash;
   readyHash.set(id, hash);
   rememberPaper(id, hash, ink);
-  return ink;
+  void paperRequest("readwrite", (store) => store.put(id, "__open")).catch(() => {});
+  return publish(ink);
 }
 
 /** Replay a log into the engine without changing the notebook that is open. */
@@ -135,7 +172,7 @@ export function forgetNotebook(id: string): void {
 
 /** Pages of the notebook the engine currently holds. */
 export async function paperPages(): Promise<PageInk> {
-  return inkOf(await call({ op: "pages" }));
+  return publish(inkOf(await call({ op: "pages" })));
 }
 
 /** Pen-up. InkRenderer measures the widths, then NotebookPaper.appendStroke records the stroke. */
@@ -148,8 +185,7 @@ export async function appendStroke(
 ): Promise<{ bytes: Uint8Array; ink: PageInk }> {
   const reply = await call({ op: "stroke", id: notebookId, pageId, strokeId, xy, pressure });
   if (!reply.bytes) throw new Error("Stroke did not rewrite the log");
-  const ink = inkOf(reply);
-  return { bytes: reply.bytes, ink };
+  return { bytes: reply.bytes, ink: publish(inkOf(reply)) };
 }
 
 /** CanvasActivity.movePageToNotebook → RoomBoardRepository.movePageToNotebook. */

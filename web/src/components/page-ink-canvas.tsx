@@ -142,11 +142,12 @@ export function PageInkCanvas({ inkUrl, pageId, pageHeight = 1680, className, co
         ctx.restore();
         setStatus(strokes === 0 ? "blank" : "ready");
       })
-      .catch((err) => {
-        if (cancelled) return;
-        setStatus("error");
-        setMessage(err instanceof Error ? err.message : "Ink failed");
-      });
+    .catch((err) => {
+      if (cancelled || (err instanceof Error && err.message === "Notebook open cancelled")) return;
+      const line = err instanceof Error ? err.message.split("\n")[0] : "";
+      setStatus("error");
+      setMessage(!line || /\bat\b|worker\.js|onmessage/.test(line) ? "Ink failed" : line);
+    });
     return () => {
       cancelled = true;
     };
