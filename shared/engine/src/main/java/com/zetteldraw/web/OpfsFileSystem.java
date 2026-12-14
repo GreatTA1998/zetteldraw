@@ -91,10 +91,9 @@ final class OpfsFileSystem implements VirtualFileSystem {
 
         @Override
         public int read(byte[] buffer, int offset, int limit) {
-            byte[] chunk = OpfsFileSystem.read(path, position, limit).copyToJavaArray();
-            System.arraycopy(chunk, 0, buffer, offset, chunk.length);
-            position += chunk.length;
-            return chunk.length;
+            int n = JsBytes.into(buffer, offset, OpfsFileSystem.read(path, position, limit));
+            position += n;
+            return n;
         }
 
         @Override

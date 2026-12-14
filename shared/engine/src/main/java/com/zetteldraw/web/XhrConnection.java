@@ -68,7 +68,7 @@ final class XhrConnection extends HttpURLConnection {
         if (responseCode == 0) {
             throw new IOException("Can't reach zetteldraw. Your work is saved in this browser and syncs when you're back online.");
         }
-        response = last().copyToJavaArray();
+        response = JsBytes.copy(last());
     }
 
     @JSBody(params = {"method", "url", "headers", "body", "timeout"},
