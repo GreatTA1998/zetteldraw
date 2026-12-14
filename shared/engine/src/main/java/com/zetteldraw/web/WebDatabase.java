@@ -8,6 +8,8 @@ import com.zetteldraw.penpoc.data.db.PageLinkEntity;
 import com.zetteldraw.penpoc.data.db.SyncState;
 import com.zetteldraw.penpoc.data.db.ZettelDao;
 import com.zetteldraw.penpoc.data.db.ZettelDatabase;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
@@ -42,7 +44,7 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
     WebDatabase(File file) throws IOException {
         this.file = file;
         if (file.isFile()) {
-            try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+            try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
                 read(in);
             }
         }
@@ -113,7 +115,7 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
         }
         File staged = new File(file.getPath() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(staged)) {
-            write(new DataOutputStream(out));
+            write(new DataOutputStream(new BufferedOutputStream(out, 1 << 16)));
             out.getFD().sync();
         } catch (IOException e) {
             throw new IllegalStateException("Could not save to browser storage: " + e.getMessage(), e);

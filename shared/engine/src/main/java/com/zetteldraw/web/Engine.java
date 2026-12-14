@@ -76,6 +76,8 @@ public final class Engine {
             SyncConfig config = new SyncConfig(origin, "", "browser-session", "", "", true, deviceId);
             sync = new SyncEngine(repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION), config,
                     System::currentTimeMillis);
+            // A call can create only the files storage.ts opened before it, so one pass applies one pull page.
+            sync.setPullPagesPerRun(1);
             budget = (long) budgetBytes;
             pageHeight = height;
             return status();
@@ -227,9 +229,7 @@ public final class Engine {
     public static JSPromise<JSString> sync() {
         return run(() -> {
             SyncEngine.Result result = sync.run();
-            return status().put("pushed", result.pushed)
-                    .put("restored", result.restoredFromCloud)
-                    .put("blocked", result.blockedAsNonWriter)
+            return status().put("more", result.more).put("blocked", result.blockedAsNonWriter)
                     .put("message", result.writerBlockMessage == null ? "" : result.writerBlockMessage);
         });
     }

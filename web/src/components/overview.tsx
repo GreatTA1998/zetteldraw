@@ -324,8 +324,8 @@ function statusLine(status: EngineStatus | null, writer: WriterStatus | undefine
     const who = writer?.state === "cloud_live" ? "Another browser" : writer?.state === "live" ? writer.device_label || "Your Boox" : null;
     return who ? `Read-only copy. ${who} is the writer.` : "Read-only copy.";
   }
-  if (!status.outbox) return "Saved and synced";
-  return status.syncError ? `Saved in this browser. Not synced: ${readable(status.syncError)}` : "Saved in this browser. Syncing…";
+  if (status.syncError) return `Saved in this browser. Not synced: ${readable(status.syncError)}`;
+  return status.outbox ? "Saved in this browser. Syncing…" : "Saved and synced";
 }
 
 function FirstCopy({ status }: { status: EngineStatus }) {

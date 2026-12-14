@@ -31,10 +31,8 @@ import java.util.function.LongSupplier;
  */
 public final class SyncEngine {
     static final int PUSH_BATCH = 50;
-    /** Steady-state pull page size. */
-    static final int PULL_LIMIT = 40;
-    /** Restore: smaller pages so one blob+replay fits a 256MB heap. */
-    static final int RESTORE_PULL_LIMIT = 12;
+    /** Logs per pull page: one blob and replay at a time fits a 256MB Boox heap; the web's file slots (storage.ts) fit a page. */
+    static final int PULL_LIMIT = 12;
     private static final int MAX_ROUNDS = 1000;
     /**
      * One sync/prepare at a time across WorkManager + Settings Prepare transfer.
@@ -51,6 +49,8 @@ public final class SyncEngine {
     /** Cancel button during Prepare; null outside that pass. */
     private java.util.function.BooleanSupplier prepareCancelled;
     private long prepareDeadlineMs;
+    /** Pull pages one pass applies; a pass that stops with pages left returns {@link Result#more}. */
+    private int pullPagesPerRun = MAX_ROUNDS;
 
     public SyncEngine(SyncStore store, SyncClient client, SyncConfig config, LongSupplier clock) {
         this.store = store;
@@ -59,9 +59,17 @@ public final class SyncEngine {
         this.clock = clock;
     }
 
+    public void setPullPagesPerRun(int pages) {
+        pullPagesPerRun = pages;
+    }
+
     public static final class Result {
+        /** A pull stopped at its page budget ({@link #setPullPagesPerRun}) with pages left: run again now. */
+        public boolean more;
         public int pushed;
         public int pulledNotebooks;
+        /** Live logs this pass pulled. */
+        public int pulledLogs;
         /** True when this pass pulled before pushing (cloud seeded a new device). */
         public boolean restoredFromCloud;
         /** Live notebook / page totals after a successful cloud seed (for UI + diag). */
@@ -115,21 +123,22 @@ public final class SyncEngine {
             if (google && !seeded && !store.isRestoring()) {
                 store.setRestoring(true);
             }
-            boolean restoring = store.isRestoring();
             int restoreTotal = 0;
-            int[] restoreDone = {0};
-            if (restoring) {
+            if (store.isRestoring()) {
                 boolean cold = store.pullCursor() == 0L;
                 diag.phase(cold ? "restore_start" : "restore_resume");
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CATCH_UP);
-                restoreTotal = restoreLogTotal();
-                diag.phase("restore_pull", counts(restoreDone[0], restoreTotal, 0));
+                restoreTotal = onProgress == null ? 0 : restoreLogTotal();
+                diag.phase("restore_pull", counts(0, restoreTotal, 0));
                 emit(onProgress, restoreTotal > 0 ? "Restoring 0 of " + restoreTotal : (cold ? "Restoring…" : "Resuming restore…"));
                 try {
-                    pull(result, onProgress, restoreDone, restoreTotal);
+                    pull(result, onProgress, restoreTotal);
                 } catch (IOException e) {
-                    diag.fail("restore_pull", e, counts(restoreDone[0], restoreTotal, result.pulledNotebooks));
+                    diag.fail("restore_pull", e, counts(result.pulledLogs, restoreTotal, result.pulledNotebooks));
                     throw e;
+                }
+                if (result.more) {
+                    return result;
                 }
                 store.setRestoring(false);
                 result.restoredFromCloud = true;
@@ -149,7 +158,7 @@ public final class SyncEngine {
                         && !pulledForHandoff[0] && !result.restoredFromCloud) {
                     store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
                     diag.phase("handoff_catch_up");
-                    pull(result, null, null, 0);
+                    pull(result, null, 0);
                 }
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
                 if (result.restoredFromCloud) {
@@ -160,7 +169,7 @@ public final class SyncEngine {
                 push(result, false);
                 // Live Google writer is strictly push-only (I-8); legacy device-token mode still pulls.
                 if (!google && !result.restoredFromCloud) {
-                    pull(result, null, null, 0);
+                    pull(result, null, 0);
                 }
             } else {
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.LIVE_PUSH_ONLY);
@@ -170,7 +179,7 @@ public final class SyncEngine {
             if ((live && store.outboxSize() == 0) || result.restoredFromCloud || !live) {
                 store.markSynced(clock.getAsLong());
             }
-            JSONObject c = counts(restoreDone[0], restoreTotal, result.pulledNotebooks);
+            JSONObject c = counts(result.pulledLogs, restoreTotal, result.pulledNotebooks);
             try {
                 c.put("pushed", result.pushed);
                 if (result.restoredFromCloud) {
@@ -408,7 +417,7 @@ public final class SyncEngine {
                 long targetRev = resp.optLong("handoff_rev", 0L);
                 store.setInkPullPolicy(SyncStore.InkPullPolicy.CLAIM_ADOPT);
                 diag.phase("handoff_catch_up");
-                pull(result, null, null, 0);
+                pull(result, null, 0);
                 if (targetRev > 0L && store.pullCursor() < targetRev) {
                     throw new IOException("Handoff pull did not reach server rev " + targetRev);
                 }
@@ -509,67 +518,27 @@ public final class SyncEngine {
         }
     }
 
-    private void pull(Result result, Consumer<String> onProgress, int[] restoreDone, int restoreTotal) throws IOException {
-        boolean restoring = onProgress != null;
-        int limit = restoring ? RESTORE_PULL_LIMIT : PULL_LIMIT;
-        long t0 = System.nanoTime();
-        int rounds = 0;
-        if (progress != null && !restoring) emit(null, "Syncing changes — pulling updates…");
-        for (int round = 0; round < MAX_ROUNDS; round++) {
-            checkPrepareCancelled();
+    /** Pulls from the cursor until the server has no more, or sets {@link Result#more} after {@link #pullPagesPerRun} pages. */
+    private void pull(Result result, Consumer<String> onProgress, int restoreTotal) throws IOException {
+        for (int round = 0; round < pullPagesPerRun; round++) {
             SyncStore.PullPage page;
             try {
-                page = SyncProtocol.pullPage(client.pull(store.pullCursor(), limit));
+                page = SyncProtocol.pullPage(client.pull(store.pullCursor(), PULL_LIMIT));
             } catch (JSONException e) {
                 throw new IOException("bad pull response", e);
             }
-            fetchAndApplyLogs(page, onProgress, restoreDone, restoreTotal);
+            for (NotebookLogEntity log : page.logs) {
+                if (log.deletedAt == null) result.pulledLogs++;
+            }
             result.pulledNotebooks += page.notebooks.size();
-            rounds++;
-            if (!page.hasMore) break;
+            boolean last = !page.hasMore;
+            store.applyPull(page, client::getBlob);
+            emit(onProgress, restoreTotal > 0
+                    ? "Restoring " + Math.min(result.pulledLogs, restoreTotal) + " of " + restoreTotal
+                    : "Restoring " + result.pulledLogs + "…");
+            if (last) return;
         }
-        if (progress != null && !restoring) {
-            LaunchLog.mark("prepare sync pull rounds=" + rounds + " ms=" + msSince(t0));
-        }
-    }
-
-    /**
-     * Pull JSON omits large Base64 blobs. Fetch at most one missing blob at a
-     * time, apply immediately, clear {@code page.blobs}.
-     */
-    private void fetchAndApplyLogs(SyncStore.PullPage page, Consumer<String> onProgress,
-                                   int[] restoreDone, int restoreTotal) throws IOException {
-        ArrayList<NotebookLogEntity> logs = new ArrayList<>(page.logs);
-        long cursor = page.cursor;
-        page.logs.clear();
-        // Defer cursor until logs land — mid-page crash must resume these logs.
-        page.cursor = 0;
-        store.applyPull(page);
-        for (int i = 0; i < logs.size(); i++) {
-            NotebookLogEntity log = logs.get(i);
-            if (onProgress != null && restoreDone != null && log.deletedAt == null) {
-                restoreDone[0]++;
-                emit(onProgress, restoreTotal > 0
-                        ? "Restoring " + Math.min(restoreDone[0], restoreTotal) + " of " + restoreTotal
-                        : "Restoring " + restoreDone[0] + "…");
-            }
-            SyncStore.PullPage one = new SyncStore.PullPage();
-            one.logs.add(log);
-            // Advance cursor only on the last log of this server page.
-            one.cursor = i == logs.size() - 1 ? cursor : 0;
-            String hash = log.inkHash;
-            if (hash != null && log.deletedAt == null && !hash.equals(store.localInkLogHash(log.id))) {
-                byte[] inline = page.blobs.remove(hash);
-                one.blobs.put(hash, inline != null ? inline : client.getBlob(hash));
-            }
-            store.applyPull(one);
-            one.blobs.clear();
-        }
-        if (logs.isEmpty() && cursor > 0) {
-            SyncStore.PullPage tail = new SyncStore.PullPage();
-            tail.cursor = cursor;
-            store.applyPull(tail);
-        }
+        result.more = true;
     }
 
     private static JSONObject counts(int done, int total, int notebooks) {

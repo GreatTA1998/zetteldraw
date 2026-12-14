@@ -117,12 +117,47 @@ and the outbox are written. No notebook is loaded for it.
 The lease states and gates are unchanged; `shared/sync/test/lease-gates.test.ts`
 and `invariants.test.ts` cover them.
 
+## Sync: one loop, one owner per fact
+
+Sync is Boox's `SyncEngine.run()` on both clients. Each fact it acts on has
+one owner, changed in the same step as the data it describes:
+
+1. **Which ink this device holds: the log's `.zdl` file.** Only
+   `RoomBoardRepository.applyPull` downloads ink. For each live pulled log it
+   takes the page's inline body, else nothing when the file already hashes to
+   the log's `ink_hash`, else `GET /sync/blob`. No stored hash takes part.
+2. **A body lands before its row.** The file is written inside the step that
+   then commits the row, so after any failure every body that arrived is on
+   disk and (1) skips it.
+3. **Which rows were pulled: the cursor.** It is in `rows.bin` and moves in the
+   commit of a page's last log. A pass pulls from the cursor, so an applied
+   page is never pulled again and a failed page downloads only what did not
+   land (2).
+4. **Who pulls: restoring or non-writer devices.** A live Google writer is
+   push-only (I-8). A restore ends when the server says no pages are left.
+5. **What to push: the outbox.** Local writes add rows, and each pass
+   re-queues rows the server never accepted (rev 0). An accepted push removes
+   a row unless it changed in flight.
+
+So an idle live writer makes no blob request (it does not pull, and its
+outbox is empty), and an interrupted restore downloads each log once.
+`RestorePullHeapTest` pins (1)–(3).
+
+**When to run.** `Result.more` is the only "run again now": a pass that stops
+at its page budget with pages left sets it. A web call can create only the
+files `storage.ts` opened before it, so the web gives each pass one page of
+`PULL_LIMIT` (12) logs, at most two new files each, within the 48 open slots.
+The worker runs again at once while `more`, 1.5 s after a write, and every
+minute otherwise. Boox runs every page in one pass.
+
 ## Known limits
 
 - Every account shares Boox's Scratchpad log id
   (`NotebookPaper.SCRATCHPAD_ID`) and the default notebooks' name-based ids.
   The server keys ownership by row id, so a second account cannot sync those
-  rows once another account owns them. This affects Boox and the web alike.
+  rows once another account owns them. This affects Boox and the web alike:
+  the refused row stays in the outbox, each pass retries it, and the web
+  shows the refusal as a sync error.
 - TeaVM's output is not byte-for-byte reproducible (two items can swap
   order), so `web/public/engine` is built by `npm run dev` / `npm run build`
   and is not committed.

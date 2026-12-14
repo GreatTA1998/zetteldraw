@@ -387,29 +387,19 @@ public final class InkSheetStore {
         }
 
         boolean conflictCopy = remote.conflictOf != null;
-        // Same omitted-blob rule as MetaPullApply boards: hash match ⇒ local body is SoT.
-        boolean hasBody = !conflictCopy && remote.deletedAt == null && remote.inkHash != null;
-        byte[] bytes = null;
+        // No staged body means the .zdl already holds this log (RoomBoardRepository#applyPull).
+        StagedLog staged = stagedLogs.remove(remote.id);
+        boolean hasBody = !conflictCopy && staged != null;
+        byte[] bytes = staged == null ? null : staged.bytes();
         NotebookPaper paper = null;
         int localSlices = -1;
         int remoteSlices = -1;
         long diskBytes = 0L;
-        if (conflictCopy) {
-            StagedLog staged = stagedLogs.remove(remote.id);
-            bytes = staged == null ? null : staged.bytes();
-        } else if (hasBody) {
-            StagedLog staged = stagedLogs.remove(remote.id);
-            if (staged != null && staged.bytes() != null && staged.paper() != null) {
-                bytes = staged.bytes();
-                paper = staged.paper();
-                localSlices = localReadySliceCountLocked(remote.id, open);
-                diskBytes = localInkLogBytes(remote.id);
-                remoteSlices = paper.sliceCount();
-            } else if (local != null && remote.inkHash.equals(local.inkHash)) {
-                hasBody = false;
-            } else {
-                throw new IOException("bad ink log for " + remote.id);
-            }
+        if (hasBody) {
+            paper = staged.paper();
+            localSlices = localReadySliceCountLocked(remote.id, open);
+            diskBytes = localInkLogBytes(remote.id);
+            remoteSlices = paper.sliceCount();
         }
 
         boolean holdFlush = open != null && open.ready && open.holdFlush;

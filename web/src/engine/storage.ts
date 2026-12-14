@@ -24,6 +24,10 @@ interface Index {
   files: Record<string, number>;
 }
 
+/**
+ * Files one engine call may create. The largest is a sync: one pull page of
+ * SyncEngine.PULL_LIMIT (12) logs, each at most a new log and a shelved copy.
+ */
 const SPARE = 48;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

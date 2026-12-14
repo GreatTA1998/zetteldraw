@@ -1093,18 +1093,20 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         batch.queuedAt.put(entry.entity + ":" + entry.id, entry.queuedAt);
     }
 
-    /** Hash-checked pull blob; null = no body / not in page. */
-    private static byte[] verifiedPullBytes(PullPage page, String inkHash, Long deletedAt,
-                                            String id, String kind) throws IOException {
-        if (inkHash == null || deletedAt != null) {
+    /** A pulled log's verified body, or null when it has none or its {@code .zdl} already holds it. */
+    private byte[] pulledBody(PullPage page, NotebookLogEntity remote, Blobs blobs) throws IOException {
+        if (remote.inkHash == null || remote.deletedAt != null) {
             return null;
         }
-        byte[] bytes = page.blobs.get(inkHash);
+        byte[] bytes = page.blobs.get(remote.inkHash);
         if (bytes == null) {
-            return null;
+            if (remote.inkHash.equals(sheetStore.localInkLogHash(remote.id))) {
+                return null;
+            }
+            bytes = blobs.get(remote.inkHash);
         }
-        if (!InkFileStore.sha256(bytes).equals(inkHash)) {
-            throw new IOException("bad " + kind + " for " + id);
+        if (bytes == null || !InkFileStore.sha256(bytes).equals(remote.inkHash)) {
+            throw new IOException("bad ink log for " + remote.id);
         }
         return bytes;
     }
@@ -1189,12 +1191,10 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    @Override
     public long localInkLogBytes(String sheetId) {
         return sheetStore.localInkLogBytes(sheetId);
     }
 
-    @Override
     public String localInkLogHash(String sheetId) {
         return sheetStore.localInkLogHash(sheetId);
     }
@@ -1317,8 +1317,13 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
      * Remote BOARD ink is ignored — Hand-off requires Ready-cover; catch-up
      * restores via {@code notebook_logs} only.
      */
-    @Override
+    /** A page that carries every body it needs inline. */
     public void applyPull(PullPage page) throws IOException {
+        applyPull(page, hash -> null);
+    }
+
+    @Override
+    public void applyPull(PullPage page, Blobs blobs) throws IOException {
         // Same Ready return as local deleteNotebook — before tombstone so
         // pages() still sees the sheet.
         for (NotebookEntity remote : page.notebooks) {
@@ -1335,10 +1340,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         applyPullLocked(page, java.util.Collections.emptyMap());
         for (int i = 0; i < logs.size(); i++) {
             NotebookLogEntity remote = logs.get(i);
-            byte[] bytes = verifiedPullBytes(page, remote.inkHash, remote.deletedAt, remote.id, "ink log");
-            if (bytes != null) {
-                page.blobs.remove(remote.inkHash);
-            }
+            byte[] bytes = pulledBody(page, remote, blobs);
             HashMap<String, InkSheetStore.StagedLog> one = new HashMap<>(1);
             if (bytes != null) {
                 one.put(remote.id, new InkSheetStore.StagedLog(bytes, NotebookPaper.replay(bytes)));

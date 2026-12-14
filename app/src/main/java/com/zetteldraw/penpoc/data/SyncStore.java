@@ -29,25 +29,19 @@ public interface SyncStore {
 
     long pullCursor();
 
-    /** Apply one pulled page and advance the cursor, atomically. */
-    void applyPull(PullPage page) throws IOException;
-
-    /**
-     * On-disk ink-log byte length for {@code sheetId}, or {@code 0} if the
-     * {@code .zdl} file is missing. Must not fall back to Room meta — a stale
-     * long {@code ink_bytes} row with a short/missing file would skip reconcile.
-     */
-    default long localInkLogBytes(String sheetId) {
-        return 0L;
+    /** Ink blob download by hash. */
+    interface Blobs {
+        byte[] get(String hash) throws IOException;
     }
 
     /**
-     * Sha256 of the on-disk ink log, or empty when the file is missing.
-     * Reconcile adopts when the cloud hash differs and remote bytes are not shorter.
+     * Apply one pulled page log by log; the page's cursor lands with its last log.
+     * A live log's body comes from the page's inline blobs, else from its
+     * {@code .zdl} when that file already hashes to the log's {@code ink_hash},
+     * else from {@code blobs}. The file is the only record of what this device
+     * holds, so a log whose body is on disk is never downloaded again.
      */
-    default String localInkLogHash(String sheetId) {
-        return "";
-    }
+    void applyPull(PullPage page, Blobs blobs) throws IOException;
 
     /** One live on-disk Ready log scanned once for Prepare manifest diff + seal. */
     record LiveLogEntry(String id, String inkHash, long inkBytes, File file, String label, long rev) {}

@@ -77,16 +77,18 @@ async function sync(): Promise<void> {
   }
   status.syncing = true;
   publish();
+  let more = false;
   try {
     const result = await call("sync", []);
     status.syncError = result.blocked ? String(result.message || "Another device is the live writer.") : null;
+    more = result.more === true;
   } catch (err) {
     status.syncError = err instanceof Error ? err.message : String(err);
   } finally {
     status.syncing = false;
   }
   await storage.topUp();
-  schedule(status.restoring || (status.outbox > 0 && !status.syncError) ? 500 : SYNC_EVERY_MS);
+  schedule(more ? 0 : SYNC_EVERY_MS);
 }
 
 function enqueue<T>(run: () => Promise<T> | T): Promise<T> {

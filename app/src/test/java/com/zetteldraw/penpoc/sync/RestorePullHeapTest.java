@@ -1,6 +1,9 @@
 package com.zetteldraw.penpoc.sync;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import android.app.Application;
 import android.content.Context;
@@ -61,6 +64,10 @@ public class RestorePullHeapTest {
     /** notebookId → ink_hash */
     private final Map<String, String> hashByNotebook = new HashMap<>();
     private String[] notebookIds;
+    private volatile int blobGets;
+    private volatile int blobBodies;
+    /** From this GET on, three in a row fail: every attempt SyncClient makes for one blob. */
+    private volatile int failBlobsFrom;
 
     @Before
     public void setUp() throws Exception {
@@ -92,53 +99,7 @@ public class RestorePullHeapTest {
 
     @Test
     public void coldRestoreCompletesUnderDeviceHeap() throws Exception {
-        server = new TinyServer((path, out) -> {
-            if (path.startsWith("/healthz")) {
-                return json("{\"ok\":true,\"schema_version\":" + ZettelDatabase.SCHEMA_VERSION + "}");
-            }
-            if (path.startsWith("/sync/claim-writer")) {
-                return json("{\"ok\":true}");
-            }
-            if (path.startsWith("/sync/log-heads")) {
-                JSONArray logs = new JSONArray();
-                for (String nb : notebookIds) {
-                    String hash = hashByNotebook.get(nb);
-                    logs.put(new JSONObject()
-                            .put("id", nb)
-                            .put("ink_hash", hash)
-                            .put("ink_bytes", blobs.get(hash).length));
-                }
-                return json(new JSONObject().put("logs", logs).toString());
-            }
-            if (path.startsWith("/sync/blob/")) {
-                String hash = path.substring("/sync/blob/".length()).split("\\?")[0];
-                byte[] body = blobs.get(hash);
-                if (body == null) {
-                    out.write(("HTTP/1.1 404 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                            .getBytes(StandardCharsets.UTF_8));
-                    return null;
-                }
-                out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
-                        + body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-                out.write(body);
-                return null;
-            }
-            if (path.startsWith("/sync/pull")) {
-                long since = Long.parseLong(path.replaceAll(".*since=(\\d+).*", "$1"));
-                int limit = 12;
-                if (path.contains("limit=")) {
-                    limit = Integer.parseInt(path.replaceAll(".*limit=(\\d+).*", "$1"));
-                }
-                return json(pullPage(since, limit).toString());
-            }
-            if (path.startsWith("/sync/push")) {
-                return json("{\"results\":[]}");
-            }
-            if (path.startsWith("/sync/diag")) {
-                return json("{\"ok\":true}");
-            }
-            return json("{\"error\":\"not_found\"}");
-        });
+        server = new TinyServer(this::respond);
 
         SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d");
         Runtime rt = Runtime.getRuntime();
@@ -155,6 +116,109 @@ public class RestorePullHeapTest {
         // Bound growth from this pass (suite-absolute heap is noisy under Robolectric).
         assertTrue("restore heap growth should stay well under 256MB, delta=" + delta + " after=" + after,
                 delta < 220L * 1024 * 1024);
+    }
+
+    /** The web's restore: one page per pass, {@code more} until the last, then idle passes download nothing. */
+    @Test
+    public void restoreOnePagePerRunResumesAndAnIdleSyncFetchesNoBlob() throws Exception {
+        SyncEngine engine = browserEngine();
+        int runs = 0;
+        while (engine.run().more) {
+            runs++;
+        }
+        assertEquals((NOTEBOOKS + SyncEngine.PULL_LIMIT - 1) / SyncEngine.PULL_LIMIT, runs + 1);
+        assertEquals("every log downloaded once", NOTEBOOKS, blobGets);
+        for (String nb : notebookIds) {
+            assertEquals(hashByNotebook.get(nb), repo.localInkLogHash(nb));
+        }
+        blobGets = 0;
+        assertFalse(engine.run().more);
+        engine.run();
+        assertEquals("idle syncs download nothing", 0, blobGets);
+    }
+
+    /** A pass that dies mid-page pulls that page again, but no log already on disk is downloaded again. */
+    @Test
+    public void aFailedPassNeverDownloadsALogThatLanded() throws Exception {
+        SyncEngine engine = browserEngine();
+        failBlobsFrom = SyncEngine.PULL_LIMIT + 5;
+        try {
+            while (engine.run().more) {
+                // restoring
+            }
+            fail("the blob outage should stop the pass");
+        } catch (IOException expected) {
+            // pages before the outage landed; the failing page stays behind the cursor
+        }
+        while (engine.run().more) {
+            // resumes at the cursor
+        }
+        assertFalse(repo.isRestoring());
+        assertEquals("each log's body served once", NOTEBOOKS, blobBodies);
+    }
+
+    private SyncEngine browserEngine() throws IOException {
+        server = new TinyServer(this::respond);
+        SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "", "browser-session", "", "", true, "web-test");
+        SyncEngine engine = new SyncEngine(repo, new SyncClient(config, ZettelDatabase.SCHEMA_VERSION),
+                config, System::currentTimeMillis);
+        engine.setPullPagesPerRun(1);
+        return engine;
+    }
+
+    private byte[] respond(String path, OutputStream out) throws Exception {
+        if (path.startsWith("/healthz")) {
+            return json("{\"ok\":true,\"schema_version\":" + ZettelDatabase.SCHEMA_VERSION + "}");
+        }
+        if (path.startsWith("/sync/claim-writer")) {
+            return json("{\"ok\":true}");
+        }
+        if (path.startsWith("/sync/log-heads")) {
+            JSONArray logs = new JSONArray();
+            for (String nb : notebookIds) {
+                String hash = hashByNotebook.get(nb);
+                logs.put(new JSONObject()
+                        .put("id", nb)
+                        .put("ink_hash", hash)
+                        .put("ink_bytes", blobs.get(hash).length));
+            }
+            return json(new JSONObject().put("logs", logs).toString());
+        }
+        if (path.startsWith("/sync/blob/")) {
+            blobGets++;
+            String hash = path.substring("/sync/blob/".length()).split("\\?")[0];
+            byte[] body = blobs.get(hash);
+            if (failBlobsFrom > 0 && blobGets >= failBlobsFrom && blobGets < failBlobsFrom + 3) {
+                body = null;
+            }
+            if (body != null) {
+                blobBodies++;
+            }
+            if (body == null) {
+                out.write(("HTTP/1.1 404 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                return null;
+            }
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+                    + body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(body);
+            return null;
+        }
+        if (path.startsWith("/sync/pull")) {
+            long since = Long.parseLong(path.replaceAll(".*since=(\\d+).*", "$1"));
+            int limit = 12;
+            if (path.contains("limit=")) {
+                limit = Integer.parseInt(path.replaceAll(".*limit=(\\d+).*", "$1"));
+            }
+            return json(pullPage(since, limit).toString());
+        }
+        if (path.startsWith("/sync/push")) {
+            return json("{\"results\":[]}");
+        }
+        if (path.startsWith("/sync/diag")) {
+            return json("{\"ok\":true}");
+        }
+        return json("{\"error\":\"not_found\"}");
     }
 
     private JSONObject pullPage(long since, int limit) throws Exception {
