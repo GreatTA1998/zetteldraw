@@ -35,10 +35,13 @@ export function loadPaper(inkUrl: string, gen = paperGen, hold = true): Promise<
   let job = paperCache.get(inkUrl);
   if (!job) {
     const id = inkUrl.split("/notebooks/")[1]?.split("/")[0] ?? "";
-    job = paperPages(id).catch(async (err) => {
-      if (!(err instanceof Error) || !err.message.includes("not Ready")) throw err;
+    job = paperPages().catch(async (err) => {
+      if (!(err instanceof Error) || !err.message.includes("No notebook is open")) throw err;
       await loadPages(id, false, false);
-      return paperPages(id);
+      return paperPages();
+    }).then((ink) => {
+      if (ink.notebookId !== id) throw new Error("That notebook is not open.");
+      return ink;
     }).catch((err) => {
       paperCache.delete(inkUrl);
       throw err;

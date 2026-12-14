@@ -16,15 +16,14 @@ type WorkerReply = {
   bytes?: Uint8Array;
   dest?: Uint8Array;
   worker_ms?: number;
+  notebook?: string;
 };
 
 const OPEN_MS = 90_000;
 let library: Worker | null = null;
 let chain: Promise<unknown> = Promise.resolve();
-const opened = new Map<string, string>();
-const held = new Set<string>();
-const resident = new Map<string, PageInk>();
-const opening = new Map<string, string>();
+let openHash = "";
+const readyHash = new Map<string, string>();
 
 function paperStore(mode: IDBTransactionMode): Promise<IDBObjectStore> {
   return new Promise((resolve, reject) => {
@@ -45,19 +44,13 @@ function paperRequest<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) 
 
 /** Keep the replayed paper so a reload can paint before the worker opens again. */
 export function rememberPaper(id: string, hash: string, ink: PageInk): void {
-  opened.set(id, hash);
-  resident.set(id, ink);
   void paperRequest("readwrite", (store) => store.put({ hash, ink }, id)).catch(() => {});
 }
 
 /** Last painted paper for this notebook. The worker still has to open before a stroke. */
 export async function restorePaper(id: string): Promise<PageInk | null> {
-  if (resident.has(id)) return resident.get(id) ?? null;
   const row = await paperRequest<{ hash: string; ink: PageInk } | undefined>("readonly", (store) => store.get(id)).catch(() => undefined);
-  if (!row?.ink?.xy || resident.has(id)) return resident.get(id) ?? null;
-  opened.set(id, row.hash);
-  resident.set(id, row.ink);
-  return row.ink;
+  return row?.ink?.xy ? row.ink : null;
 }
 
 function transferable(bytes: Uint8Array): ArrayBuffer {
@@ -80,7 +73,6 @@ function call(message: Record<string, unknown>, transfer: Transferable[] = []): 
         const reply = event.data as WorkerReply;
         if (!reply.ok) reject(new Error(reply.error || "engine call failed"));
         else {
-          if (message.op !== "open" && message.op !== "pages" && message.op !== "stroke") resident.clear();
           resolve(reply);
         }
       };
@@ -110,6 +102,7 @@ function inkOf(reply: WorkerReply): PageInk {
     origins: reply.origins,
     strokeAt: reply.strokeAt,
     pageIds: reply.pageIds ?? [],
+    notebookId: reply.notebook || "",
     pageWidth: reply.pageWidth ?? 1264,
     sliceHeight: reply.sliceHeight ?? 1420,
     replayMs: reply.worker_ms ?? -1,
@@ -118,43 +111,31 @@ function inkOf(reply: WorkerReply): PageInk {
 
 /** NotebookPaper.replay, kept resident. InkSheetStore keeps every Ready sheet the same way. */
 export async function openNotebook(id: string, bytes: Uint8Array, hash: string): Promise<PageInk> {
-  opening.set(id, hash);
   const payload = transferable(bytes);
   const reply = await call({ op: "open", id, bytes: payload }, [payload]);
   const ink = inkOf(reply);
-  if (opening.get(id) !== hash) return resident.get(id) ?? ink;
-  held.add(id);
+  if (ink.notebookId !== id) throw new Error("Could not open that notebook.");
+  openHash = hash;
+  readyHash.set(id, hash);
   rememberPaper(id, hash, ink);
   return ink;
 }
 
-export function notebookHeld(id: string): boolean {
-  return held.has(id);
-}
-
-export function residentPaper(id: string): PageInk | null {
-  return resident.get(id) ?? null;
-}
-
-export function notebookReady(id: string, hash: string): boolean {
-  if (!opened.has(id)) return false;
-  return hash === "" || opened.get(id) === hash;
+/** Replay a log into the engine without changing the notebook that is open. */
+export async function readyNotebook(id: string, bytes: Uint8Array, hash: string): Promise<void> {
+  if (readyHash.get(id) === hash) return;
+  const payload = transferable(bytes);
+  await call({ op: "ready", id, bytes: payload }, [payload]);
+  readyHash.set(id, hash);
 }
 
 export function forgetNotebook(id: string): void {
-  opened.delete(id);
-  held.delete(id);
-  resident.delete(id);
-  opening.delete(id);
+  readyHash.delete(id);
 }
 
-/** Pages of a Ready notebook. Refuses when that log has not been opened. */
-export async function paperPages(id: string): Promise<PageInk> {
-  const hit = resident.get(id);
-  if (hit && opened.has(id)) return hit;
-  const ink = inkOf(await call({ op: "pages", id }));
-  resident.set(id, ink);
-  return ink;
+/** Pages of the notebook the engine currently holds. */
+export async function paperPages(): Promise<PageInk> {
+  return inkOf(await call({ op: "pages" }));
 }
 
 /** Pen-up. InkRenderer measures the widths, then NotebookPaper.appendStroke records the stroke. */
@@ -168,7 +149,6 @@ export async function appendStroke(
   const reply = await call({ op: "stroke", id: notebookId, pageId, strokeId, xy, pressure });
   if (!reply.bytes) throw new Error("Stroke did not rewrite the log");
   const ink = inkOf(reply);
-  resident.set(notebookId, ink);
   return { bytes: reply.bytes, ink };
 }
 

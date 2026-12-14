@@ -23,6 +23,19 @@ function copyBytes(value) {
 }
 
 let teavm = null;
+let current = "";
+
+function engineError(err) {
+  const line = String(err && err.message || err).split("\n")[0].replace(/^Error:\s*/, "").trim();
+  if (!line || /\bat\b|worker\.js|onmessage/.test(line)) return "Ink engine failed";
+  if (line === "Move refused") return "Move failed: the engine refused this page.";
+  if (line === "Reorder refused") return "Reorder failed: the engine refused this page.";
+  if (line === "Stroke refused") return "Stroke failed: the engine refused this stroke.";
+  if (line === "Delete refused") return "Delete failed: the engine refused this page.";
+  if (line === "Notebook is not Ready") return "That notebook is not open.";
+  if (line === "Move did not rewrite both logs") return "Move failed: the notebooks were not rewritten.";
+  return line;
+}
 
 async function boot() {
   if (teavm) return teavm;
@@ -91,20 +104,38 @@ onmessage = async (event) => {
       try {
         engine.exports.openNotebook(data.id);
       } catch (err) {
-        const text = String(err && err.stack || err);
+        const text = String(err && err.message || err);
         if (!text.includes("log has no pages")) throw err;
       }
+      current = data.id;
       const reply = pages(engine);
-      postMessage({ ...reply, worker_ms: performance.now() - t0 }, [reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      postMessage({ ...reply, notebook: current, worker_ms: performance.now() - t0 }, [reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      return;
+    }
+    if (data.op === "ready") {
+      const bytes = bytesOf(data.bytes);
+      if (!bytes || !data.id) throw new Error("ink bytes missing");
+      self.__zdl = bytes;
+      try {
+        engine.exports.openNotebook(data.id);
+      } catch (err) {
+        const text = String(err && err.message || err);
+        if (!text.includes("log has no pages")) throw err;
+      }
+      if (current && current !== data.id && engine.exports.selectNotebook(current) < 0) {
+        throw new Error("The open notebook was lost.");
+      }
+      postMessage({ ok: true, notebook: current });
       return;
     }
     if (data.op === "pages") {
-      if (!data.id || engine.exports.selectNotebook(data.id) < 0) throw new Error("Notebook is not Ready");
+      if (!current) throw new Error("No notebook is open.");
       const reply = pages(engine);
-      postMessage({ ...reply, worker_ms: performance.now() - t0 }, [reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      postMessage({ ...reply, notebook: current, worker_ms: performance.now() - t0 }, [reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
       return;
     }
     if (data.op === "move") {
+      if (!current) throw new Error("No notebook is open.");
       const ok = engine.exports.movePageToNotebook(data.pageId || "", data.to || "");
       if (!ok) throw new Error("Move refused");
       const bytes = copyBytes(self.__out);
@@ -125,7 +156,7 @@ onmessage = async (event) => {
       return;
     }
     if (data.op === "stroke") {
-      if (!data.id || engine.exports.selectNotebook(data.id) < 0) throw new Error("Notebook is not Ready");
+      if (!current || data.id !== current) throw new Error("Stroke failed: that notebook is not open.");
       const xy = data.xy instanceof Float32Array ? data.xy : new Float32Array(data.xy || []);
       const pressure = data.pressure instanceof Float32Array ? data.pressure : new Float32Array(data.pressure || []);
       if (!engine.exports.appendStroke(data.id, data.pageId || "", data.strokeId || "", xy, pressure)) {
@@ -134,7 +165,7 @@ onmessage = async (event) => {
       const bytes = copyBytes(self.__out);
       if (!bytes) throw new Error("Stroke did not rewrite the log");
       const reply = pages(engine);
-      postMessage({ ...reply, bytes }, [bytes.buffer, reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
+      postMessage({ ...reply, notebook: current, bytes }, [bytes.buffer, reply.xy.buffer, reply.widths.buffer, reply.counts.buffer, reply.heights.buffer, reply.origins.buffer, reply.strokeAt.buffer]);
       return;
     }
     if (data.op === "delete") {
@@ -157,6 +188,6 @@ onmessage = async (event) => {
     }
     throw new Error("unknown engine call");
   } catch (err) {
-    postMessage({ ok: false, error: String(err && err.stack || err) });
+    postMessage({ ok: false, error: engineError(err) });
   }
 };

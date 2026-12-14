@@ -8,6 +8,8 @@ export interface PageInk {
   origins: Float32Array;
   strokeAt: Int32Array;
   pageIds: string[];
+  /** Engine held notebook. Empty until openNotebook selects one. */
+  notebookId?: string;
   pageWidth: number;
   sliceHeight: number;
   replayMs: number;
