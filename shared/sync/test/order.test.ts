@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { positionBetween } from "@zetteldraw/sync";
+import { positionBetween } from "../src/log-store.js";
 
 describe("positionBetween", () => {
   it("matches the keys the app's Positions.java produces", () => {

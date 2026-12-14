@@ -1,4 +1,4 @@
-/** Same contract as server/src/blob-store.ts (R2 binding path). */
+/** R2 binding path for the sync Worker. */
 export type PutResult = "created" | "exists";
 
 export interface BlobStore {

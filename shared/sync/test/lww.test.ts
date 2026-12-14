@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveLink, resolveLog, resolveNotebook, type LogRow } from "../../src/lww.js";
+import { resolveLink, resolveLog, resolveNotebook, type LogRow } from "../src/lww.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const HASH_A = "a".repeat(64);

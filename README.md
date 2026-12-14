@@ -107,22 +107,15 @@ Local-first. Day to day the live Boox is the source of truth; cloud is backup + 
 
 With a URL set, WorkManager syncs every 15 minutes when the network is up, and again each time the app goes to the background. Failures retry with backoff. `SyncConfig.save()` can set the URL at runtime for a future settings screen.
 
-## Sync server (`server/`)
+## Sync Worker (`workers/sync`)
 
-TypeScript on Node 22 (Fastify, `pg`, BlobStore→R2 Worker). Metadata goes in Postgres; ink blobs are content-addressed at `ink/<sha256>` on R2 (in-memory locally via `BLOB_STORE=memory`). Auth is Google (or a legacy device token until claim). Push for Google users requires the live-writer lease. See [server/README.md](server/README.md) for the protocol.
-
-```bash
-cd server
-docker compose up -d --build --wait     # Postgres + sync (memory blobs) on :8787
-curl localhost:8787/healthz
-```
+The live sync door is the Cloudflare Worker at `https://zetteldraw-sync.eltonlin1998.workers.dev`. It stores metadata in Postgres through Hyperdrive and ink in the R2 bucket `zetteldraw-ink`. Lease, CAS, and restore gates live in `shared/sync`. Postgres schema files stay in `server/migrations` and `server/account-migrations`. `SchemaContractTest` still reads those files.
 
 Tests:
 
 ```bash
-cd server && npm ci && npm test                   # unit: LWW, validation, migrations
-WITH_ANDROID=1 npm run test:integration           # compose up, push/pull round trip, Android client end-to-end, compose down
-cd .. && ./gradlew :app:testDebugUnitTest         # Android: Ready log, Move/delete safety, sync policy, UI flows, schema contract
+cd shared/sync && npm ci && npm test              # lease, LWW, backup gates, CAS
+./gradlew :app:testDebugUnitTest                  # Android: Ready log, Move/delete safety, sync policy, UI flows, schema contract
 ```
 
 Tested target: Boox Go 7 Color II (Android 13, Kaleido 3, optional InkSense stylus).
@@ -133,17 +126,11 @@ A read-only companion for a big monitor: notebooks sidebar, text page list (colu
 
 Next.js 16 + TypeScript + Tailwind + shadcn/ui. Sign in with Google (or a local device token for demos). The token is kept in an httpOnly cookie, and the Next server proxies `/api/zd/*` to the sync server's `/web/*`, so the browser never talks to the sync server directly.
 
-Run everything with Docker. The overview lists notebooks that already exist in Postgres; there is no demo seed.
+The overview lists notebooks that already exist in Postgres.
 
-```bash
-cd server
-docker compose up -d --build --wait                        # Postgres + sync (memory) :8787 + web :43917
-open http://localhost:43917                                # device token: dev-device-token
-```
+Set `ZD_DEVICE_TOKEN` on the web service to drop sign-in entirely: the Next server uses that token for every call, and anyone who can open the site sees and can reorder the library. The hosted site at zetteldraw.com runs this way.
 
-Set `ZD_DEVICE_TOKEN` on the web service to drop sign-in entirely: the Next server uses that token for every call, and anyone who can open the site sees and can reorder the library. The hosted site at zetteldraw.com runs this way. Locally: `ZD_DEVICE_TOKEN=dev-device-token docker compose up -d`.
-
-Dev mode, against a running sync server:
+Dev mode, against a running sync Worker:
 
 ```bash
 cd web && npm ci
@@ -151,7 +138,7 @@ ZD_SERVER_URL=http://127.0.0.1:8787 npm run dev            # http://localhost:43
 npm test && npm run lint && npm run typecheck
 ```
 
-Production web deploy is `scripts/deploy-web.sh`. It builds, deploys `zetteldraw-web`, runs `scripts/smoke/web.mjs` against the throwaway library, and rolls the previous Worker version back if smoke fails. The smoke account must already hold the notebook shape in `scripts/smoke/notebook-shape.json`. Set `SESSION_SECRET` and `DATABASE_URL`, or `ZD_SESSION_SECRET_FILE` and `ZD_DATABASE_URL_FILE`. After a Fly deploy, run `scripts/smoke-after-fly.sh`. If smoke fails and `flyctl` plus `FLY_ROLLBACK_IMAGE` are set, that script redeploys the previous image. Fly itself is not deployed from this script.
+Production web deploy is `scripts/deploy-web.sh`. It builds, deploys `zetteldraw-web`, runs `scripts/smoke/web.mjs` against the throwaway library, and rolls the previous Worker version back if smoke fails. The smoke account must already hold the notebook shape in `scripts/smoke/notebook-shape.json`. Set `SESSION_SECRET` and `DATABASE_URL`, or `ZD_SESSION_SECRET_FILE` and `ZD_DATABASE_URL_FILE`.
 
 **Ink preview.** There is no separate thumbnail / ZDI picture pipeline. The companion fetches the Ready notebook log (`GET /web/notebooks/:id/ink`) and the browser replays strokes onto a canvas (same APPEND/DELETE/TRANSLATE/TEAR/EXTEND rules as `NotebookPaper`). Lists are text-only; opening a page shows real Ready ink, not a blank placeholder or a parallel `.zdi` PNG SoT. See [docs/web-ready-stroke-preview.md](docs/web-ready-stroke-preview.md).
 
@@ -243,7 +230,7 @@ Then point `implementation` at `files("libs/onyxsdk-pen-1.5.5.aar")` plus the tr
 - `InkRenderer` — pressure + end-taper freeze strokes and eraser hit-tests.
 - `data/BoardRepository` — what the UI calls: one `pages(notebookId)` list for the Scratchpad (`null`) and each notebook (Ready slices only); save ink, move, wipe, delete pages, and create / rename / delete notebooks. `RoomBoardRepository` implements it with Room, the `.zdl` ink log (`InkSheetStore` / `NotebookPaper`) and the Documents mirror.
 - `sync/` — `SyncEngine` (on a never-synced device: pull, claim live writer, then push; otherwise claim → push → pull), `SyncClient` (HTTP, including `/sync/claim-writer`), `SyncWorker` / `SyncScheduler` (WorkManager), `SyncConfig`.
-- `server/` — sync service, shared SQL migrations, live-writer lease, web endpoints (Ready ink bytes), docker-compose.
+- `workers/sync/` — live sync door, live-writer lease, web endpoints (Ready ink bytes). `server/migrations` and `server/account-migrations` remain the Postgres schema files.
 - `web/` — Next.js read-only overview + Hand off Settings ceremony.
 - `docs/CORRECTNESS.md` — invariants, concurrency model, tests, non-guarantees, and **Scale** (heap / sync payload / OOM envelope) for the three irreversible bugs.
 - `docs/compact-backup.md` — Settings → Compact & back-up to cloud: the sidecar / fixed-point / swap gate and the PUT-only R2 drop box (`workers/backup-dropbox`).

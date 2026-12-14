@@ -35,7 +35,7 @@ public class SyncUserCopyTest {
         var ctx = ApplicationProvider.getApplicationContext();
         assertTrue(SyncUserCopy.prepareFailure(ctx, new SyncClient.SessionExpired())
                 .toLowerCase().contains("sign-in"));
-        assertTrue(SyncUserCopy.prepareFailure(ctx, new UnknownHostException("zetteldraw-sync.onrender.com"))
+        assertTrue(SyncUserCopy.prepareFailure(ctx, new UnknownHostException("zetteldraw-sync.eltonlin1998.workers.dev"))
                 .toLowerCase().contains("reach"));
         assertTrue(SyncUserCopy.prepareFailure(ctx, new IOException("failed to connect to /192.0.2.1"))
                 .toLowerCase().contains("reach"));

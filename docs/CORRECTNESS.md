@@ -67,7 +67,7 @@ Not in that list → not claimed. See [Non-guarantees](#non-guarantees).
 | `WriteBehindTest.pushOnlySendsLogThatIsOnDisk` | Push ⊆ disk |
 | `InkLogApplyTest.holdFlushBlocksEqualLengthReplaceOnly` / `LiveWriterInkPolicyTest.*` | Pull skips held / live sheets |
 | `ConflictTest.newerRemoteLogWinsAndLocalLogBecomesHiddenCopy` | LWW keeps loser ink |
-| `server/test/unit/lww.test.ts` — `shelves the other log whole and does not split it` | Log atomicity |
+| `shared/sync/test/lww.test.ts` — `accepts a shorter live incoming from the live writer` | Log atomicity |
 
 ### Kill / crash windows (honest)
 
@@ -153,13 +153,13 @@ Safe Play cutover requires **all of**: Boox **Prepare transfer** under Google G,
 
 | Test | Claim |
 | --- | --- |
-| `server/test/unit/writer.test.ts` — `blocks Hand off until Prepare transfer` | Device prepare gate |
-| `server/test/unit/writer.test.ts` — `blocks Hand off until backup is ready even after Prepare transfer` | Backup gate |
-| `server/test/unit/writer.test.ts` — `Prepare transfer unlocks Hand off; new device can claim` | Ceremony |
-| `server/test/unit/writer.test.ts` — `lost-device ack unlocks Hand off without Prepare transfer` | Secondary path |
-| `server/test/unit/writer.test.ts` — `assertCanPush rejects a second device while live` | Single writer |
-| `server/test/unit/backup-status.test.ts` — `fails when a notebook_log blob is missing even if boards look fine` | Logs in S3 |
-| `server/test/unit/lww.test.ts` — `rejects untouched seed placeholders that would clobber a server notebook` | No seed clobber |
+| `shared/sync/test/lease-gates.test.ts` — `blocks Hand off until Prepare transfer` | Device prepare gate |
+| `shared/sync/test/lease-gates.test.ts` — `blocks Hand off until backup is ready even after Prepare transfer` | Backup gate |
+| `shared/sync/test/invariants.test.ts` — pull-before-claim after Hand back | Ceremony |
+| `shared/sync/test/invariants.test.ts` — lost-device ack enters `device_prepared` | Secondary path |
+| `shared/sync/test/lease-gates.test.ts` — `assertCanPush rejects a second device` | Single writer |
+| `shared/sync/test/backup-status.test.ts` — `fails when a notebook_log blob is missing even if boards look fine` | Logs in object storage |
+| `shared/sync/test/lww.test.ts` — `rejects untouched seed placeholders that would clobber a server notebook` | No seed clobber |
 | `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty` | Caught-up honesty |
 | `NotebookManagementTest.seedsLoseToAnyRealEditFromAnotherDevice` | Seeds lose to real data |
 | `ConflictTest.missingLogBlobStaysQueued` | Missing ink ≠ silent drop |

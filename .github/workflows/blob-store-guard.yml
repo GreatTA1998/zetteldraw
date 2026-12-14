@@ -9,17 +9,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Forbid raw S3/R2/Supabase storage outside adapters
         run: bash scripts/forbid-direct-storage.sh
-  server-unit:
+  shared-sync:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: server
+        working-directory: shared/sync
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: server/package-lock.json
+          cache-dependency-path: shared/sync/package-lock.json
       - run: npm ci
       - run: npm test

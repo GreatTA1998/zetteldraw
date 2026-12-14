@@ -89,7 +89,7 @@ The page describes Google account id and email, notebook and ink data, the rando
 
 Answers below match the code in this repo, not a generic notes app. "Collected" means transmitted off the device. With sync off and no Google session, nothing in this table is sent.
 
-The sync server (`server/`) stores, when sync is on:
+The sync Worker stores, when sync is on:
 
 - `users`: Google subject (`id`) and `email`
 - Notebooks, pages, page links, ink blobs, and server-rendered thumbnails
