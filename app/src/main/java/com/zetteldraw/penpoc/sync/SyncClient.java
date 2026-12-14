@@ -254,12 +254,8 @@ public final class SyncClient {
                 String text = readChecked(conn, code);
                 throw new IOException("GET /sync/blob/" + hash + " -> " + code + ": " + text);
             }
-            byte[] bytes = readBytes(conn.getInputStream());
-            String actual = InkFileStore.sha256(bytes);
-            if (!actual.equals(hash)) {
-                throw new IOException("downloaded blob hash mismatch for " + hash);
-            }
-            return bytes;
+            // Unverified here: applyPull replays it, then checks the hash once with the paper's digest.
+            return readBytes(conn.getInputStream());
         } finally {
             conn.disconnect();
         }

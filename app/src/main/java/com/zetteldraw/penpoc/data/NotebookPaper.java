@@ -697,6 +697,16 @@ public final class NotebookPaper {
         return logLength() == length && logSha256().equals(sha256);
     }
 
+    /**
+     * The one hash of a pulled log: true when {@code bytes} are what {@code sha256} names.
+     * When replay kept the caller's array, this is the paper's own running digest, so
+     * {@link #releaseLog} and {@link #logSha256} reuse it. A healed paper (torn tail) holds a
+     * shorter copy, so the bytes that will be written are hashed instead.
+     */
+    boolean acceptsHash(byte[] bytes, String sha256) {
+        return (logBase == 0 && log == bytes ? logSha256() : InkFileStore.sha256(bytes)).equals(sha256);
+    }
+
     int logLength() {
         return logBase + log.length;
     }
