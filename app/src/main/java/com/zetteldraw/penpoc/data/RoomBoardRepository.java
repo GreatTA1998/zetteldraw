@@ -155,8 +155,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         @Override public void queueLogUpsert(String sheetId) {
             queueLocked(OutboxEntry.LOG, sheetId, OutboxEntry.UPSERT);
         }
-        @Override public void mirrorLog(String sheetId, byte[] bytes) {
-            RoomBoardRepository.this.mirrorLog(sheetId, bytes);
+        @Override public void mirrorLog(String sheetId) {
+            RoomBoardRepository.this.mirrorLog(sheetId);
         }
         @Override public boolean allowRemoteInkAdopt() {
             return RoomBoardRepository.this.allowRemoteInkAdopt();
@@ -346,6 +346,129 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     /**
+     * Move onto the end of a notebook that is not open, without opening it:
+     * scan its page list on disk, append the page's records, verify the file,
+     * and only then flush the source tear. A log the scan cannot read takes
+     * the replaying path ({@link #placePageBefore}) instead.
+     */
+    private boolean moveOntoClosedNotebook(String boardId, String destNotebookId) {
+        String destSheetId = NotebookPaper.sheetId(destNotebookId);
+        File destFile = ink.logFile(destSheetId);
+        NotebookPaper.Tail tail = null;
+        try {
+            tail = destFile.isFile() ? NotebookPaper.scanTail(destFile) : null;
+        } catch (IOException e) {
+            Log.w(TAG, "closed move scan failed " + destSheetId, e);
+        }
+        if (tail == null) {
+            return knownPageHeight > 0 && ensureSheet(destNotebookId, knownPageWidth, knownPageHeight)
+                    && placePageBefore(boardId, null, destNotebookId);
+        }
+        String sourceSheetId;
+        byte[] records;
+        synchronized (lock) {
+            Board moving = cache.get(boardId);
+            int sourceIndex = moving == null || moving.paper == null ? -1 : moving.paper.indexOfSliceId(boardId);
+            NotebookEntity destRow = destNotebookId == null ? null : dao.notebook(destNotebookId);
+            boolean destLive = destNotebookId == null || (destRow != null && destRow.deletedAt == null);
+            if (sourceIndex < 0 || !destLive || !sheetStore.claimClosedAppendLocked(destSheetId)) {
+                LaunchLog.mark("closed move refused: source missing or dest opening " + boardId);
+                return false;
+            }
+            commitPendingDeleteLocked();
+            sourceSheetId = moving.sheetId;
+            try {
+                records = moving.paper.tearMoveOntoEnd(sourceIndex, tail.origin());
+            } catch (RuntimeException e) {
+                LaunchLog.mark("closed move failed; left unchanged: " + e.getMessage());
+                sheetStore.finishClosedAppend(destSheetId);
+                return false;
+            }
+            sheetStore.setSheetFlushHeld(sourceSheetId, true);
+            syncAllSliceIndices(moving.paper);
+            moving.paper = null;
+            moving.sheetId = destSheetId;
+            moving.sliceIndex = -1;
+        }
+        NotebookPaper.Tail before = tail;
+        boolean[] persisted = {true};
+        writer.execute(() -> {
+            try {
+                persisted[0] = persistOntoClosed(destSheetId, destNotebookId, before, records, sourceSheetId, boardId);
+            } finally {
+                sheetStore.finishClosedAppend(destSheetId);
+            }
+        });
+        return persisted[0];
+    }
+
+    /** Writer thread: destination append, verify, else roll it back; then the source tear. */
+    private boolean persistOntoClosed(String destSheetId, String destNotebookId, NotebookPaper.Tail before,
+                                      byte[] records, String sourceSheetId, String pageId) {
+        File destFile = ink.logFile(destSheetId);
+        boolean landed = false;
+        try {
+            if (destFile.length() != before.length()) {
+                throw new IOException("destination changed since the scan");
+            }
+            ink.appendLog(destSheetId, records);
+            NotebookPaper.Tail after = NotebookPaper.scanTail(destFile);
+            List<String> ids = after == null ? List.of() : after.sliceIds();
+            landed = after != null && after.length() == before.length() + records.length
+                    && ids.size() == before.sliceIds().size() + 1 && pageId.equals(ids.get(ids.size() - 1));
+            if (!landed) {
+                ink.truncateLog(destSheetId, before.length());
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.e(TAG, "closed move dest write failed " + destSheetId, e);
+            try {
+                if (destFile.length() > before.length()) {
+                    ink.truncateLog(destSheetId, before.length());
+                }
+            } catch (IOException restore) {
+                Log.e(TAG, "closed move dest rollback failed " + destSheetId, restore);
+            }
+        }
+        if (!landed) {
+            LaunchLog.mark("closed move: dest did not land page=" + pageId + "; source not torn on disk");
+            sheetStore.reloadSheetFromDisk(sourceSheetId, knownPageHeight);
+            sheetStore.setSheetFlushHeld(sourceSheetId, false);
+            return false;
+        }
+        try {
+            String hash = InkFileStore.sha256File(destFile);
+            synchronized (lock) {
+                sheetStore.noteClosedLogLocked(destSheetId, destNotebookId, (int) destFile.length(), hash);
+            }
+        } catch (IOException e) {
+            Log.e(TAG, "closed move dest hash failed " + destSheetId, e);
+        }
+        mirrorLog(destSheetId);
+        sheetStore.setSheetFlushHeld(sourceSheetId, false);
+        return sheetStore.flushSheetOrFalse(sourceSheetId);
+    }
+
+    /**
+     * Drop a notebook's in-memory paper when everything in it is on disk.
+     * Memory is a cache of the log: the next {@link #ensureSheet} rebuilds it.
+     */
+    public boolean evictSheet(String notebookId) {
+        String sheetId = NotebookPaper.sheetId(notebookId);
+        synchronized (lock) {
+            if (!sheetStore.evictIfFlushed(notebookId)) {
+                return false;
+            }
+            for (Board board : cache.values()) {
+                if (sheetId.equals(board.sheetId)) {
+                    board.paper = null;
+                    board.sliceIndex = -1;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
      * After dest-first persist: dest log must still name the page; source must not.
      * Logs loudly if invariants break (does not throw on the writer thread).
      */
@@ -465,9 +588,22 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         synchronized (lock) {
             moving = cache.get(boardId);
         }
+        String sourceNotebookId = moving == null ? null : notebookIdOfSheet(moving.sheetId);
+        boolean sourceOpen = moving != null && moving.paper != null;
+        if (moving != null && !sourceOpen && moving.sheetId != null && knownPageHeight > 0
+                && ensureSheet(sourceNotebookId, knownPageWidth, knownPageHeight)) {
+            pages(sourceNotebookId);
+        }
         if (moving == null || moving.paper == null) {
             LaunchLog.mark("movePageToNotebook refused: not Ready " + boardId);
             return false;
+        }
+        if (!isSheetReady(notebookId) && !Objects.equals(moving.sheetId, NotebookPaper.sheetId(notebookId))) {
+            boolean moved = moveOntoClosedNotebook(boardId, notebookId);
+            if (!sourceOpen) {
+                evictSheet(sourceNotebookId);
+            }
+            return moved;
         }
         if (knownPageHeight > 0) {
             ensureSheet(notebookId, knownPageWidth, knownPageHeight);
@@ -1907,12 +2043,18 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         return pages;
     }
 
-    private void mirrorLog(String sheetId, byte[] bytes) {
+    private void mirrorLog(String sheetId) {
+        if (mirror == InkMirror.NONE) {
+            return;
+        }
         mirrorExecutor.execute(() -> {
-            if (bytes == null) {
-                mirror.deleteLog(sheetId);
-            } else {
-                mirror.writeLog(sheetId, bytes);
+            try {
+                byte[] bytes = ink.readLog(sheetId);
+                if (bytes != null) {
+                    mirror.writeLog(sheetId, bytes);
+                }
+            } catch (IOException e) {
+                Log.w(TAG, "mirror read failed " + sheetId, e);
             }
         });
     }

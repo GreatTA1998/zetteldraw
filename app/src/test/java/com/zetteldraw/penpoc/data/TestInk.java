@@ -4,11 +4,26 @@ import com.onyx.android.sdk.data.note.TouchPoint;
 import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.InkRenderer;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.Assert.assertTrue;
+
 public final class TestInk {
     private TestInk() {
+    }
+
+    /** The board's log as written: memory keeps only the unflushed tail. */
+    public static byte[] logOf(Device device, Board board) throws IOException {
+        return Files.readAllBytes(new File(device.inkDir(), board.sheetId + ".zdl").toPath());
+    }
+
+    public static void assertLog(byte[] expected, NotebookPaper paper) {
+        assertTrue("paper log is " + expected.length + " bytes",
+                paper.logIs(expected.length, InkFileStore.sha256(expected)));
     }
 
     public static InkRenderer.InkStroke stroke(float x0, float y0, int points) {

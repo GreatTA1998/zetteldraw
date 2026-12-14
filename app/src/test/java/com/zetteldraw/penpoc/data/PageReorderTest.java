@@ -142,7 +142,7 @@ public class PageReorderTest {
         List<Board> dest = repo.pages(other);
         assertEquals(dense.id, dest.get(0).id);
         assertEquals(DENSE_STROKES, dest.get(0).paper.touching(0).size());
-        NotebookPaper replayed = NotebookPaper.replay(dest.get(0).paper.bytes());
+        NotebookPaper replayed = NotebookPaper.replay(TestInk.logOf(device, dest.get(0)));
         assertTrue(replayed.containsInk(0));
     }
 
@@ -190,7 +190,7 @@ public class PageReorderTest {
         assertEquals(dense.id, pages.get(1).id);
         assertEquals(DENSE_STROKES, pages.get(1).paper.touching(1).size());
         assertEquals(DENSE_STROKES + 1, pages.get(1).paper.strokes().size());
-        NotebookPaper replayed = NotebookPaper.replay(pages.get(1).paper.bytes());
+        NotebookPaper replayed = NotebookPaper.replay(TestInk.logOf(device, pages.get(1)));
         assertEquals(DENSE_STROKES + 1, replayed.strokes().size());
         assertTrue(replayed.containsInk(1));
     }

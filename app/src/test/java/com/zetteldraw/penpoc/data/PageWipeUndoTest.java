@@ -65,7 +65,7 @@ public class PageWipeUndoTest {
         TestInk.appendCovering(first.paper, TestInk.stroke(8f, first.paperOrigin + first.slicePx - 20f, 24));
         a.repo.saveInk(first);
         NotebookPaper paper = first.paper;
-        byte[] logBefore = paper.bytes();
+        byte[] logBefore = TestInk.logOf(a, first);
         Set<String> strokeIdsBefore = paper.strokeIdSet();
         List<com.zetteldraw.penpoc.InkRenderer.InkStroke> inkBefore =
                 new ArrayList<>(paper.touching(paper.indexOfSliceId(first.id)));
@@ -79,7 +79,7 @@ public class PageWipeUndoTest {
                 Files.readAllBytes(a.inkDir().toPath().resolve(NotebookPaper.sheetId(null) + ".zdl")));
 
         assertTrue(a.repo.undoPendingDelete());
-        assertArrayEquals(logBefore, paper.bytes());
+        TestInk.assertLog(logBefore, paper);
         assertArrayEquals(logBefore, Files.readAllBytes(
                 a.inkDir().toPath().resolve(NotebookPaper.sheetId(null) + ".zdl")));
         assertEquals(strokeIdsBefore, paper.strokeIdSet());
@@ -113,11 +113,11 @@ public class PageWipeUndoTest {
     }
 
     @Test
-    public void pullDuringTheUndoWindowCannotReplaceTheHeldSheet() {
+    public void pullDuringTheUndoWindowCannotReplaceTheHeldSheet() throws Exception {
         Board first = drawn(a, 10f);
         drawn(a, 20f);
         relay(a, b);
-        byte[] logBefore = first.paper.bytes();
+        byte[] logBefore = TestInk.logOf(a, first);
         Set<String> idsBefore = first.paper.strokeIdSet();
 
         assertTrue(a.repo.wipePage(first.id));
@@ -127,7 +127,7 @@ public class PageWipeUndoTest {
         a.ensureReady();
         assertTrue(a.repo.scratchpadPages().get(0).isBlank());
         assertTrue(a.repo.undoPendingDelete());
-        assertArrayEquals(logBefore, first.paper.bytes());
+        TestInk.assertLog(logBefore, first.paper);
         assertEquals(idsBefore, first.paper.strokeIdSet());
         assertFalse(a.repo.scratchpadPages().get(0).isBlank());
     }

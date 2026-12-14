@@ -23,9 +23,12 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
     private float[] y = new float[0];
     private float[] pressure = new float[0];
     private float[] size = new float[0];
-    private int[] tiltX = new int[0];
-    private int[] tiltY = new int[0];
-    private long[] time = new long[0];
+    private short[] tiltX = new short[0];
+    private short[] tiltY = new short[0];
+    /** Milliseconds after {@link #t0}, the same int delta the log stores. */
+    private int[] time = new int[0];
+    private long t0;
+    private boolean timed;
     private boolean[] hole;
     private int n;
     /** Oldest-first shift chain. Each read adds in that order, matching a fresh copy per move. */
@@ -81,6 +84,8 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         out.tiltX = Arrays.copyOf(tiltX, n);
         out.tiltY = Arrays.copyOf(tiltY, n);
         out.time = Arrays.copyOf(time, n);
+        out.t0 = t0;
+        out.timed = timed;
         out.hole = hole == null ? null : Arrays.copyOf(hole, n);
         return out;
     }
@@ -94,6 +99,8 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         out.tiltX = tiltX;
         out.tiltY = tiltY;
         out.time = time;
+        out.t0 = t0;
+        out.timed = timed;
         out.hole = hole;
         out.n = n;
         out.shift = new Shift(dx, dy, shift);
@@ -151,9 +158,9 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         y[n] = py;
         pressure[n] = p;
         size[n] = s;
-        tiltX[n] = tx;
-        tiltY[n] = ty;
-        time[n] = t;
+        tiltX[n] = (short) tx;
+        tiltY[n] = (short) ty;
+        time[n] = delta(t);
         n++;
         modCount++;
     }
@@ -190,7 +197,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
 
     long timeAt(int i) {
         live(i);
-        return time[i];
+        return t0 + time[i];
     }
 
     RectF bounds(float pad) {
@@ -261,7 +268,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         if (hole != null && hole[i]) {
             return null;
         }
-        return new TouchPoint(shiftedX(i), shiftedY(i), pressure[i], size[i], tiltX[i], tiltY[i], time[i]);
+        return new TouchPoint(shiftedX(i), shiftedY(i), pressure[i], size[i], tiltX[i], tiltY[i], t0 + time[i]);
     }
 
     @Override
@@ -330,6 +337,7 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         detach();
         n = 0;
         hole = null;
+        timed = false;
         modCount++;
     }
 
@@ -479,9 +487,17 @@ public final class StrokePoints extends ArrayList<TouchPoint> {
         y[i] = point.y;
         pressure[i] = point.pressure;
         size[i] = point.size;
-        tiltX[i] = point.tiltX;
-        tiltY[i] = point.tiltY;
-        time[i] = point.timestamp;
+        tiltX[i] = (short) point.tiltX;
+        tiltY[i] = (short) point.tiltY;
+        time[i] = delta(point.timestamp);
+    }
+
+    private int delta(long t) {
+        if (!timed) {
+            t0 = t;
+            timed = true;
+        }
+        return (int) (t - t0);
     }
 
     private void shiftRight(int i) {

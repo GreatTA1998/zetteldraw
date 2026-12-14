@@ -69,7 +69,7 @@ public class InkCompactionTest {
 
         byte[] disk = readLog(null);
         assertEquals(r.after, disk.length);
-        assertArrayEquals("paper adopted the compacted log", disk, paper.bytes());
+        TestInk.assertLog(disk, paper);
         String sheetId = NotebookPaper.sheetId(null);
         String sha = InkFileStore.sha256(disk);
         assertNoSidecars();
@@ -87,7 +87,7 @@ public class InkCompactionTest {
         TestInk.draw(page, 300f);
         a.repo.saveInk(page);
         byte[] afterDraw = readLog(null);
-        assertArrayEquals(paper.bytes(), afterDraw);
+        TestInk.assertLog(afterDraw, paper);
         assertEquals(inkBefore.size() + 1, NotebookPaper.replay(afterDraw).strokes().size());
         assertTrue(progress.get(0).startsWith("Compacting Scratchpad"));
     }
@@ -109,7 +109,7 @@ public class InkCompactionTest {
                 sheetId, staged.from(), staged.staged(), null);
         assertFalse(swapped);
         assertArrayEquals("live log kept its new stroke", drawn, readLog(null));
-        assertArrayEquals(drawn, page.paper.bytes());
+        TestInk.assertLog(drawn, page.paper);
         assertTrue(staged.staged().delete() || !staged.staged().exists());
         assertNoSidecars();
     }

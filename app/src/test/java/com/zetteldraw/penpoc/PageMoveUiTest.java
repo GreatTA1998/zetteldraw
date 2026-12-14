@@ -205,6 +205,8 @@ public class PageMoveUiTest {
 
         assertTrue("source must leave book",
                 repo.pages(book.id()).stream().noneMatch(b -> source.equals(b.id)));
+        assertFalse("Move appended without opening the destination", repo.isSheetReady(top.id()));
+        assertTrue(repo.ensureSheet(top.id(), 800));
         List<Board> dest = repo.pages(top.id());
         assertTrue("moved page is in dest",
                 dest.stream().anyMatch(b -> source.equals(b.id)));

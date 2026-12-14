@@ -75,6 +75,25 @@ public class InkFileStore {
         }
     }
 
+    /** Cut the log back to its first {@code length} bytes (undo an append), streamed and staged. */
+    public void truncateLog(String sheetId, long length) throws IOException {
+        File log = logFile(sheetId);
+        Staged staged = stageDigested(sheetId, "cut", out -> {
+            byte[] buf = new byte[64 * 1024];
+            try (InputStream in = new FileInputStream(log)) {
+                for (long left = length; left > 0; ) {
+                    int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+                    if (n < 0) {
+                        throw new IOException("log shorter than " + length);
+                    }
+                    out.write(buf, 0, n);
+                    left -= n;
+                }
+            }
+        });
+        commitTo(staged.file(), log);
+    }
+
     public void writeLog(String sheetId, byte[] bytes) throws IOException {
         commitTo(stage(sheetId, "zdl", bytes), logFile(sheetId));
     }
