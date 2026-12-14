@@ -148,6 +148,8 @@ try {
     await reader.context.addCookies([{ name: "zd_token", value: token, url: origin }]);
     await reader.page.goto(origin + "/", { waitUntil: "domcontentloaded" });
     await reader.page.getByText("Read-only copy").waitFor(SLOW);
+    // A fresh browser downloads the whole library first; the throwaway's takes minutes.
+    await reader.page.locator("button.bg-foreground").first().waitFor({ timeout: 600_000 });
     if ((await pagesIn(reader.page, NOTEBOOK)) !== before) throw new Error("a fresh browser restored a different " + NOTEBOOK);
     if ((await pagesIn(reader.page, MOVED)) !== movedBefore + 1) throw new Error("a fresh browser restored a different " + MOVED);
     console.log("fresh browser restored both notebooks from the cloud");
