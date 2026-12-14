@@ -33,7 +33,6 @@ import {
   type Principal,
 } from "./auth";
 import { R2BlobStore, SHA256 } from "./blob-store";
-import { handoffHtml } from "./handoff-page";
 
 export interface Env {
   INK: R2Bucket;
@@ -146,13 +145,6 @@ export default {
     };
 
     try {
-      if (request.method === "GET" && (path === "/" || path === "/handoff")) {
-        return finish(
-          new Response(handoffHtml(googleClientIds[0] || ""), {
-            headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-          }),
-        );
-      }
       if (request.method === "GET" && path === "/healthz") {
         return finish(json({ ok: true, schema_version: SCHEMA_VERSION, door: "worker" }));
       }
