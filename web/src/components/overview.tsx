@@ -7,10 +7,10 @@ import { NotebookMenu, type MenuMode } from "@/components/notebook-menu";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
-import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, rememberPaper, restorePaper, undoPendingDelete, type PageInk } from "@/lib/engine";
+import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, notebookHeld, paperPages, placePageBefore, rememberPaper, residentPaper, restorePaper, undoPendingDelete, type PageInk } from "@/lib/engine";
 import { busy, movedPagesToast, type WriteOp } from "@/lib/write-queue";
 import { beginPaper, forgetNotebookPaper, forgetPaper } from "@/components/page-ink-canvas";
-import { holdLibrary, loadLibrary, loadPages, prefetchInk } from "@/lib/pages";
+import { holdLibrary, loadLibrary, loadPages, noteLogRev, prefetchInk } from "@/lib/pages";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -200,19 +200,32 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     };
   }, [selectedId]);
   const freshPages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
-  const pages = freshPages ?? (cached?.id === selectedId
-    ? cached.ink.pageIds.map((id, index) => ({
+  const heldInk = residentPaper(selectedId);
+  const pages = heldInk
+    ? heldInk.pageIds.map((id, index) => ({
         id,
         notebook_id: selectedId === SCRATCHPAD ? null : selectedId,
         position: String(index).padStart(10, "0"),
-        ink_hash: cached.hash,
+        ink_hash: pagesRes.data?.notebook_id === selectedId ? pagesRes.data.ink_hash : cached?.hash ?? null,
         ink_bytes: 0,
         created_at: 0,
         updated_at: 0,
-        rev: 0,
+        rev: pagesRes.data?.notebook_id === selectedId ? pagesRes.data.rev : 0,
         links: [],
       }))
-    : undefined);
+    : freshPages ?? (cached?.id === selectedId
+      ? cached.ink.pageIds.map((id, index) => ({
+          id,
+          notebook_id: selectedId === SCRATCHPAD ? null : selectedId,
+          position: String(index).padStart(10, "0"),
+          ink_hash: cached.hash,
+          ink_bytes: 0,
+          created_at: 0,
+          updated_at: 0,
+          rev: 0,
+          links: [],
+        }))
+      : undefined);
   useEffect(() => {
     if (!selected?.id || !pagesRes.data || pagesRes.data.notebook_id === selected.id || pagesRes.isValidating) return;
     void pagesRes.mutate();
@@ -230,7 +243,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   useEffect(() => {
     if (!notebooks?.length || !selected?.id || !pages) return;
     void loadLibrary(notebooks.map((notebook) => notebook.id), selected.id).catch(() => {});
-  }, [notebooks, selected?.id, pages]);
+  }, [notebooks, selected?.id, pages?.length, pagesRes.data?.ink_hash]);
   const backupRes = useSWR<BackupStatus>(backupReady ? api.backupStatusKey : null, fetcher, {
     refreshInterval: refreshMs,
     keepPreviousData: true,
@@ -305,8 +318,32 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     if (queue.current.length) void drain();
   }
 
-  async function showResident(notebookId: string) {
-    const log = await loadPages(notebookId, false, notebookId === selected?.id);
+  async function showResident(notebookId: string, rev?: number, hash?: string) {
+    const prior = pagesRes.data?.notebook_id === notebookId ? pagesRes.data : undefined;
+    const log = notebookHeld(notebookId)
+      ? await paperPages(notebookId).then((ink) => {
+          const inkHash = hash ?? prior?.ink_hash ?? "";
+          rememberPaper(notebookId, inkHash, ink);
+          return {
+            notebook_id: notebookId,
+            rev: rev ?? prior?.rev ?? 0,
+            ink_hash: inkHash,
+            ink_bytes: prior?.ink_bytes ?? 0,
+            pages: ink.pageIds.map((id, index) => ({
+              id,
+              notebook_id: notebookId === "scratchpad" ? null : notebookId,
+              position: String(index).padStart(10, "0"),
+              ink_hash: inkHash,
+              ink_bytes: 0,
+              created_at: 0,
+              updated_at: 0,
+              rev: rev ?? prior?.rev ?? 0,
+              links: [],
+            })),
+          };
+        })
+      : await loadPages(notebookId, false, notebookId === selected?.id);
+    noteLogRev(notebookId, log.rev);
     forgetNotebookPaper(notebookId);
     void mutate(`${api.pagesKey(notebookId)}?links=0`, log, { revalidate: false });
   }
@@ -324,7 +361,14 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
       await api.commitLog(op.notebookId, op.bytes, op.hash, op.rev, op.page.id);
     } else if (op.kind === "move") {
       if (!op.dest || !op.from || op.destHash == null || op.destRev == null) throw new ApiError(500, "Move did not rewrite the destination.");
-      await api.commitMove(op.from, op.to, op.bytes, op.dest, op.hash, op.rev, op.destHash, op.destRev);
+      const saved = await api.commitMove(op.from, op.to, op.bytes, op.dest, op.hash, op.rev, op.destHash, op.destRev);
+      const digest = async (bytes: Uint8Array) => {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        return [...new Uint8Array(await crypto.subtle.digest("SHA-256", copy))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      };
+      await showResident(op.from, saved.source_rev, await digest(op.bytes));
+      await showResident(op.to, saved.dest_rev, await digest(op.dest));
     } else {
       await api.commitLog(op.notebookId, op.bytes, op.hash, op.rev);
     }
@@ -347,10 +391,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
             await send(op);
             queue.current = queue.current.slice(1);
             if (op.kind === "delete") await import("@/lib/engine").then((engine) => engine.commitPendingDelete());
-            if (op.kind === "move") {
-              forgetNotebook(op.from!);
-              forgetNotebook(op.to);
-            } else if ("notebookId" in op) forgetNotebook(op.notebookId);
+            if (op.kind !== "move" && "notebookId" in op) forgetNotebook(op.notebookId);
             if (op.kind === "move") {
               moved += 1;
               movedTo = op.to;
@@ -376,10 +417,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           }
         }
       }
-      if (moved > 0 && movedTo) {
-        void mutate((key) => typeof key === "string" && key.includes("/pages"));
-        void notebooksRes.mutate();
-      }
+      if (moved > 0 && movedTo) void notebooksRes.mutate();
     } finally {
       writeGen.current += 1;
       draining.current = false;
@@ -430,6 +468,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           queue.current = [{ ...op, bytes: moved.bytes, dest: moved.dest, from: fromLog.notebook_id, hash: fromLog.ink_hash, rev: fromLog.rev, destHash: destLog.ink_hash, destRev: destLog.rev }];
           await showResident(fromLog.notebook_id);
           await showResident(op.to);
+          toast(`${movedPagesToast(1, notebooks?.find((n) => n.id === op.to)?.title ?? "notebook")}. Sync to apply.`);
           void drain();
           return;
         }
@@ -634,7 +673,6 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           if (notebookId === createdId) select(notebookId);
           void loadPages(notebookId, false, false).then(() => {
             enqueue({ kind: "move", pageId: _pageId, to: notebookId });
-            toast(`${movedPagesToast(1, notebooks?.find((n) => n.id === notebookId)?.title ?? "notebook")}. Sync to apply.`);
           }).catch((err) => toast.error(err instanceof Error ? err.message : "Move failed"));
         }}
         onPlace={(notebookId, parentId, beforeId) =>
@@ -721,7 +759,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
               const next = await appendStroke(selected.id, pageId, crypto.randomUUID(), stroke.xy, stroke.pressure);
               const saved = await api.commitLog(selected.id, next.bytes, log.ink_hash, log.rev);
               rememberPaper(selected.id, saved.ink_hash, next.ink);
-              await showResident(selected.id);
+              await showResident(selected.id, saved.rev, saved.ink_hash);
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Stroke failed");
               await showResident(selected.id).catch(() => {});

@@ -12,6 +12,16 @@ export interface LogPages {
 
 let holdReady = false;
 let earlyInk: { id: string; body: Promise<ArrayBuffer> } | null = null;
+const heldRev = new Map<string, number>();
+
+/** Remember the rev this tab already applied, so an older list cannot reopen that log. */
+export function noteLogRev(id: string, rev: number): void {
+  if (rev > (heldRev.get(id) ?? -1)) heldRev.set(id, rev);
+}
+
+function heldPast(id: string, rev: number | null | undefined): boolean {
+  return notebookHeld(id) && notebookReady(id, "") && (rev ?? 0) < (heldRev.get(id) ?? -1);
+}
 
 /** Start the selected log download before the page list returns. */
 export function prefetchInk(notebookId: string): void {
@@ -65,13 +75,13 @@ function linksFor(pageId: string, links: LogPages["links"], pages: Page[]): Page
 
 /** Page order is the resident paper. A notebook is not shown until its log is Ready. */
 export async function loadPages(notebookId: string, withLinks: boolean, view = true, known?: Notebook): Promise<LogPages> {
-  const early = known?.id === notebookId && known.ink_url && known.ink_hash && !notebookReady(notebookId, known.ink_hash)
+  const early = known?.id === notebookId && known.ink_url && known.ink_hash && !notebookReady(notebookId, known.ink_hash) && !notebookReady(notebookId, "")
     ? readNotebookInk(notebookId, known.ink_url, known.ink_bytes ?? 0, known.ink_hash).then((bytes) => openNotebook(notebookId, bytes, known.ink_hash as string))
     : null;
   if (early) void early.catch(() => {});
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
   if (early && known?.ink_hash === log.ink_hash) await early.catch(() => null);
-  const ready = notebookHeld(notebookId) && notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash));
+  const ready = notebookHeld(notebookId) && notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash) || heldPast(notebookId, log.rev));
   const ink = ready
     ? await paperPages(notebookId)
     : await openNotebook(
@@ -79,6 +89,7 @@ export async function loadPages(notebookId: string, withLinks: boolean, view = t
         await readNotebookInk(notebookId, `/web/notebooks/${notebookId}/ink?v=${log.rev}`, log.ink_bytes, log.ink_hash),
         log.ink_hash,
       );
+  noteLogRev(notebookId, log.rev);
   if (view && typeof document !== "undefined") {
     document.documentElement.dataset.paperDigest = ink.digest;
     document.documentElement.dataset.paperPages = String(ink.pageIds.length);
@@ -107,10 +118,12 @@ export async function loadLibrary(ids: string[], selectedId: string): Promise<vo
   const order = [selectedId, ...ids.filter((id) => id !== selectedId)];
   const logs = await Promise.all(order.map(async (id) => {
     const notebook = byId.get(id);
-    if (!notebook?.ink_hash || !notebook.ink_url || notebookReady(id, notebook.ink_hash)) return null;
-    return { id, hash: notebook.ink_hash, bytes: await readNotebookInk(id, notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash) };
+    if (!notebook?.ink_hash || !notebook.ink_url || notebookReady(id, notebook.ink_hash) || heldPast(id, notebook.rev)) return null;
+    return { id, rev: notebook.rev ?? 0, hash: notebook.ink_hash, bytes: await readNotebookInk(id, notebook.ink_url, notebook.ink_bytes ?? 0, notebook.ink_hash) };
   }));
   for (const log of logs) {
-    if (log) await openNotebook(log.id, log.bytes, log.hash);
+    if (!log) continue;
+    await openNotebook(log.id, log.bytes, log.hash);
+    noteLogRev(log.id, log.rev);
   }
 }

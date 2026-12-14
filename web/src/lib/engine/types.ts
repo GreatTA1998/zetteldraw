@@ -1,6 +1,3 @@
-/** Runtime-agnostic paper engine. TeaVM and CheerpJ both implement this. */
-export type EngineRuntime = "teavm" | "cheerpj";
-
 export interface PageInk {
   digest: string;
   xy: Float32Array;
@@ -14,12 +11,6 @@ export interface PageInk {
   pageWidth: number;
   sliceHeight: number;
   replayMs: number;
-}
-
-export interface PaperEngine {
-  readonly runtime: EngineRuntime;
-  open(bytes: Uint8Array): Promise<PageInk>;
-  close(): void;
 }
 
 export interface PushRequest {
@@ -36,17 +27,6 @@ export function acceptPush(request: PushRequest): { ok: true } | { ok: false; re
     return { ok: false, reason: "Stale base_rev. Reload before pushing." };
   }
   return { ok: true };
-}
-
-/** Page order is the paper's slice order. A move keeps every id once. */
-export function movePage(ids: string[], pageId: string, toIndex: number): string[] {
-  const from = ids.indexOf(pageId);
-  if (from < 0 || toIndex < 0 || toIndex >= ids.length) {
-    throw new Error("page is not on this paper");
-  }
-  const next = ids.filter((id) => id !== pageId);
-  next.splice(toIndex, 0, pageId);
-  return next;
 }
 
 /** Stroke range for one slice. Origin is NotebookPaper.origin. */

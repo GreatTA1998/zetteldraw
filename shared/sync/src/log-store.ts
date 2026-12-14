@@ -342,7 +342,27 @@ export async function notebookLog(db: SqlClient, rawId: string, scope: SyncScope
 }
 
 export async function notebookInkHash(db: SqlClient, rawId: string, scope: SyncScope): Promise<string> {
-  return (await notebookLog(db, rawId, scope)).ink_hash;
+  const notebookId = notebookKey(rawId);
+  const params = scopeParams(scope);
+  const logVis = visibilitySql("notebook_logs", "l", scope, 1);
+  const found = notebookId === null
+    ? await db.query<{ ink_hash: string | null }>(
+      `SELECT l.ink_hash FROM notebook_logs l
+       WHERE l.notebook_id IS NULL AND l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${logVis}
+       ORDER BY l.updated_at DESC, l.rev DESC LIMIT 1`,
+      params,
+    )
+    : await db.query<{ notebook_id: string; ink_hash: string | null }>(
+      `SELECT n.id AS notebook_id, l.ink_hash FROM notebooks n
+       LEFT JOIN notebook_logs l ON l.notebook_id = n.id AND l.deleted_at IS NULL AND l.conflict_of IS NULL AND ${logVis}
+       WHERE n.id = $${params.length + 1} AND n.deleted_at IS NULL AND ${visibilitySql("notebooks", "n", scope, 1)}
+       ORDER BY l.updated_at DESC NULLS LAST, l.rev DESC NULLS LAST LIMIT 1`,
+      [...params, notebookId],
+    );
+  const row = found.rows[0];
+  if (!row) throw new NotFound(notebookId === null ? "ink log not found" : "notebook not found");
+  if (!row.ink_hash) throw new NotFound("ink log not found");
+  return row.ink_hash;
 }
 
 export interface LogWrite {

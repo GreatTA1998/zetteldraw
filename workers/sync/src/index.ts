@@ -27,6 +27,7 @@ import {
   SYNC_DIAG_MAX_BYTES,
   listNotebooks,
   notebookInkHash,
+  type SyncScope,
   undoDelete,
   type PushBody,
   type SqlClient,
@@ -35,6 +36,7 @@ import {
 import {
   issueAccessToken,
   resolveBearer,
+  verifyAccessToken,
   verifyGoogleIdToken,
   type GoogleUser,
   type Principal,
@@ -98,6 +100,28 @@ async function serveInk(request: Request, env: Env, url: URL, hash: string): Pro
     "cache-control": "private, max-age=60",
   };
   if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+  return new Response(opened.body, { status: 200, headers });
+}
+
+async function notebookInk(request: Request, db: SqlClient, ink: R2BlobStore, id: string, scope: SyncScope | null): Promise<Response> {
+  if (!scope) return json({ error: "forbidden", message: "Google sign-in required" }, 403);
+  const hash = await notebookInkHash(db, id, scope);
+  const etag = `"${hash}"`;
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "cache-control": "private, max-age=60",
+    etag,
+  });
+  if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
+  if (request.method === "HEAD") {
+    const bytes = await ink.size(hash);
+    if (bytes === null) return json({ error: "not_found", message: "ink log blob missing" }, 404);
+    headers.set("content-length", String(bytes));
+    return new Response(null, { status: 200, headers });
+  }
+  const opened = await ink.open(hash);
+  if (!opened) return json({ error: "not_found", message: "ink log blob missing" }, 404);
+  headers.set("content-length", String(opened.size));
   return new Response(opened.body, { status: 200, headers });
 }
 
@@ -173,6 +197,23 @@ export default {
     const inkHash = /^\/web\/ink\/([0-9a-f]{64})$/.exec(path);
     if (inkHash && (request.method === "GET" || request.method === "HEAD")) {
       return serveInk(request, env, url, inkHash[1]);
+    }
+    const sessionInk = /^\/web\/notebooks\/([^/]+)\/ink$/.exec(path);
+    if (sessionInk && (request.method === "GET" || request.method === "HEAD")) {
+      const bearer = requestBearer(request) || "";
+      const token = bearer.startsWith("Bearer ") ? bearer.slice(7).trim() : "";
+      const user = token ? await verifyAccessToken(token, env.SESSION_SECRET) : null;
+      if (user) {
+        const sql = sqlClient(env);
+        try {
+          const res = await notebookInk(request, createSqlRunner(sql), new R2BlobStore(env.INK), sessionInk[1], { kind: "user", userId: user.id });
+          ctx.waitUntil(sql.end({ timeout: 2 }).catch(() => {}));
+          return res;
+        } catch (e) {
+          ctx.waitUntil(sql.end({ timeout: 2 }).catch(() => {}));
+          return mapError(e);
+        }
+      }
     }
     const sql = sqlClient(env);
     const db = createSqlRunner(sql);
@@ -398,25 +439,7 @@ export default {
 
       const inkMatch = path.match(/^\/web\/notebooks\/([^/]+)\/ink$/);
       if ((request.method === "GET" || request.method === "HEAD") && inkMatch) {
-        if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const hash = await notebookInkHash(db, inkMatch[1], scope);
-        const etag = `"${hash}"`;
-        const headers = new Headers({
-          "content-type": "application/octet-stream",
-          "cache-control": "private, max-age=60",
-          etag,
-        });
-        if (request.headers.get("if-none-match") === etag) return finish(new Response(null, { status: 304, headers }));
-        if (request.method === "HEAD") {
-          const bytes = await ink.size(hash);
-          if (bytes === null) return finish(json({ error: "not_found", message: "ink log blob missing" }, 404));
-          headers.set("content-length", String(bytes));
-          return finish(new Response(null, { status: 200, headers }));
-        }
-        const opened = await ink.open(hash);
-        if (!opened) return finish(json({ error: "not_found", message: "ink log blob missing" }, 404));
-        headers.set("content-length", String(opened.size));
-        return finish(new Response(opened.body, { status: 200, headers }));
+        return finish(await notebookInk(request, db, ink, inkMatch[1], scope));
       }
 
       const logWrite = path.match(/^\/web\/notebooks\/([^/]+)\/(log|move)$/);

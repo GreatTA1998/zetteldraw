@@ -1,4 +1,4 @@
-import type { PageInk, PaperEngine } from "./types";
+import type { PageInk } from "./types";
 
 type WorkerReply = {
   ok: boolean;
@@ -24,6 +24,7 @@ let chain: Promise<unknown> = Promise.resolve();
 const opened = new Map<string, string>();
 const held = new Set<string>();
 const resident = new Map<string, PageInk>();
+const opening = new Map<string, string>();
 
 function paperStore(mode: IDBTransactionMode): Promise<IDBObjectStore> {
   return new Promise((resolve, reject) => {
@@ -117,16 +118,22 @@ function inkOf(reply: WorkerReply): PageInk {
 
 /** NotebookPaper.replay, kept resident. InkSheetStore keeps every Ready sheet the same way. */
 export async function openNotebook(id: string, bytes: Uint8Array, hash: string): Promise<PageInk> {
+  opening.set(id, hash);
   const payload = transferable(bytes);
   const reply = await call({ op: "open", id, bytes: payload }, [payload]);
-  held.add(id);
   const ink = inkOf(reply);
+  if (opening.get(id) !== hash) return resident.get(id) ?? ink;
+  held.add(id);
   rememberPaper(id, hash, ink);
   return ink;
 }
 
 export function notebookHeld(id: string): boolean {
   return held.has(id);
+}
+
+export function residentPaper(id: string): PageInk | null {
+  return resident.get(id) ?? null;
 }
 
 export function notebookReady(id: string, hash: string): boolean {
@@ -138,6 +145,7 @@ export function forgetNotebook(id: string): void {
   opened.delete(id);
   held.delete(id);
   resident.delete(id);
+  opening.delete(id);
 }
 
 /** Pages of a Ready notebook. Refuses when that log has not been opened. */
@@ -191,33 +199,6 @@ export async function undoPendingDelete(): Promise<Uint8Array | undefined> {
 
 export async function commitPendingDelete(): Promise<void> {
   await call({ op: "commitDelete" });
-}
-
-export class TeaVmEngine implements PaperEngine {
-  readonly runtime = "teavm" as const;
-
-  async open(bytes: Uint8Array): Promise<PageInk> {
-    return openNotebook("held", bytes, "");
-  }
-
-  close(): void {}
-}
-
-export async function rewriteLog(
-  bytes: Uint8Array,
-  op: "delete" | "reorder" | "move",
-  pageId: string,
-  beforeId: string | null,
-  dest?: Uint8Array,
-): Promise<{ bytes: Uint8Array; dest?: Uint8Array }> {
-  await openNotebook("held", bytes, "held");
-  if (op === "move") {
-    if (!dest) throw new Error("destination ink missing");
-    await openNotebook("dest", dest, "dest");
-    return movePageToNotebook(pageId, "dest");
-  }
-  if (op === "delete") return { bytes: await deletePage(pageId) };
-  return placePageBefore(pageId, beforeId, "held");
 }
 
 export async function emptyLog(pageWidth: number, sliceHeight: number): Promise<Uint8Array> {
