@@ -45,8 +45,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Unified tip branch — bump versionCode on every tip ship.
-        versionCode = 282
-        versionName = "5.61"
+        versionCode = 283
+        versionName = "5.62"
         ndk {
             // -Pzetteldraw.emulator: an x86_64 build without the arm64-only Onyx libraries, for launch and data tests.
             // Play bundles must stay arm64-v8a. Do not pass zetteldraw.emulator for a store build.
@@ -56,7 +56,7 @@ android {
         // Override with -Pzetteldraw.syncUrl / -Pzetteldraw.googleWebClientId for LAN/dev. Never bake SYNC_TOKEN.
         // The release build type overrides SYNC_TOKEN to empty even if -Pzetteldraw.syncToken is set.
         val syncUrl = (project.findProperty("zetteldraw.syncUrl") as String?)?.trim().orEmpty()
-            .ifEmpty { "https://zetteldraw-sync.eltonlin1998.workers.dev" }
+            .ifEmpty { "https://zetteldraw.com" }
         val googleWebClientId = (project.findProperty("zetteldraw.googleWebClientId") as String?)?.trim().orEmpty()
             .ifEmpty { "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com" }
         buildConfigField("String", "SYNC_URL", "\"$syncUrl\"")

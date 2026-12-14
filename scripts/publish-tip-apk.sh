@@ -59,11 +59,13 @@ import sys, zipfile
 apk = sys.argv[1]
 need = [
     "569157136940-m8s278j4qdpu1cuo93hkunvu41b588mv.apps.googleusercontent.com",
-    "zetteldraw-sync.eltonlin1998.workers.dev",
+    "https://zetteldraw.com",
 ]
 with zipfile.ZipFile(apk) as z:
     blob = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
 missing = [s for s in need if s.encode() not in blob]
+if b"zetteldraw-sync.eltonlin1998.workers.dev" in blob:
+    missing.append("default sync URL still names the workers.dev host")
 if missing:
     print("error: tip APK missing baked config (pass -P or rely on BuildConfig defaults):",
           ", ".join(missing), file=sys.stderr)

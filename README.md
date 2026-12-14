@@ -109,7 +109,7 @@ With a URL set, WorkManager syncs every 15 minutes when the network is up, and a
 
 ## Sync Worker (`workers/sync`)
 
-The live sync door is the Cloudflare Worker at `https://zetteldraw-sync.eltonlin1998.workers.dev`. It stores metadata in Postgres through Hyperdrive and ink in the R2 bucket `zetteldraw-ink`. Lease, CAS, and restore gates live in `shared/sync`. Postgres schema files stay in `server/migrations` and `server/account-migrations`. `SchemaContractTest` still reads those files.
+The live sync door is `https://zetteldraw.com`. The previous Worker host stays up for the soak. It stores metadata in Postgres through Hyperdrive and ink in the R2 bucket `zetteldraw-ink`. Lease, CAS, and restore gates live in `shared/sync`. Postgres schema files stay in `server/migrations` and `server/account-migrations`. `SchemaContractTest` still reads those files.
 
 Tests:
 
@@ -170,7 +170,7 @@ Play App Bundle (unsigned unless `keystore.properties` or `ZETTELDRAW_STORE_*` i
 ./gradlew :app:bundleRelease
 ```
 
-The hosted sync URL is `https://zetteldraw-sync.eltonlin1998.workers.dev`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
+The hosted sync URL is `https://zetteldraw.com`. Signing, the upload keystore, and the Play Console checklist are in [docs/play-store/README.md](docs/play-store/README.md).
 
 APK:
 

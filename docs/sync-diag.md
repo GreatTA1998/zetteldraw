@@ -2,7 +2,7 @@
 
 Clients stream the Settings Launch log, crash/ANR records, and restore/sync
 phase rows so the coordinator can read them without photographing the device.
-Tip bakes `https://zetteldraw-sync.eltonlin1998.workers.dev`.
+Tip bakes `https://zetteldraw.com`.
 
 ## When the app uploads
 
