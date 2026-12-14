@@ -485,10 +485,11 @@ export default {
 
       if (request.method === "POST" && path === "/web/writer/hand-off") {
         if (!scope) return finish(json({ error: "forbidden", message: "Google sign-in required" }, 403));
-        const body = (await request.json().catch(() => ({}))) as { target?: unknown };
+        const body = (await request.json().catch(() => ({}))) as { target?: unknown; device_id?: unknown };
         const target = body.target === "device" ? "device" : "cloud";
+        const deviceId = typeof body.device_id === "string" && body.device_id.length >= 8 ? body.device_id : undefined;
         const backup = await backupStatus(db, ink, scope);
-        return finish(json(await handOff(db, scope.userId, backup.ready_for_device_restore, { target })));
+        return finish(json(await handOff(db, scope.userId, backup.ready_for_device_restore, { target, deviceId })));
       }
 
       if (request.method === "POST" && path === "/web/writer/lost-device") {

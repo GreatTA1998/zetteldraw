@@ -38,6 +38,8 @@ export interface LiveWriterRow {
   prepared_rev?: number | null;
   handoff_rev?: number | null;
   return_state?: ReturnState | null;
+  /** The browser engine that writes while cloud_live; null until a browser takes the lease. */
+  cloud_device_id?: string | null;
   cloud_undo_log?: string | null;
   cloud_undo_prev?: string | null;
   cloud_undo_after?: string | null;
@@ -74,6 +76,7 @@ export interface WriterStatus {
   can_cancel_cloud: boolean;
   writer_kind: "device" | "cloud" | null;
   cloud_edit_count: number;
+  cloud_device_id?: string | null;
   backup_ready: boolean;
   note: string;
 }
@@ -282,8 +285,9 @@ export function statusFromRow(
       can_cancel_cloud: edits === 0,
       writer_kind: "cloud",
       cloud_edit_count: edits,
+      cloud_device_id: row.cloud_device_id ?? null,
       backup_ready: backupReady,
-      note: "Cloud is the live writer. The web can delete and reorder pages. Devices are read-only until Hand back." + cancelCopy,
+      note: "A browser is the live writer. Devices are read-only until Hand back." + cancelCopy,
     };
   }
 
@@ -415,6 +419,10 @@ export async function claimWriter(
     const currentLabel = ls === "cloud_live" ? "Cloud" : row.device_label || shortId(row.device_id);
     const currentSince = Number(row.claimed_at);
 
+    if (ls === "cloud_live" && row.cloud_device_id === deviceId) {
+      await tx.query("UPDATE live_writers SET last_seen_at = $2 WHERE user_id = $1", [userId, now]);
+      return { claimed: true, status: "already", sot_label: "Cloud", sot_since: currentSince };
+    }
     if (ls === "cloud_live") {
       throw new NotLiveWriter(
         "Cloud is the live writer. On the web: Hand back, then sync this device to claim.",
@@ -520,6 +528,14 @@ export async function requireDeviceWriterTx(
   const ls = leaseStateOf(row, now);
   const label = ls === "cloud_live" ? "Cloud" : row.device_label || shortId(row.device_id);
   const since = Number(row.claimed_at);
+  if (ls === "cloud_live" && row.cloud_device_id === deviceId) {
+    // Any browser push closes Cancel: the previous Boox no longer has every change.
+    await tx.query(
+      "UPDATE live_writers SET last_seen_at = $2, cloud_edit_count = cloud_edit_count + 1 WHERE user_id = $1",
+      [scope.userId, now],
+    );
+    return row;
+  }
   if (ls === "cloud_live") {
     throw new NotLiveWriter(
       "Cloud is the live writer. Devices cannot push until a Boox claims after Hand back.",
@@ -655,7 +671,7 @@ export async function handOff(
   db: SqlRunner,
   userId: string,
   backupReady: boolean,
-  opts: { target?: "cloud" | "device"; now?: number } = {},
+  opts: { target?: "cloud" | "device"; deviceId?: string; now?: number } = {},
 ): Promise<WriterStatus> {
   const now = opts.now ?? Date.now();
   const target = opts.target ?? "cloud";
@@ -666,6 +682,15 @@ export async function handOff(
     const ls = leaseStateOf(row, now);
     const finishOpenDeviceWindow =
       target === "cloud" && ls === "handoff_open" && returnStateOf(row) === "device_live";
+    if (ls === "cloud_live" && opts.deviceId) {
+      // Another browser takes the cloud lease; the old one's unsynced changes stay behind.
+      await tx.query("UPDATE live_writers SET cloud_device_id = $2, last_seen_at = $3 WHERE user_id = $1", [
+        userId,
+        opts.deviceId,
+        now,
+      ]);
+      return statusFromRow(await loadWriter(tx, userId), backupReady, now);
+    }
     if (ls === "cloud_live" || (ls === "handoff_open" && !finishOpenDeviceWindow)) {
       throw new BadRequest("Hand off is already done.");
     }
@@ -704,9 +729,10 @@ export async function handOff(
              cloud_undo_dest_log = NULL, cloud_undo_dest_prev = NULL, cloud_undo_dest_after = NULL,
              cloud_undo_nb_parent = NULL, cloud_undo_nb_position = NULL,
              cloud_undo_nb_after_parent = NULL, cloud_undo_nb_after_position = NULL,
-             last_seen_at = $2
+             last_seen_at = $2,
+             cloud_device_id = $3
          WHERE user_id = $1`,
-        [userId, now],
+        [userId, now, opts.deviceId ?? null],
       );
     }
     return statusFromRow(await loadWriter(tx, userId), backupReady, now);

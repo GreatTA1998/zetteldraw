@@ -6,7 +6,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -100,30 +99,6 @@ public class InkFileStore {
 
     public byte[] readLog(String sheetId) throws IOException {
         return readFile(logFile(sheetId));
-    }
-
-    /**
-     * True when the log's bytes contain {@code text} (a page id) — streamed,
-     * nothing kept, so asking every closed notebook costs no heap.
-     */
-    public boolean logMentions(String sheetId, String text) throws IOException {
-        File log = logFile(sheetId);
-        if (!log.isFile()) {
-            return false;
-        }
-        byte[] buf = new byte[64 * 1024];
-        int carry = 0;
-        try (InputStream in = new FileInputStream(log)) {
-            for (int n; (n = in.read(buf, carry, buf.length - carry)) > 0; ) {
-                int end = carry + n;
-                if (new String(buf, 0, end, StandardCharsets.ISO_8859_1).contains(text)) {
-                    return true;
-                }
-                carry = Math.min(text.length() - 1, end);
-                System.arraycopy(buf, end - carry, buf, 0, carry);
-            }
-        }
-        return false;
     }
 
     /** This sheet's quarantined logs ({@link #quarantineLog} / {@link #quarantineCopy}), newest first. */

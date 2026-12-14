@@ -232,6 +232,11 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         writer.execute(() -> sheetStore.flushSheetOrFalse(page.sheetId));
     }
 
+    /** {@link #saveInk} on the caller: true once the stroke is in the log on disk. */
+    public boolean flushInk(Board page) {
+        return page != null && page.paper != null && sheetStore.flushSheetOrFalse(page.sheetId);
+    }
+
     @Override
     public boolean placePageBefore(String boardId, String beforeBoardId) {
         if (beforeBoardId == null) {
@@ -828,18 +833,21 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     }
 
     /**
-     * Looks the id up in this notebook, opening a closed sheet only when its log
-     * names the page: a link to a deleted page must not replay (and keep Ready)
-     * the whole library — that OOM'd every open of a notebook holding such a link.
+     * Looks the id up in this notebook. A closed sheet is read from its log on
+     * disk and stays closed: a link must not replay (and keep Ready) the whole
+     * library — that OOM'd every open of a notebook holding such a link.
      */
     private PagePlace placeIn(String notebookId, String pageId) {
         if (knownPageHeight > 0 && !isSheetReady(notebookId)) {
+            NotebookPaper.Tail tail;
             try {
-                if (!ink.logMentions(NotebookPaper.sheetId(notebookId), pageId)) {
-                    return null;
-                }
+                tail = NotebookPaper.scanTail(ink.logFile(NotebookPaper.sheetId(notebookId)));
             } catch (IOException e) {
                 return null;
+            }
+            if (tail != null) {
+                int index = tail.sliceIds().indexOf(pageId);
+                return index < 0 ? null : new PagePlace(notebookId, index, tail.sliceIds().size());
             }
             ensureSheet(notebookId, knownPageWidth, knownPageHeight);
         }

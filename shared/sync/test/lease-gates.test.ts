@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   assertCanPush,
+  cancelHandOff,
   claimWriter,
   getWriterStatus,
   handOff,
@@ -38,5 +39,32 @@ describe("lease gates that the Fastify twin used to pin", () => {
     const db = new FakePostgres();
     await claimWriter(db, USER, DEV, "Live", { now: 100 });
     await expect(assertCanPush(db, { kind: "user", userId: USER }, OTHER, 110)).rejects.toBeInstanceOf(NotLiveWriter);
+  });
+
+  it("binds the cloud lease to one browser engine and lets another browser take it over", async () => {
+    const db = new FakePostgres();
+    const scope = { kind: "user", userId: USER } as const;
+    const BROWSER = "web-browser-one";
+    const SECOND = "web-browser-two";
+    const r2 = new MemoryR2Store();
+    const blob = await makeZdlBlob([PAGE], 1);
+    await r2.put(blob.hash, blob.bytes);
+    await claimWriter(db, USER, DEV, "Boox", { now: 100 });
+    await prepareSeal(db, r2, scope, DEV, "Boox", [{ id: LOG, ink_hash: blob.hash }], 110);
+    const live = await handOff(db, USER, true, { deviceId: BROWSER, now: 120 });
+    expect(live.lease_state).toBe("cloud_live");
+    expect(live.cloud_device_id).toBe(BROWSER);
+    expect((await claimWriter(db, USER, BROWSER, "", { now: 130 })).status).toBe("already");
+    await expect(claimWriter(db, USER, DEV, "Boox", { now: 130 })).rejects.toBeInstanceOf(NotLiveWriter);
+    await expect(assertCanPush(db, scope, SECOND, 130)).rejects.toBeInstanceOf(NotLiveWriter);
+    await assertCanPush(db, scope, BROWSER, 140);
+    expect((await getWriterStatus(db, USER, true, 140)).can_cancel_cloud).toBe(false);
+    await expect(cancelHandOff(db, USER, true, 150)).rejects.toThrow(/Hand back/);
+
+    const moved = await handOff(db, USER, true, { deviceId: SECOND, now: 160 });
+    expect(moved.lease_state).toBe("cloud_live");
+    expect(moved.cloud_device_id).toBe(SECOND);
+    await expect(assertCanPush(db, scope, BROWSER, 170)).rejects.toBeInstanceOf(NotLiveWriter);
+    await assertCanPush(db, scope, SECOND, 170);
   });
 });

@@ -224,7 +224,10 @@ export class FakePostgres implements SqlRunner {
       const row = st.live_writers.get(userId);
       if (!row) return { rows: [] };
 
-      if (sql.includes("SET device_id = $2")) {
+      if (sql.includes("SET cloud_device_id = $2")) {
+        row.cloud_device_id = String(params[1]);
+        row.last_seen_at = Number(params[2]);
+      } else if (sql.includes("SET device_id = $2")) {
         const [, device_id, device_label, now] = params as [string, string, string, number];
         st.live_writers.set(userId, {
           ...row,
@@ -306,6 +309,7 @@ export class FakePostgres implements SqlRunner {
         row.cloud_undo_nb_after_parent = null;
         row.cloud_undo_nb_after_position = null;
         row.last_seen_at = Number(params[1]);
+        row.cloud_device_id = params[2] == null ? null : String(params[2]);
       } else if (sql.includes("lease_state = 'cloud_live'") && sql.includes("return_state = NULL")) {
         row.lease_state = "cloud_live";
         row.return_state = null;
