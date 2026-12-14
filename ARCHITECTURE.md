@@ -143,6 +143,15 @@ So an idle live writer makes no blob request (it does not pull, and its
 outbox is empty), and an interrupted restore downloads each log once.
 `RestorePullHeapTest` pins (1)–(3).
 
+6. **Who writes: one browser, or the Boox.** While `cloud_live`, `cloud_device_id`
+   is that browser. Claim and push refresh `last_seen_at`, and the seat is held
+   for three minutes from that heartbeat. Closing the tab releases the seat
+   only when the id is this browser (best effort, under the per-account lock,
+   that row only). Expiry fences a holder that never released. Another browser
+   takes the seat only by Hand off from this signed-in account, which sets the
+   id and fences the old one. A `device_live` Boox lease is not a cloud seat
+   and the web cannot release it. `lease-gates.test.ts` pins the fence.
+
 **When to run.** `Result.more` is the only "run again now": a pass that stops
 at its page budget with pages left sets it. A web call can create only the
 files `storage.ts` opened before it, so the web gives each pass one page of
