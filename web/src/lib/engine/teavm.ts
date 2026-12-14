@@ -22,7 +22,42 @@ const OPEN_MS = 90_000;
 let library: Worker | null = null;
 let chain: Promise<unknown> = Promise.resolve();
 const opened = new Map<string, string>();
+const held = new Set<string>();
 const resident = new Map<string, PageInk>();
+
+function paperStore(mode: IDBTransactionMode): Promise<IDBObjectStore> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("zd-paper", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("paper");
+    open.onsuccess = () => resolve(open.result.transaction("paper", mode).objectStore("paper"));
+    open.onerror = () => reject(open.error);
+  });
+}
+
+function paperRequest<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return paperStore(mode).then((store) => new Promise((resolve, reject) => {
+    const req = run(store);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+/** Keep the replayed paper so a reload can paint before the worker opens again. */
+export function rememberPaper(id: string, hash: string, ink: PageInk): void {
+  opened.set(id, hash);
+  resident.set(id, ink);
+  void paperRequest("readwrite", (store) => store.put({ hash, ink }, id)).catch(() => {});
+}
+
+/** Last painted paper for this notebook. The worker still has to open before a stroke. */
+export async function restorePaper(id: string): Promise<PageInk | null> {
+  if (resident.has(id)) return resident.get(id) ?? null;
+  const row = await paperRequest<{ hash: string; ink: PageInk } | undefined>("readonly", (store) => store.get(id)).catch(() => undefined);
+  if (!row?.ink?.xy || resident.has(id)) return resident.get(id) ?? null;
+  opened.set(id, row.hash);
+  resident.set(id, row.ink);
+  return row.ink;
+}
 
 function transferable(bytes: Uint8Array): ArrayBuffer {
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
@@ -84,10 +119,14 @@ function inkOf(reply: WorkerReply): PageInk {
 export async function openNotebook(id: string, bytes: Uint8Array, hash: string): Promise<PageInk> {
   const payload = transferable(bytes);
   const reply = await call({ op: "open", id, bytes: payload }, [payload]);
-  opened.set(id, hash);
+  held.add(id);
   const ink = inkOf(reply);
-  resident.set(id, ink);
+  rememberPaper(id, hash, ink);
   return ink;
+}
+
+export function notebookHeld(id: string): boolean {
+  return held.has(id);
 }
 
 export function notebookReady(id: string, hash: string): boolean {
@@ -97,6 +136,7 @@ export function notebookReady(id: string, hash: string): boolean {
 
 export function forgetNotebook(id: string): void {
   opened.delete(id);
+  held.delete(id);
   resident.delete(id);
 }
 

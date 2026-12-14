@@ -1,4 +1,4 @@
-import { notebookReady, openNotebook, paperPages } from "@/lib/engine";
+import { notebookHeld, notebookReady, openNotebook, paperPages } from "@/lib/engine";
 import { api, fetcher, readInk, type Notebook, type Page, type PageLink } from "@/lib/api";
 
 export interface LogPages {
@@ -45,7 +45,7 @@ export async function loadPages(notebookId: string, withLinks: boolean, view = t
   if (early) void early.catch(() => {});
   const log = await fetcher<LogPages>(`/api/zd/notebooks/${notebookId}/pages`);
   if (early && known?.ink_hash === log.ink_hash) await early.catch(() => null);
-  const ready = notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash));
+  const ready = notebookHeld(notebookId) && notebookReady(notebookId, "") && (holdReady || notebookReady(notebookId, log.ink_hash));
   const ink = ready
     ? await paperPages(notebookId)
     : await openNotebook(

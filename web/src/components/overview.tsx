@@ -7,7 +7,7 @@ import { NotebookMenu, type MenuMode } from "@/components/notebook-menu";
 import { NotebookNav } from "@/components/notebook-nav";
 import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { toast } from "sonner";
-import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, undoPendingDelete } from "@/lib/engine";
+import { acceptPush, appendStroke, deletePage, emptyLog, forgetNotebook, movePageToNotebook, paperPages, placePageBefore, rememberPaper, restorePaper, undoPendingDelete, type PageInk } from "@/lib/engine";
 import { busy, movedPagesToast, type WriteOp } from "@/lib/write-queue";
 import { beginPaper, forgetNotebookPaper, forgetPaper } from "@/components/page-ink-canvas";
 import { holdLibrary, loadLibrary, loadPages } from "@/lib/pages";
@@ -63,6 +63,12 @@ export function Overview({ googleClientId }: { googleClientId: string | null }) 
     fetcher,
     { revalidateOnFocus: false },
   );
+  const { mutate } = useSWRConfig();
+  useEffect(() => {
+    void fetcher<NotebooksResponse>(api.notebooksKey)
+      .then((data) => mutate(api.notebooksKey, data, { revalidate: false }))
+      .catch(() => {});
+  }, [mutate]);
 
   if (session.error) {
     return (
@@ -175,12 +181,40 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         });
     },
   });
-  const pages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
+  const [cached, setCached] = useState<{ id: string; hash: string; ink: PageInk } | null>(null);
+  useEffect(() => {
+    let stop = false;
+    void restorePaper(selectedId).then((ink) => {
+      if (stop || !ink) return;
+      setCached({ id: selectedId, hash: ink.digest, ink });
+    });
+    return () => {
+      stop = true;
+    };
+  }, [selectedId]);
+  const freshPages = pagesRes.data?.notebook_id === selected?.id ? pagesRes.data?.pages : undefined;
+  const pages = freshPages ?? (cached?.id === selectedId
+    ? cached.ink.pageIds.map((id, index) => ({
+        id,
+        notebook_id: selectedId === SCRATCHPAD ? null : selectedId,
+        position: String(index).padStart(10, "0"),
+        ink_hash: cached.hash,
+        ink_bytes: 0,
+        created_at: 0,
+        updated_at: 0,
+        rev: 0,
+        links: [],
+      }))
+    : undefined);
   useEffect(() => {
     if (!selected?.id || !pagesRes.data || pagesRes.data.notebook_id === selected.id || pagesRes.isValidating) return;
     void pagesRes.mutate();
   }, [selected?.id, pagesRes.data, pagesRes.isValidating, pagesRes.mutate]);
-  const paperUrl = selected ? `/web/notebooks/${selected.id}/ink?v=${pages?.[0]?.rev ?? selected.rev ?? ""}` : null;
+  const paperUrl = selected
+    ? `/web/notebooks/${selected.id}/ink?v=${pages?.[0]?.rev ?? selected.rev ?? ""}`
+    : pages
+      ? `/web/notebooks/${selectedId}/ink?v=cache`
+      : null;
   const [backupReady, setBackupReady] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setBackupReady(true), 0);
@@ -663,7 +697,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
         index={viewerIndex}
         notebookTitle={selected?.title ?? ""}
         inkUrl={paperUrl}
-        canDraw={cloudWriter && !writeBusy}
+        canDraw={cloudWriter && !writeBusy && pagesRes.data?.notebook_id === selected?.id}
         onStroke={(pageId, stroke) => {
           const log = pagesRes.data;
           if (!selected || !log || log.notebook_id !== selected.id) return;
@@ -678,7 +712,8 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
               });
               if (!decision.ok) throw new ApiError(409, decision.reason);
               const next = await appendStroke(selected.id, pageId, crypto.randomUUID(), stroke.xy, stroke.pressure);
-              await api.commitLog(selected.id, next.bytes, log.ink_hash, log.rev);
+              const saved = await api.commitLog(selected.id, next.bytes, log.ink_hash, log.rev);
+              rememberPaper(selected.id, saved.ink_hash, next.ink);
               await showResident(selected.id);
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Stroke failed");

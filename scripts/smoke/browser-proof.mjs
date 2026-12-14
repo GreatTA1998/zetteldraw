@@ -124,9 +124,9 @@ try {
   console.log("ink before " + before);
   const box = await draw.boundingBox();
   if (!box) throw new Error("drawing canvas has no box");
-  await page.mouse.move(box.x + box.width * 0.18, box.y + box.height * 0.22);
+  await page.mouse.move(box.x + box.width * 0.08, box.y + box.height * 0.88);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.82, box.y + box.height * 0.72, { steps: 24 });
+  await page.mouse.move(box.x + box.width * 0.42, box.y + box.height * 0.62, { steps: 24 });
   await page.mouse.up();
   await page.getByText("Not synced").waitFor({ timeout: 15000 });
   await page.getByText("Saved").waitFor({ timeout: 30000 });
