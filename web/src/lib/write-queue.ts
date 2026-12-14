@@ -2,7 +2,7 @@ import type { Page } from "./api";
 
 export type WriteOp =
   | { kind: "delete"; page: Page; notebookId: string }
-  | { kind: "move"; pageId: string; to: string }
+  | { kind: "move"; pageId: string; from: string; to: string }
   | { kind: "reorder"; notebookId: string; pageId: string; beforeId: string | null };
 
 export function busy(status: number): boolean {

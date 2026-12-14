@@ -153,7 +153,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     errorRetryCount: 0,
   });
   const notebooks = notebooksRes.data?.notebooks;
-  const selected = notebooks?.find((n) => n.id === selectedId) ?? notebooks?.[0];
+  const selected = notebooks?.find((n) => n.id === selectedId);
+  useEffect(() => {
+    if (!notebooks?.length || notebooks.some((n) => n.id === selectedId)) return;
+    setSelectedId(notebooks.find((n) => n.kind === "scratchpad")?.id ?? notebooks[0].id);
+  }, [notebooks, selectedId, setSelectedId]);
   const pagesKey = selected ? `${api.pagesKey(selected.id)}?links=0` : null;
   const enrichingLinks = useRef(false);
   const pagesRes = useSWR<PagesResponse>(
@@ -305,7 +309,14 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
   }, []);
 
   function beginWrite(): boolean {
-    if (writing.current || !selected) return false;
+    if (!selected) {
+      toast.error("No notebook is open.");
+      return false;
+    }
+    if (writing.current) {
+      toast.error("Still saving. Try again.");
+      return false;
+    }
     writing.current = true;
     setWriteBusy(true);
     return true;
@@ -462,9 +473,11 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           return;
         }
         if (op.kind === "move") {
-          const fromLog = await loadPages(selected?.id ?? "", false, false);
+          const fromLog = await loadPages(op.from, false, false);
           const destLog = await loadPages(op.to, false, false);
+          if (fromLog.notebook_id !== op.from) throw new Error("Move failed: the open notebook changed.");
           const moved = await movePageToNotebook(op.pageId, op.to);
+          if ((await paperPages(op.from)).pageIds.includes(op.pageId)) throw new Error("Move failed: the page is still in this notebook.");
           queue.current = [{ ...op, bytes: moved.bytes, dest: moved.dest, from: fromLog.notebook_id, hash: fromLog.ink_hash, rev: fromLog.rev, destHash: destLog.ink_hash, destRev: destLog.rev }];
           await showResident(fromLog.notebook_id);
           await showResident(op.to);
@@ -667,13 +680,20 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           setMenu(null);
           setCreatedId(null);
         }}
-        onMove={(_pageId, notebookId) => {
+        onMove={(pageId, notebookId) => {
           setMenu(null);
           setCreatedId(null);
+          const from = selected?.id;
+          if (!from) {
+            toast.error("Move failed: no notebook is open.");
+            return;
+          }
+          if (notebookId === from) {
+            toast.error("Move failed: that page is already in this notebook.");
+            return;
+          }
           if (notebookId === createdId) select(notebookId);
-          void loadPages(notebookId, false, false).then(() => {
-            enqueue({ kind: "move", pageId: _pageId, to: notebookId });
-          }).catch((err) => toast.error(err instanceof Error ? err.message : "Move failed"));
+          enqueue({ kind: "move", pageId, from, to: notebookId });
         }}
         onPlace={(notebookId, parentId, beforeId) =>
           notebookWrite(async () => {
@@ -682,10 +702,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
           }, "Place failed")
         }
         onCreate={(title, parentId, movePageId) => {
-          if (!beginWrite()) {
-            toast.error("Still saving. Try again.");
-            return;
-          }
+          if (!beginWrite()) return;
           void (async () => {
             try {
               const scratch = await paperPages(SCRATCHPAD).catch(() => null);
