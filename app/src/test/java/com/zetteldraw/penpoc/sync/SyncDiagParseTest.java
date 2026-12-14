@@ -19,7 +19,7 @@ import java.io.IOException;
 public final class SyncDiagParseTest {
     @Test
     public void parseErrorExtractsPathStatusHash() throws Exception {
-        JSONObject err = SyncDiag.parseError(new IOException(
+        JSONObject err = DiagnosticsUploader.parseError(new IOException(
                 "GET /sync/blob/7d82877fa607ee510dfbf086d66b63423fdfd0d00ec971895017794e80dce765 -> 404: missing"));
         assertNotNull(err);
         assertEquals("/sync/blob/7d82877fa607ee510dfbf086d66b63423fdfd0d00ec971895017794e80dce765",

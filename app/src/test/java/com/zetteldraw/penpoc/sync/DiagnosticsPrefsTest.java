@@ -31,4 +31,15 @@ public class DiagnosticsPrefsTest {
         assertEquals("Stream diagnostics automatically (Wi-Fi only)",
                 ctx.getString(com.zetteldraw.penpoc.R.string.settings_send_diagnostics));
     }
+
+    @Test
+    public void unsetCheckboxIsOnOnlyForTheOwnerAccount() {
+        Context ctx = ApplicationProvider.getApplicationContext();
+        ctx.getSharedPreferences("zd_diagnostics", Context.MODE_PRIVATE).edit().clear().apply();
+        ctx.getSharedPreferences("zetteldraw_sync", Context.MODE_PRIVATE).edit().clear()
+                .putString("google_sub", "107887656487385459243").apply();
+        assertTrue(DiagnosticsPrefs.enabled(ctx));
+        DiagnosticsPrefs.setEnabled(ctx, false);
+        assertFalse(DiagnosticsPrefs.enabled(ctx));
+    }
 }

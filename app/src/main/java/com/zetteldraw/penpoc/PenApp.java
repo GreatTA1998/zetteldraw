@@ -6,7 +6,6 @@ import android.os.Build;
 import android.os.StrictMode;
 import android.util.Log;
 
-import com.zetteldraw.penpoc.sync.CrashArchive;
 import com.zetteldraw.penpoc.sync.DiagnosticsUploader;
 import com.zetteldraw.penpoc.sync.SyncScheduler;
 
@@ -53,13 +52,13 @@ public final class PenApp extends Application {
         // Persist crash for next-launch upload; also keep Launch log FATAL line.
         Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {
-            CrashArchive.recordThrowable(this, thread, e);
+            DiagnosticsUploader.recordThrowable(this, thread, e);
             LaunchLog.fatal("process crash on " + thread.getName() + "\n" + Log.getStackTraceString(e));
             if (prev != null) {
                 prev.uncaughtException(thread, e);
             }
         });
-        CrashArchive.captureExitInfo(this);
+        DiagnosticsUploader.captureExitInfo(this);
         SyncScheduler.install(this);
         DiagnosticsUploader.schedule(this);
         LaunchLog.mark("app created");

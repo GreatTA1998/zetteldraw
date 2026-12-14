@@ -167,9 +167,6 @@ final class SurfaceWorker {
     /** Tests: every new pen uses this instead of TouchHelper. */
     static volatile RawPen rawPenForTest;
 
-    private volatile String busyOp;
-    private volatile long busySince;
-
     SurfaceWorker(SurfaceView surfaceView, RawInputCallback callback, Host host) {
         this.surfaceView = surfaceView;
         this.callback = callback;
@@ -186,7 +183,6 @@ final class SurfaceWorker {
             thread = null;
             executor = Runnable::run;
         }
-        MainThreadWatchdog.watch(this);
     }
 
     // ---- main thread ----
@@ -223,20 +219,6 @@ final class SurfaceWorker {
         wantEnabled = false;
         pendingFrame = null;
         kickLocked();
-        MainThreadWatchdog.unwatch(this);
-    }
-
-    /** Debug watchdog: what the worker is stuck in, and since when (0 when idle). */
-    String busyOp() {
-        return busyOp;
-    }
-
-    long busySince() {
-        return busySince;
-    }
-
-    Thread thread() {
-        return thread;
     }
 
     private void kickLocked() {
@@ -533,12 +515,9 @@ final class SurfaceWorker {
 
     private <T> T timed(String name, Call<T> action) {
         long started = SystemClock.uptimeMillis();
-        busyOp = name;
-        busySince = started;
         try {
             return action.run();
         } finally {
-            busySince = 0;
             long ms = SystemClock.uptimeMillis() - started;
             if (ms >= SLOW_CALL_MS) {
                 Log.w(TAG, "surface call " + name + " took " + ms + " ms");

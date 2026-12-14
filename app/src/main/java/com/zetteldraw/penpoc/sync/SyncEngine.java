@@ -113,7 +113,7 @@ public final class SyncEngine {
     }
 
     private Result runLocked(Consumer<String> onProgress, boolean allowHandoffClaim) throws IOException {
-        SyncDiag diag = new SyncDiag(client, config);
+        DiagnosticsUploader.Run diag = new DiagnosticsUploader.Run(client, config);
         client.negotiateSchema();
         Result result = new Result();
         store.beginRemoteBatch();
@@ -224,7 +224,7 @@ public final class SyncEngine {
         progress = onProgress;
         prepareCancelled = cancelled;
         prepareDeadlineMs = System.currentTimeMillis() + 8 * 60_000L;
-        SyncDiag diag = new SyncDiag(client, config);
+        DiagnosticsUploader.Run diag = new DiagnosticsUploader.Run(client, config);
         Result result = new Result();
         try {
             if (!PrepareGate.restoreComplete(store.isRestoring(), store.lastSyncedAt(), store.pullCursor(), 0L)) {
@@ -384,7 +384,7 @@ public final class SyncEngine {
      * returns {@code pull_required} with {@code handoff_rev}, pull under {@code CLAIM_ADOPT}
      * until {@code pullCursor >= handoff_rev} before retrying {@code claim-writer} to commit.
      */
-    private boolean claimLiveWriter(Result result, SyncDiag diag, boolean[] pulledForHandoff,
+    private boolean claimLiveWriter(Result result, DiagnosticsUploader.Run diag, boolean[] pulledForHandoff,
                                     boolean allowHandoffClaim) throws IOException {
         if (config.accessToken().isEmpty()) {
             return true;
