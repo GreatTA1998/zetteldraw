@@ -30,12 +30,21 @@ const paperDir = join(cache, "classes");
 mkdirSync(paperDir, { recursive: true });
 const paperClasses = join(here, "../../app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes");
 const onyx = process.env.ZD_ONYX_BASE_JAR || "/tmp/onyx-base.jar";
-execFileSync("javac", ["-cp", `${paperClasses}:${onyx}`, "-d", paperDir, join(here, "PaperCli.java")]);
+execFileSync("javac", ["-cp", `${paperClasses}:${onyx}`, "-d", paperDir, join(here, "PaperCli.java"), join(here, "android/graphics/RectF.java"), join(here, "android/graphics/Color.java")]);
 function paper(args) {
   return execFileSync("java", ["-cp", `${paperDir}:${paperClasses}:${onyx}`, "com.zetteldraw.penpoc.PaperCli", ...args], { encoding: "utf8" }).trim();
 }
 
-async function call(path) {
+async function call(path, body) {
+  if (body) {
+    const res = await fetch(`${origin}/api/zd/${path}`, {
+      method: "POST",
+      headers: { cookie, "sec-fetch-site": "same-origin", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`${path} ${res.status}: ${(await res.text()).slice(0, 160)}`);
+    return res.json();
+  }
   let res;
   let text = "";
   for (let i = 0; i < 4; i++) {
@@ -83,9 +92,18 @@ function strokes(file, pageId) {
 
 const writer = await call("writer");
 if (writer.state !== "cloud_live") throw new Error(`sync needs a cloud lease, got ${writer.state}`);
-const books = (await call("notebooks")).notebooks;
-const book = books.find((row) => row.title === "smoke-00") || books.find((row) => row.page_count > 0);
-if (!book) throw new Error("throwaway library has no notebook with pages");
+// Fresh notebook on the throwaway account only. Do not open or edit other notebooks.
+const title = `smoke-sync-${randomUUID().slice(0, 8)}`;
+const empty = join(cache, "empty.zdl");
+paper(["empty", empty, "1264", "1420"]);
+paper(["blank", empty, empty]);
+const created = await call("notebooks", {
+  title,
+  parent_id: null,
+  slice_height: 1420,
+  log_b64: readFileSync(empty).toString("base64"),
+});
+const book = { id: created.notebook_id, title: created.title || title };
 const before = await ink(book.id);
 const pageId = paper(["ids", before.file]).split("\n")[0];
 if (!pageId) throw new Error("notebook has no page");
@@ -147,7 +165,7 @@ try {
     const text = await evaluate("document.body ? document.body.innerText.slice(0, 240) : ''");
     throw new Error(label + ": " + text);
   };
-  await until(`document.body && document.body.innerText.includes("Scratchpad")`, "library did not open");
+  await until(`document.body && (document.body.innerText.includes("Scratchpad") || document.body.innerText.includes(${JSON.stringify(book.title)}))`, "library did not open");
   await evaluate(`(() => {
     const current = [...document.querySelectorAll("button")].find((el) => /Scratchpad|smoke-|Notebooks/.test(el.textContent || ""));
     if (!current) throw new Error("notebook menu missing");

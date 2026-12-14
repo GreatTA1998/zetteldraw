@@ -5,7 +5,9 @@
 // ZD_SMOKE_ORIGIN defaults to https://zetteldraw.com.
 // ZD_PROOF_DIR defaults to the project media folder when that folder exists.
 import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -67,6 +69,81 @@ async function openNotebook(page, title) {
   await page.locator("canvas").first().waitFor({ timeout: 30000 });
 }
 
+function emptyLog() {
+  const paperClasses = join(here, "../../app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes");
+  const onyx = process.env.ZD_ONYX_BASE_JAR || "/tmp/onyx-base.jar";
+  const dir = join(tmpdir(), "zd-proof");
+  mkdirSync(dir, { recursive: true });
+  execFileSync("javac", ["-cp", `${paperClasses}:${onyx}`, "-d", dir, join(here, "PaperCli.java"), join(here, "android/graphics/RectF.java"), join(here, "android/graphics/Color.java")]);
+  const file = join(dir, "empty.zdl");
+  const paper = (args) => execFileSync("java", ["-cp", `${dir}:${paperClasses}:${onyx}`, "com.zetteldraw.penpoc.PaperCli", ...args], { encoding: "utf8" }).trim();
+  paper(["empty", file, "1264", "1420"]);
+  paper(["blank", file, file]);
+  const pageId = paper(["ids", file]).split("\n")[0];
+  // A blank page shows an overlay that blocks drawing. One seed stroke makes
+  // the page drawable. The proof stroke then goes in a remaining blank patch.
+  paper(["draw", file, pageId, "smoke-proof-seed", file]);
+  return readFileSync(file);
+}
+
+async function createProofNotebook() {
+  const title = `smoke-proof-${Date.now().toString(36)}`;
+  const res = await fetch(`${origin}/api/zd/notebooks`, {
+    method: "POST",
+    headers: { cookie: `zd_token=${token}`, "sec-fetch-site": "same-origin", "content-type": "application/json" },
+    body: JSON.stringify({
+      title,
+      parent_id: null,
+      slice_height: 1420,
+      log_b64: emptyLog().toString("base64"),
+    }),
+  });
+  if (!res.ok) throw new Error(`create notebook ${res.status}: ${(await res.text()).slice(0, 160)}`);
+  const body = await res.json();
+  return { id: body.notebook_id, title: body.title || title };
+}
+
+function patchDark(page, patch) {
+  return page.evaluate((box) => {
+    const canvas = document.querySelector("[aria-label='Draw on this page']");
+    if (!canvas || canvas.width < 200) return 0;
+    const data = canvas.getContext("2d").getImageData(box.x, box.y, box.w, box.h).data;
+    let dark = 0;
+    for (let i = 0; i < data.length; i += 16) {
+      if (data[i + 3] > 10 && data[i] < 40 && data[i + 1] < 40 && data[i + 2] < 40) dark++;
+    }
+    return dark;
+  }, patch);
+}
+
+async function blankPatch(page) {
+  const patch = await page.evaluate(() => {
+    const canvas = document.querySelector("[aria-label='Draw on this page']");
+    if (!canvas || canvas.width < 200) return null;
+    const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    const darkAt = (x, y) => {
+      const i = (y * canvas.width + x) * 4;
+      return data[i + 3] > 10 && data[i] < 40 && data[i + 1] < 40 && data[i + 2] < 40;
+    };
+    const w = Math.max(80, Math.floor(canvas.width * 0.28));
+    const h = Math.max(60, Math.floor(canvas.height * 0.22));
+    let best = null;
+    for (let y = Math.floor(canvas.height * 0.12); y + h < canvas.height * 0.92; y += Math.max(20, Math.floor(h / 2))) {
+      for (let x = Math.floor(canvas.width * 0.06); x + w < canvas.width * 0.94; x += Math.max(20, Math.floor(w / 2))) {
+        let dark = 0;
+        for (let yy = y; yy < y + h; yy += 4) {
+          for (let xx = x; xx < x + w; xx += 4) if (darkAt(xx, yy)) dark++;
+        }
+        if (!best || dark < best.dark) best = { x, y, w, h, dark };
+      }
+    }
+    return best;
+  });
+  if (!patch) throw new Error("drawing canvas missing");
+  if (patch.dark > 8) throw new Error("no blank patch left on the smoke page");
+  return patch;
+}
+
 const secret = envValue("SESSION_SECRET", "ZD_SESSION_SECRET_FILE").replace(/^SESSION_SECRET=/, "");
 const payload = Buffer.from(JSON.stringify({
   sub: "staging-throwaway-gate0-20261213",
@@ -99,14 +176,13 @@ try {
   console.log("google sign-in visible");
 
   await context.addCookies([{ name: "zd_token", value: token, url: origin }]);
+  // Fresh notebook on the throwaway account. Leave existing notebooks untouched.
+  const book = await createProofNotebook();
   await page.goto(origin + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
-  await page.getByRole("button", { name: "Scratchpad" }).waitFor({ timeout: 30000 });
-  await openNotebook(page, "smoke-00");
-  await page.getByText("smoke-00").first().waitFor({ timeout: 15000 });
-  const gridInk = await waitForInk(page, "button[aria-label^='Open page'] canvas", 5);
-  if (gridInk < 5) throw new Error("notebook opened without ink");
-  await page.waitForTimeout(700);
-  console.log("library and ink visible");
+  await page.getByRole("button", { name: /Scratchpad|smoke-/ }).first().waitFor({ timeout: 30000 });
+  await openNotebook(page, book.title);
+  await page.getByText(book.title).first().waitFor({ timeout: 15000 });
+  console.log("library open " + book.title);
 
   await page.locator("canvas").first().click();
   const draw = page.locator("[aria-label='Draw on this page']");
@@ -116,30 +192,42 @@ try {
     const canvas = document.querySelector("[aria-label='Draw on this page']");
     return canvas && canvas.width > 200 && getComputedStyle(canvas).opacity === "1";
   }, null, { timeout: 20000 });
-  const painted = await waitForInk(page, "[aria-label='Draw on this page']", 5);
-  if (painted < 5) throw new Error("opened page has no ink");
-  await page.waitForTimeout(800);
-  const before = await darkPixels(page, "[aria-label='Draw on this page']");
-  if (before < 5) throw new Error("opened page has no ink");
-  console.log("ink before " + before);
   const box = await draw.boundingBox();
   if (!box) throw new Error("drawing canvas has no box");
-  await page.mouse.move(box.x + box.width * 0.08, box.y + box.height * 0.88);
+  // Seed one short stroke so the page is not blank, then prove a later stroke
+  // in the blankest remaining patch. The patch count ignores ink outside it.
+  await page.mouse.move(box.x + box.width * 0.12, box.y + box.height * 0.18);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.42, box.y + box.height * 0.62, { steps: 24 });
+  await page.mouse.move(box.x + box.width * 0.28, box.y + box.height * 0.28, { steps: 8 });
+  await page.mouse.up();
+  await page.getByText("Not synced").waitFor({ timeout: 15000 });
+  await page.getByText("Saved").waitFor({ timeout: 30000 });
+  const painted = await waitForInk(page, "[aria-label='Draw on this page']", 5);
+  if (painted < 5) throw new Error("seed stroke did not paint");
+  console.log("library and ink visible");
+
+  const patch = await blankPatch(page);
+  const before = await patchDark(page, patch);
+  console.log("ink before " + before);
+  const scale = await draw.evaluate((el) => ({ x: el.getBoundingClientRect().width / el.width, y: el.getBoundingClientRect().height / el.height }));
+  await page.mouse.move(box.x + (patch.x + patch.w * 0.12) * scale.x, box.y + (patch.y + patch.h * 0.82) * scale.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + (patch.x + patch.w * 0.88) * scale.x, box.y + (patch.y + patch.h * 0.18) * scale.y, { steps: 24 });
   await page.mouse.up();
   await page.getByText("Not synced").waitFor({ timeout: 15000 });
   await page.getByText("Saved").waitFor({ timeout: 30000 });
   await draw.waitFor({ timeout: 30000 });
   await page.waitForTimeout(800);
-  const drawn = await darkPixels(page, "[aria-label='Draw on this page']");
-  if (drawn < before + 80) throw new Error("drawn stroke did not add ink");
-  const settled = drawn;
-  console.log("ink drawn " + drawn + " settled " + settled);
+  const drawn = await patchDark(page, patch);
+  // A stroke across a blank patch is sampled every 4th pixel. 24 new dark
+  // samples is below one crossing of that patch and above a one-pixel flicker.
+  if (drawn < before + 24) throw new Error("drawn stroke did not add ink");
+  console.log("ink drawn " + drawn + " settled " + drawn);
   console.log("stroke drawn");
 
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "smoke-00" }).waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: /Scratchpad|smoke-/ }).first().waitFor({ timeout: 30000 });
+  await openNotebook(page, book.title);
   const againGrid = await waitForInk(page, "button[aria-label^='Open page'] canvas", 5);
   if (againGrid < 5) throw new Error("thumbnails missing after reload");
   await page.waitForTimeout(700);
@@ -149,8 +237,8 @@ try {
     const canvas = document.querySelector("[aria-label='Draw on this page']");
     return canvas && canvas.width > 200 && getComputedStyle(canvas).opacity === "1";
   }, null, { timeout: 20000 });
-  const again = await waitForInk(page, "[aria-label='Draw on this page']", 5);
-  if (again < before + 80) throw new Error("stroke missing after reload");
+  const again = await patchDark(page, patch);
+  if (again < before + 24) throw new Error("stroke missing after reload");
   await page.waitForTimeout(1200);
   console.log("ink after reload " + again);
   console.log("stroke still there after reload");

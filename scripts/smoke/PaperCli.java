@@ -14,6 +14,12 @@ public final class PaperCli {
             Files.write(Path.of(args[1]), NotebookPaper.empty(Integer.parseInt(args[2]), Integer.parseInt(args[3])).bytes());
             return;
         }
+        if ("blank".equals(op)) {
+            NotebookPaper paper = NotebookPaper.replay(Files.readAllBytes(Path.of(args[1])));
+            paper.appendBlankPage();
+            Files.write(Path.of(args[2]), paper.bytes());
+            return;
+        }
         NotebookPaper paper = NotebookPaper.replay(Files.readAllBytes(Path.of(args[1])));
         if ("ids".equals(op)) {
             for (int i = 0; i < paper.sliceCount(); i++) System.out.println(paper.sliceId(i));
