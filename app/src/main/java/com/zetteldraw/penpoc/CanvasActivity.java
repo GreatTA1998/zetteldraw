@@ -3139,19 +3139,19 @@ public final class CanvasActivity extends Activity {
         return bar;
     }
 
-    /** Pen re-tapped: the tick slider whose track is the stroke itself, at its on-screen width. Releasing on a tick picks it and closes. */
+    /** Pen re-tapped: the tick slider whose track is a wedge from the thinnest to the thickest stroke. Releasing on a tick picks it and closes. */
     private void showPenWidth() {
         LinearLayout box = panel();
         box.setMinimumWidth(dp(260));
         SeekBar bar = inkTickBar(PenWidth.MM.length, PenWidth.load(this), (b, i, picked) -> {
             b.setContentDescription(getString(R.string.pen_width_option, String.valueOf(PenWidth.MM[i])));
-            b.getProgressDrawable().setLevel(Math.round(PenWidth.px(i) * inkView.inkScale() * 100));
             if (picked) {
                 choosePenWidth(i);
                 dismissOverlay();
             }
         });
-        bar.setProgressDrawable(new PenWidthTrack());
+        bar.setProgressDrawable(new PenWidthTrack(inkView.inkScale()));
+        bar.setTickMark(new InsetDrawable(bar.getTickMark(), 0, dp(20), 0, -dp(20)));
         bar.setPadding(dp(24), dp(8), dp(24), dp(8));
         bar.setMinHeight(dp(56));
         box.addView(bar, matchWrap());
@@ -3159,16 +3159,23 @@ public final class CanvasActivity extends Activity {
     }
 
     /** Black round-capped track; its width in hundredths of a px is the drawable level, so it follows the thumb live. */
+    /** Black wedge from the thinnest to the thickest stroke, round caps; at each tick it is that tick's on-screen width. */
     private static final class PenWidthTrack extends ColorDrawable {
         private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float scale;
 
-        @Override protected boolean onLevelChange(int level) { return true; }
+        PenWidthTrack(float scale) { this.scale = scale; }
 
-        @Override
-        public void draw(Canvas canvas) {
-            ink.setStrokeCap(Paint.Cap.ROUND);
-            ink.setStrokeWidth(getLevel() / 100f);
-            canvas.drawLine(getBounds().left, getBounds().exactCenterY(), getBounds().right, getBounds().exactCenterY(), ink);
+        @Override public void draw(Canvas canvas) {
+            Rect box = getBounds();
+            float cy = box.exactCenterY(), step = box.width() / 6f, px = PenWidth.px(0) * scale / 2f;
+            android.graphics.Path wedge = new android.graphics.Path();
+            wedge.moveTo(box.left, cy - px);
+            for (int i = 1; i <= 6; i++) wedge.lineTo(box.left + i * step, cy - PenWidth.px(i) * scale / 2f);
+            for (int i = 6; i >= 0; i--) wedge.lineTo(box.left + i * step, cy + PenWidth.px(i) * scale / 2f);
+            canvas.drawPath(wedge, ink);
+            canvas.drawCircle(box.left, cy, px, ink);
+            canvas.drawCircle(box.right, cy, PenWidth.px(6) * scale / 2f, ink);
         }
     }
 
