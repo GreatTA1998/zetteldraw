@@ -343,6 +343,36 @@ public class ToolSwitchTest {
         assertTrue(ink.penOn());
     }
 
+    /**
+     * Elton Boox: letters written, then Eraser tapped, sometimes vanished. Two
+     * strokes overlap in flight; the first stroke's pen-up used to clear the one
+     * shared stroke-tool slot, and with the pen already off for a repaint the tap
+     * switched the firmware to Eraser at once. The trailing pen list was then
+     * read as an eraser path and deleted the letter it crossed.
+     */
+    @Test
+    public void aTrailingPenListStaysInkWhenEraserIsTappedDuringARepaint() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        ArrayList<TouchPoint> first = points(120f, 180f);
+        ArrayList<TouchPoint> second = points(122f, 182f);
+        ink.rawInput().onBeginRawDrawing(false, first.get(0));
+        ink.rawInput().onBeginRawDrawing(false, second.get(0));
+        ink.rawInput().onPenUpRefresh(null);
+        ShadowLooper.idleMainLooper();
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(first));
+        ink.redrawAll();
+        ink.setTool(PageInkView.Tool.ERASER);
+        ShadowLooper.idleMainLooper();
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(second));
+        settle();
+
+        assertEquals("both letters are ink; neither list erased", 2, paper.strokes().size());
+        assertEquals(PageInkView.Tool.ERASER, ink.tool());
+        assertFalse(pen.render);
+    }
+
     @Test
     public void aPenStrokeAlreadyDownStaysAPenStrokeWhenEraserIsTapped() {
         Board page = paperPage();
