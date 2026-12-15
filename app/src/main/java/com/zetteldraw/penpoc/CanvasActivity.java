@@ -317,6 +317,7 @@ public final class CanvasActivity extends Activity {
         root.addView(lassoMenu, lassoLp);
 
         inkView = new PageInkView(this);
+        inkView.setPenWidth(PenWidth.px(PenWidth.load(this)));
         tools = new ToolController(inkView, new ToolController.Host() {
             @Override
             public void styleToolButton(ImageButton button, boolean selected) {
@@ -574,9 +575,13 @@ public final class CanvasActivity extends Activity {
         onTap(undoButton, v -> inkView.undo());
         onTap(redoButton, v -> inkView.redo());
         onTap(penButton, v -> {
+            boolean wasOpen = overlay != null;
             dismissOverlay();
             if (tools.tool() == PageInkView.Tool.PEN) {
                 tools.reassert();
+                if (!wasOpen) {
+                    showPenWidth();
+                }
             } else {
                 tools.setTool(PageInkView.Tool.PEN);
             }
@@ -2233,7 +2238,7 @@ public final class CanvasActivity extends Activity {
         addPanelButton(menu, getString(archived ? R.string.unarchive : R.string.archive),
                 () -> setNotebookArchived(id, !archived));
         addPanelButton(menu, getString(R.string.delete), () -> confirmDelete(id, anchor));
-        showOverlay(menu, anchoredLp(anchor, menu), root);
+        showPopover(anchor, menu);
     }
 
     /** Archive flag only — parent pointer stays; default hierarchy hides the row. */
@@ -2705,7 +2710,7 @@ public final class CanvasActivity extends Activity {
                 submit, false);
 
         if (anchor != null) {
-            showOverlay(form, anchoredLp(anchor, form), root);
+            showPopover(anchor, form);
         } else {
             showOverlay(form, centeredLp(), drawingArea);
         }
@@ -2740,7 +2745,7 @@ public final class CanvasActivity extends Activity {
                 reopenAfterNotebookGone(null);
             }
         }, true);
-        showOverlay(box, anchoredLp(anchor, box), root);
+        showPopover(anchor, box);
     }
 
     /**
@@ -2999,46 +3004,9 @@ public final class CanvasActivity extends Activity {
         UiScale.Size[] sizes = UiScale.Size.values();
         UiScale.Size selected = UiScale.load(this);
 
-        SeekBar bar = new SeekBar(this);
-        bar.setMax(sizes.length - 1);
-        bar.setProgress(selected.ordinal());
-        bar.setKeyProgressIncrement(1);
-        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        bar.setMinHeight(dp(40));
-        GradientDrawable track = new GradientDrawable();
-        track.setColor(Color.BLACK);
-        track.setSize(-1, dp(2));
-        track.setCornerRadius(dp(1));
-        bar.setProgressDrawable(new InsetDrawable(track, 0, dp(18), 0, dp(18)));
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setShape(GradientDrawable.OVAL);
-        thumb.setColor(Color.WHITE);
-        thumb.setStroke(dp(2), Color.BLACK);
-        thumb.setSize(dp(22), dp(22));
-        bar.setThumb(thumb);
-        bar.setSplitTrack(false);
-        GradientDrawable tick = new GradientDrawable();
-        tick.setColor(Color.BLACK);
-        tick.setSize(dp(2), dp(8));
-        bar.setTickMark(tick);
-        bar.setContentDescription(getString(R.string.settings_ui_size_option,
-                getString(selected.label)));
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int i = Math.max(0, Math.min(progress, sizes.length - 1));
-                seekBar.setContentDescription(getString(R.string.settings_ui_size_option,
-                        getString(sizes[i].label)));
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                int i = Math.max(0, Math.min(seekBar.getProgress(), sizes.length - 1));
-                seekBar.setProgress(i);
+        SeekBar bar = inkTickBar(sizes.length, selected.ordinal(), (b, i, picked) -> {
+            b.setContentDescription(getString(R.string.settings_ui_size_option, getString(sizes[i].label)));
+            if (picked) {
                 applyUiChrome(sizes[i], UiScale.bold(CanvasActivity.this));
             }
         });
@@ -3062,6 +3030,89 @@ public final class CanvasActivity extends Activity {
         bold.setOnCheckedChangeListener((b, on) -> applyUiChrome(UiScale.load(this), on));
         section.addView(bold, matchWrap());
         return section;
+    }
+
+    /** {@link #inkTickBar} callback: at open, on every move, and once {@code picked} on release. */
+    private interface TickListener {
+        void at(SeekBar bar, int tick, boolean picked);
+    }
+
+    /** The e-ink tick slider: black track and ticks, hollow thumb, snaps to {@code ticks} stops. */
+    private SeekBar inkTickBar(int ticks, int selected, TickListener listener) {
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(ticks - 1);
+        bar.setProgress(selected);
+        bar.setKeyProgressIncrement(1);
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        bar.setMinHeight(dp(40));
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(Color.BLACK);
+        track.setSize(-1, dp(2));
+        track.setCornerRadius(dp(1));
+        bar.setProgressDrawable(new InsetDrawable(track, 0, dp(18), 0, dp(18)));
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.WHITE);
+        thumb.setStroke(dp(2), Color.BLACK);
+        thumb.setSize(dp(22), dp(22));
+        bar.setThumb(thumb);
+        bar.setSplitTrack(false);
+        GradientDrawable tick = new GradientDrawable();
+        tick.setColor(Color.BLACK);
+        tick.setSize(dp(2), dp(8));
+        bar.setTickMark(tick);
+        listener.at(bar, selected, false);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                listener.at(seekBar, Math.max(0, Math.min(progress, ticks - 1)), false);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                int i = Math.max(0, Math.min(seekBar.getProgress(), ticks - 1));
+                seekBar.setProgress(i);
+                listener.at(seekBar, i, true);
+            }
+        });
+        return bar;
+    }
+
+    /** Pen re-tapped: width ticks over a preview at the on-screen width. Releasing on a tick picks it and closes. */
+    private void showPenWidth() {
+        LinearLayout box = panel();
+        box.setMinimumWidth(dp(260));
+        float[] previewPx = {0f};
+        View preview = new View(this) {
+            @Override
+            protected void onDraw(Canvas canvas) {
+                Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+                ink.setStrokeCap(Paint.Cap.ROUND);
+                ink.setStrokeWidth(previewPx[0]);
+                canvas.drawLine(dp(24), getHeight() / 2f, getWidth() - dp(24), getHeight() / 2f, ink);
+            }
+        };
+        box.addView(preview, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
+        box.addView(inkTickBar(PenWidth.MM.length, PenWidth.load(this), (bar, i, picked) -> {
+            bar.setContentDescription(getString(R.string.pen_width_option, String.valueOf(PenWidth.MM[i])));
+            previewPx[0] = PenWidth.px(i) * inkView.inkScale();
+            preview.invalidate();
+            if (picked) {
+                choosePenWidth(i);
+                dismissOverlay();
+            }
+        }), matchWrap());
+        showPopover(penButton, box);
+    }
+
+    /** The one writer of the chosen width after startup: saved for restarts, then given to the ink view. */
+    private void choosePenWidth(int tick) {
+        PenWidth.save(this, tick);
+        inkView.setPenWidth(PenWidth.px(tick));
     }
 
     /** Shared e-ink CheckBox style for every toggle. */
@@ -3770,6 +3821,11 @@ public final class CanvasActivity extends Activity {
         lp.leftMargin = left;
         lp.topMargin = anchorAt[1] - rootAt[1] + anchor.getHeight() - dp(4);
         return lp;
+    }
+
+    /** The toolbar popover every top-bar menu uses: hangs from {@code anchor}, pauses ink, outside tap closes. */
+    private void showPopover(View anchor, View content) {
+        showOverlay(content, anchoredLp(anchor, content), root);
     }
 
     /**
