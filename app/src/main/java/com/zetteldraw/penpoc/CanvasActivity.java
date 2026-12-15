@@ -3081,31 +3081,37 @@ public final class CanvasActivity extends Activity {
         return bar;
     }
 
-    /** Pen re-tapped: width ticks over a preview at the on-screen width. Releasing on a tick picks it and closes. */
+    /** Pen re-tapped: the tick slider whose track is the stroke itself, at its on-screen width. Releasing on a tick picks it and closes. */
     private void showPenWidth() {
         LinearLayout box = panel();
         box.setMinimumWidth(dp(260));
-        float[] previewPx = {0f};
-        View preview = new View(this) {
-            @Override
-            protected void onDraw(Canvas canvas) {
-                Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
-                ink.setStrokeCap(Paint.Cap.ROUND);
-                ink.setStrokeWidth(previewPx[0]);
-                canvas.drawLine(dp(24), getHeight() / 2f, getWidth() - dp(24), getHeight() / 2f, ink);
-            }
-        };
-        box.addView(preview, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
-        box.addView(inkTickBar(PenWidth.MM.length, PenWidth.load(this), (bar, i, picked) -> {
-            bar.setContentDescription(getString(R.string.pen_width_option, String.valueOf(PenWidth.MM[i])));
-            previewPx[0] = PenWidth.px(i) * inkView.inkScale();
-            preview.invalidate();
+        SeekBar bar = inkTickBar(PenWidth.MM.length, PenWidth.load(this), (b, i, picked) -> {
+            b.setContentDescription(getString(R.string.pen_width_option, String.valueOf(PenWidth.MM[i])));
+            b.getProgressDrawable().setLevel(Math.round(PenWidth.px(i) * inkView.inkScale() * 100));
             if (picked) {
                 choosePenWidth(i);
                 dismissOverlay();
             }
-        }), matchWrap());
+        });
+        bar.setProgressDrawable(new PenWidthTrack());
+        bar.setPadding(dp(24), dp(8), dp(24), dp(8));
+        bar.setMinHeight(dp(56));
+        box.addView(bar, matchWrap());
         showPopover(penButton, box);
+    }
+
+    /** Black round-capped track; its width in hundredths of a px is the drawable level, so it follows the thumb live. */
+    private static final class PenWidthTrack extends ColorDrawable {
+        private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        @Override protected boolean onLevelChange(int level) { return true; }
+
+        @Override
+        public void draw(Canvas canvas) {
+            ink.setStrokeCap(Paint.Cap.ROUND);
+            ink.setStrokeWidth(getLevel() / 100f);
+            canvas.drawLine(getBounds().left, getBounds().exactCenterY(), getBounds().right, getBounds().exactCenterY(), ink);
+        }
     }
 
     /** The one writer of the chosen width after startup: saved for restarts, then given to the ink view. */
