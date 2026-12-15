@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { KeyRound, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { api, ApiError } from "@/lib/api";
 
 declare global {
@@ -155,7 +154,9 @@ export function SignIn({
           </p>
         </div>
         <div className="space-y-2">
-          <Label htmlFor="token">Device token</Label>
+          <label htmlFor="token" className="text-sm leading-none font-medium">
+            Device token
+          </label>
           <Input
             id="token"
             type="password"

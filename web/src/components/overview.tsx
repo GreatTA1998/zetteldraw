@@ -11,7 +11,6 @@ import { gridStyle, PageCard, PageGridSkeleton } from "@/components/page-grid";
 import { PageViewer } from "@/components/page-viewer";
 import { SignIn } from "@/components/sign-in";
 import { Button } from "@/components/ui/button";
-import { Slider } from "@/components/ui/slider";
 import * as engine from "@/engine";
 import { SCRATCHPAD, type EngineStatus, type Notebook, type PageLink, type WriterStatus } from "@/engine";
 import { api, ApiError, fetcher } from "@/lib/api";
@@ -252,7 +251,16 @@ function Library({ onSignedOut, canSignOut }: { onSignedOut: () => void; canSign
           </Button>
           <div className="flex w-36 items-center gap-2 sm:w-52" title="Page size (− / = keys)">
             <Grid2x2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <Slider aria-label="Columns" min={MIN_COLUMNS} max={MAX_COLUMNS} step={1} value={columns} onValueChange={(v) => setColumns(Array.isArray(v) ? v[0] : v)} />
+            <input
+              aria-label="Columns"
+              type="range"
+              min={MIN_COLUMNS}
+              max={MAX_COLUMNS}
+              step={1}
+              value={columns}
+              onChange={(e) => setColumns(Number(e.target.value))}
+              className="h-1 w-full cursor-pointer accent-foreground"
+            />
             <Grid3x3 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             <span className="w-5 text-right text-xs tabular-nums text-muted-foreground">{columns}</span>
           </div>
