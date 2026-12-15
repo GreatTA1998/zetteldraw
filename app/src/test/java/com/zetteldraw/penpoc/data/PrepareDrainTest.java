@@ -136,7 +136,7 @@ public class PrepareDrainTest {
         com.zetteldraw.penpoc.Board blank = device.repo.scratchpadPages().isEmpty()
                 ? device.repo.createPage(null)
                 : device.repo.scratchpadPages().get(0);
-        TestInk.appendCovering(blank.paper, TestInk.stroke(10f, 20f, 8));
+        TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, 20f, 8));
         device.repo.saveInk(blank);
 
         java.util.List<SyncStore.LiveLogEntry> manifest = device.repo.localLiveLogs();

@@ -1040,7 +1040,7 @@ public final class CanvasActivity extends Activity {
         return new CollectionNav.PageLayout() {
             @Override
             public int heightOf(Board page) {
-                return page.slicePx;
+                return page.slicePx();
             }
 
             @Override
@@ -1078,8 +1078,8 @@ public final class CanvasActivity extends Activity {
     }
 
     private static int pageWidthOf(List<Board> pages) {
-        return pages != null && !pages.isEmpty() && pages.get(0).paper != null
-                ? pages.get(0).paper.pageWidth : NotebookPaper.PAGE_WIDTH;
+        return pages != null && !pages.isEmpty() && pages.get(0).paper() != null
+                ? pages.get(0).paper().pageWidth : NotebookPaper.PAGE_WIDTH;
     }
 
     /**
@@ -1242,7 +1242,7 @@ public final class CanvasActivity extends Activity {
                 LaunchLog.mark("first page list on screen: " + label(loaded.id()) + ", " + loaded.pages().size()
                         + " pages, " + loaded.notebooks().size() + " notebook tabs");
             }
-            NotebookPaper shown = loaded.pages().isEmpty() ? null : loaded.pages().get(0).paper;
+            NotebookPaper shown = loaded.pages().isEmpty() ? null : loaded.pages().get(0).paper();
             if (shown != null && shown.healedOnOpen) {
                 shown.healedOnOpen = false;
                 Toast.makeText(this, "Repaired damaged page(s) — Launch log has details",
@@ -1396,7 +1396,7 @@ public final class CanvasActivity extends Activity {
         pageScale = InkViewport.scaleFor(drawingArea.getWidth(), paperWidth);
         int content = 0;
         for (int i = 0; i < pages.size(); i++) {
-            heights[i] = pages.get(i).slicePx;
+            heights[i] = pages.get(i).slicePx();
             // Each top is rounded from the page-space offset, so slots never drift from the ink.
             slotTops[i] = toScroll(content);
             content += heights[i] + gap;
@@ -1428,10 +1428,10 @@ public final class CanvasActivity extends Activity {
      * do not share one stride.
      */
     private int lastInkOffset(List<Board> pages) {
-        if (pages.isEmpty() || pages.get(0).paper == null) {
+        if (pages.isEmpty() || pages.get(0).paper() == null) {
             return 0;
         }
-        int index = pages.get(0).paper.lastInkedSlice();
+        int index = pages.get(0).paper().lastInkedSlice();
         if (index < 0) {
             return 0;
         }
@@ -2126,17 +2126,17 @@ public final class CanvasActivity extends Activity {
      */
     private void sharePage(PageSlot slot) {
         Board page = slot.page;
-        if (page.paper == null) {
+        if (page.paper() == null) {
             showFeedback(getString(R.string.share_not_ready));
             return;
         }
         if (!shareInFlight.compareAndSet(false, true)) {
             return;
         }
-        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper.touching(page.sliceIndex));
-        float origin = page.paper.origin(page.sliceIndex);
-        int width = page.paper.pageWidth;
-        int height = Math.max(1, page.slicePx);
+        ArrayList<InkRenderer.InkStroke> strokes = new ArrayList<>(page.paper().touching(page.sliceIndex()));
+        float origin = page.paper().origin(page.sliceIndex());
+        int width = page.paper().pageWidth;
+        int height = Math.max(1, page.slicePx());
         String pageId = page.id;
         File cache = getCacheDir();
         UiExecutors.renderer.execute(() -> {
@@ -4023,7 +4023,7 @@ public final class CanvasActivity extends Activity {
 
     /** The dashed line is a mark. On a one-sheet notebook it adds no gap. */
     private int layoutGap(List<Board> pages) {
-        if (pages != null && !pages.isEmpty() && pages.get(0).paper != null) {
+        if (pages != null && !pages.isEmpty() && pages.get(0).paper() != null) {
             return 0;
         }
         return pageGap;
@@ -4084,9 +4084,9 @@ public final class CanvasActivity extends Activity {
             onTap(moveButton, v -> showMoveMenu(this));
             onTap(moreButton, v -> showPageMenu(this));
 
-            int mark = page.paper != null ? dp(2) : pageGap;
+            int mark = page.paper() != null ? dp(2) : pageGap;
             // Comfortable inset from dashed edge / page rim (hit pad stays 0).
-            int chromeBottom = (page.paper != null ? 0 : pageGap) + dp(16);
+            int chromeBottom = (page.paper() != null ? 0 : pageGap) + dp(16);
             // ⋮ is a Noto Symbols fallback glyph (Roboto has no U+22EE): its dots
             // run baseline→cap height, so their midline sits higher above the
             // shared bottom line than a 14sp word's. Lift the words by the

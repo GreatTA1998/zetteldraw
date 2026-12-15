@@ -14,9 +14,9 @@ import java.util.Arrays;
 public class InkViewportTest {
     /** A surface half the page's width: the page shrinks to 0.5. */
     private static final int HALF = NotebookPaper.PAGE_WIDTH / 2;
-    private final Board a = new Board("a", 1L);
-    private final Board b = new Board("b", 2L);
-    private final Board c = new Board("c", 3L);
+    private final Board a = new Board("a");
+    private final Board b = new Board("b");
+    private final Board c = new Board("c");
 
     private InkViewport.Layout layout(Board... pages) {
         return layout(NotebookPaper.PAGE_WIDTH, pages);

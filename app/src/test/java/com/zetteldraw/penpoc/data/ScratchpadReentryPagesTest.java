@@ -53,7 +53,7 @@ public class ScratchpadReentryPagesTest {
             repo.createPage(null);
         }
         Board blank = repo.scratchpadPages().get(0);
-        NotebookPaper paper = blank.paper;
+        NotebookPaper paper = blank.paper();
         TestInk.appendCovering(paper, TestInk.stroke(10f, 20f, 8), blank.id);
         TestInk.appendCovering(paper, TestInk.stroke(10f, PAGE + 20f, 8));
         TestInk.appendCovering(paper, TestInk.stroke(10f, 2 * PAGE + 20f, 8));

@@ -101,9 +101,7 @@ public class PrepareGateInstallOverTest {
     private ZettelDatabase open(Context context) {
         return Room.databaseBuilder(context, ZettelDatabase.class, dbFile.getPath())
                 .allowMainThreadQueries()
-                .addMigrations(ZettelDatabase.MIGRATION_1_2, ZettelDatabase.MIGRATION_2_3,
-                        ZettelDatabase.MIGRATION_3_4, ZettelDatabase.MIGRATION_4_5,
-                        ZettelDatabase.MIGRATION_5_6)
+                .addMigrations(ZettelDatabase.MIGRATIONS)
                 .build();
     }
 

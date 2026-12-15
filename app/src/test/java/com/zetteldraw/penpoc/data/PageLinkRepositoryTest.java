@@ -49,10 +49,10 @@ public class PageLinkRepositoryTest {
         assertTrue(TestSheets.ready(repo, from.id(), 400));
         assertTrue(TestSheets.ready(repo, to.id(), 400));
         Board source = repo.pages(from.id()).get(0);
-        TestInk.appendCovering(source.paper, TestStrokes.stroke(1f, 10f), source.id);
+        TestInk.appendCovering(source.paper(), TestStrokes.stroke(1f, 10f), source.id);
         repo.saveInk(source);
         Board target = repo.pages(to.id()).get(0);
-        TestInk.appendCovering(target.paper, TestStrokes.stroke(1f, 10f), target.id);
+        TestInk.appendCovering(target.paper(), TestStrokes.stroke(1f, 10f), target.id);
         repo.saveInk(target);
 
         assertNull(repo.createLink(source.id, source.id));
@@ -72,7 +72,7 @@ public class PageLinkRepositoryTest {
 
         // Empty Ready after delete — Create new page for the next link source.
         Board sourceAgain = repo.createPage(from.id());
-        TestInk.appendCovering(sourceAgain.paper, TestStrokes.stroke(2f, 10f), sourceAgain.id);
+        TestInk.appendCovering(sourceAgain.paper(), TestStrokes.stroke(2f, 10f), sourceAgain.id);
         repo.saveInk(sourceAgain);
         BoardRepository.PageLink second = repo.createLink(sourceAgain.id, target.id);
         repo.deletePage(target.id);

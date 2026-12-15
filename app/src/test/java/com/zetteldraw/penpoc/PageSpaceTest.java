@@ -48,11 +48,11 @@ public class PageSpaceTest {
 
         assertEquals("daily UX: page is the drawing area", 1860, area.getWidth());
         assertEquals(0, area.getLeft());
-        assertEquals("slice height follows this device's drawing area", page.slicePx,
-                page.paper.sliceHeight);
-        assertEquals(1860, page.paper.pageWidth);
+        assertEquals("slice height follows this device's drawing area", page.slicePx(),
+                page.paper().sliceHeight);
+        assertEquals(1860, page.paper().pageWidth);
         ink.addStroke(points(100f, 200f));
-        TouchPoint stored = page.paper.strokes().get(0).points.get(0);
+        TouchPoint stored = page.paper().strokes().get(0).points.get(0);
         assertEquals("imprinted as-is", 100f, stored.x, 0f);
         assertEquals(200f, stored.y, 0f);
         controller.pause().stop().destroy();
@@ -71,7 +71,7 @@ public class PageSpaceTest {
         Board page = ZettelData.repository(ApplicationProvider.getApplicationContext())
                 .scratchpadPages().get(0);
 
-        assertEquals(NotebookPaper.PAGE_WIDTH, page.paper.pageWidth);
+        assertEquals(NotebookPaper.PAGE_WIDTH, page.paper().pageWidth);
         assertEquals(NotebookPaper.PAGE_WIDTH, area.getWidth());
         assertEquals("centred", (1860 - NotebookPaper.PAGE_WIDTH) / 2, area.getLeft());
         controller.pause().stop().destroy();
@@ -95,7 +95,7 @@ public class PageSpaceTest {
         assertEquals("the page chrome shrinks with the ink",
                 Math.round(1521 * 0.5f), slot.getLayoutParams().height);
         ink.addStroke(points(100f, 200f));
-        List<TouchPoint> stored = page.paper.strokes().get(0).points;
+        List<TouchPoint> stored = page.paper().strokes().get(0).points;
         assertEquals(200f, stored.get(0).x, 0f);
         assertEquals(400f, stored.get(0).y, 0f);
         assertEquals("x and y scale alike", 1.5f,

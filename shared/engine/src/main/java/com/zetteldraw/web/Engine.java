@@ -125,7 +125,7 @@ public final class Engine {
             for (int i = 0; i < p.length; i++) {
                 points.add(new TouchPoint(at[i * 2], at[i * 2 + 1], p[i], p[i], 0, 0, now + i));
             }
-            page.paper.appendStroke(InkRenderer.strokeFrom(strokeId, points));
+            page.paper().appendStroke(InkRenderer.strokeFrom(strokeId, points));
             saved(repo.flushInk(page));
             return pages();
         });
@@ -259,11 +259,11 @@ public final class Engine {
         JSONArray heights = new JSONArray();
         JSONArray origins = new JSONArray();
         JSONObject links = new JSONObject();
-        NotebookPaper paper = pages.isEmpty() ? null : pages.get(0).paper;
+        NotebookPaper paper = pages.isEmpty() ? null : pages.get(0).paper();
         for (Board page : pages) {
             ids.put(page.id);
-            heights.put(page.slicePx);
-            origins.put(page.paperOrigin);
+            heights.put(page.slicePx());
+            origins.put(page.paperOrigin());
             JSONArray touching = links(page.id);
             if (touching.length() > 0) links.put(page.id, touching);
         }
@@ -325,7 +325,7 @@ public final class Engine {
 
     private static Board page(String pageId) {
         for (Board page : repo.pages(boox(open))) {
-            if (page.id.equals(pageId) && page.paper != null) return page;
+            if (page.id.equals(pageId) && page.paper() != null) return page;
         }
         throw new IllegalStateException("That page is not in the open notebook.");
     }

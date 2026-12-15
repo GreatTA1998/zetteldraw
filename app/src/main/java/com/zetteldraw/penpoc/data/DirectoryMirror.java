@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * Plain-file mirror: {@code <root>/index.json} and {@code <root>/ink/<id>.zdl}.
  * Used below Android 10 (public Documents via WRITE_EXTERNAL_STORAGE) and in tests.
- * No BoardEntity {@code .zdi} copies — Ready log only.
+ * Ready log only.
  */
 public final class DirectoryMirror implements InkMirror {
     private static final String TAG = "zd-mirror";

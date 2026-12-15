@@ -268,14 +268,14 @@ public class ScratchpadNavigationTest {
             repo.createPage(null);
         }
         Board blank = repo.scratchpadPages().get(0);
-        int height = blank.slicePx;
+        int height = blank.slicePx();
         assertTrue(height > 40);
-        TestInk.appendCovering(blank.paper, TestStrokes.stroke(12f, 20f), blank.id);
+        TestInk.appendCovering(blank.paper(), TestStrokes.stroke(12f, 20f), blank.id);
         for (int i = 1; i < inkedSlices; i++) {
-            TestInk.appendCovering(blank.paper, TestStrokes.stroke(12f, (float) i * height + 20f));
+            TestInk.appendCovering(blank.paper(), TestStrokes.stroke(12f, (float) i * height + 20f));
         }
         if (inkedSlices > 2) {
-            blank.paper.tearDelete(1);
+            blank.paper().tearDelete(1);
         }
         repo.saveInk(blank);
         idle();

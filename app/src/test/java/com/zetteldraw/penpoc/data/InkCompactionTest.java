@@ -54,7 +54,7 @@ public class InkCompactionTest {
     @Test
     public void compactsLiveScratchpadKeepsInkAndFutureAppendsLandAfterTheNewEnd() throws Exception {
         Board page = fatScratchpad();
-        NotebookPaper paper = page.paper;
+        NotebookPaper paper = page.paper();
         byte[] fat = readLog(null);
         List<InkRenderer.InkStroke> inkBefore = new ArrayList<>(paper.strokes());
         int slicesBefore = paper.sliceCount();
@@ -109,7 +109,7 @@ public class InkCompactionTest {
                 sheetId, staged.from(), staged.staged(), null);
         assertFalse(swapped);
         assertArrayEquals("live log kept its new stroke", drawn, readLog(null));
-        TestInk.assertLog(drawn, page.paper);
+        TestInk.assertLog(drawn, page.paper());
         assertTrue(staged.staged().delete() || !staged.staged().exists());
         assertNoSidecars();
     }
@@ -122,9 +122,9 @@ public class InkCompactionTest {
         TestInk.draw(page, 10f);
         TestInk.draw(page, 20f);
         TestInk.draw(page, 30f);
-        page.paper.deleteIds(List.of(page.paper.strokes().get(1).id));
+        page.paper().deleteIds(List.of(page.paper().strokes().get(1).id));
         a.repo.saveInk(page);
-        List<InkRenderer.InkStroke> inkBefore = new ArrayList<>(page.paper.strokes());
+        List<InkRenderer.InkStroke> inkBefore = new ArrayList<>(page.paper().strokes());
         byte[] fat = readLog(notebookId);
         a.reopen();
 
@@ -136,7 +136,7 @@ public class InkCompactionTest {
         byte[] disk = readLog(notebookId);
         assertTrue(disk.length < fat.length);
         assertTrue(a.ensureReady(notebookId));
-        TestInk.assertSameInk(inkBefore, a.repo.pages(notebookId).get(0).paper.strokes());
+        TestInk.assertSameInk(inkBefore, a.repo.pages(notebookId).get(0).paper().strokes());
         assertEquals(InkFileStore.sha256(disk), a.db.dao().notebookLog(notebookId).inkHash);
         assertTrue(progress.toString(), progress.contains("Compacting Closed…"));
     }
@@ -154,7 +154,7 @@ public class InkCompactionTest {
         for (int i = 0; i < 20; i++) {
             TestInk.draw(page, 10f + i * 5f);
         }
-        NotebookPaper paper = page.paper;
+        NotebookPaper paper = page.paper();
         List<String> erase = new ArrayList<>();
         for (int i = 0; i < 10; i++) {
             erase.add(paper.strokes().get(i).id);

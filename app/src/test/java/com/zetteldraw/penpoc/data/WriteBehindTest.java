@@ -146,7 +146,7 @@ public class WriteBehindTest {
         byte[] onDisk = new InkFileStore(inkDir).readLog(NotebookPaper.sheetId(null));
         assertNotNull(onDisk);
         assertEquals(6, TestInk.strokesOf(page).size());
-        assertTrue(onDisk.length >= page.paper.logLength() - 64);
+        assertTrue(onDisk.length >= page.paper().logLength() - 64);
     }
 
     @Test
@@ -156,7 +156,7 @@ public class WriteBehindTest {
         ink.hold();
         repo.saveInk(page);
         ink.awaitStall();
-        page.paper.deleteIds(List.of(TestInk.strokesOf(page).get(0).id));
+        page.paper().deleteIds(List.of(TestInk.strokesOf(page).get(0).id));
         repo.saveInk(page);
 
         List<Board> pages = repo.scratchpadPages();
@@ -193,7 +193,7 @@ public class WriteBehindTest {
         assertEquals(1, pages.size());
         assertEquals(first.id, pages.get(0).id);
         assertTrue("deleted slice id is gone from paper",
-                pages.get(0).paper.indexOfSliceId(secondId) < 0);
+                pages.get(0).paper().indexOfSliceId(secondId) < 0);
         String sheetId = NotebookPaper.sheetId(null);
         assertNotNull(db.dao().outbox(OutboxEntry.LOG, sheetId));
     }

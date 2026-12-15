@@ -176,7 +176,7 @@ public class PageLinksTest {
         View root = controller.get().getWindow().getDecorView();
         openNotebook(root, "frombook");
         openNotebook(root, "tobook");
-        int height = repo.pages(to.id()).get(0).slicePx;
+        int height = repo.pages(to.id()).get(0).slicePx();
         ink(repo, from.id(), 10f);
         ink(repo, to.id(), height + 10f);
         // Extra blank so scroll can park on page 2 as front while linking.
@@ -262,12 +262,12 @@ public class PageLinksTest {
         openNotebook(root, "frombook");
         openNotebook(root, "shelf");
         openNotebook(root, "chapter");
-        int height = repo.pages(chapter.id()).get(0).slicePx;
+        int height = repo.pages(chapter.id()).get(0).slicePx();
         ink(repo, from.id(), 10f);
         ink(repo, chapter.id(), 2f * height + 10f);
         assertNotNull(repo.createPage(chapter.id()));
         assertEquals(4, repo.pages(chapter.id()).size());
-        assertEquals(2, repo.pages(chapter.id()).get(0).paper.lastInkedSlice());
+        assertEquals(2, repo.pages(chapter.id()).get(0).paper().lastInkedSlice());
 
         openNotebook(root, "frombook");
         clickOnPage(root, "1/1", "Link");
@@ -309,7 +309,7 @@ public class PageLinksTest {
     private static void ink(BoardRepository repo, String notebookId, float y) {
         List<Board> pages = repo.pages(notebookId);
         Board page = pages.get(pages.size() - 1);
-        TestInk.appendCovering(page.paper, TestStrokes.stroke(4f, y), page.id);
+        TestInk.appendCovering(page.paper(), TestStrokes.stroke(4f, y), page.id);
         repo.saveInk(page);
     }
 

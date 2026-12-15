@@ -18,7 +18,7 @@ public final class TestInk {
 
     /** The board's log as written: memory keeps only the unflushed tail. */
     public static byte[] logOf(Device device, Board board) throws IOException {
-        return Files.readAllBytes(new File(device.inkDir(), board.sheetId + ".zdl").toPath());
+        return Files.readAllBytes(new File(device.inkDir(), board.sheetId() + ".zdl").toPath());
     }
 
     public static void assertLog(byte[] expected, NotebookPaper paper) {
@@ -39,28 +39,15 @@ public final class TestInk {
      * blank slice first (replaces the old soft trailing-blank adopt).
      */
     public static void draw(Board board, float x0) {
-        float y0 = board.paper != null ? board.paperOrigin + 50f : 50f;
-        InkRenderer.InkStroke s = stroke(x0, y0, 12);
-        if (board.paper != null) {
-            ensureSlice(board);
-            board.paper.appendStroke(s);
-        } else {
-            board.strokes.add(s);
-        }
+        ensureSlice(board);
+        board.paper().appendStroke(stroke(x0, board.paperOrigin() + 50f, 12));
     }
 
-    /** Ensure {@code board.id} is a real slice; reseat board fields. */
+    /** Ensure {@code board.id} is a real slice on its paper. */
     public static void ensureSlice(Board board) {
-        if (board == null || board.paper == null) {
-            return;
+        if (board != null && board.paper() != null && board.sliceIndex() < 0) {
+            board.paper().appendBlankPage(board.id);
         }
-        if (board.paper.indexOfSliceId(board.id) < 0) {
-            board.paper.appendBlankPage(board.id);
-        }
-        int index = board.paper.indexOfSliceId(board.id);
-        board.sliceIndex = index;
-        board.paperOrigin = board.paper.origin(index);
-        board.slicePx = board.paper.heightAt(index);
     }
 
     /**
@@ -87,16 +74,10 @@ public final class TestInk {
         appendCovering(paper, stroke, null);
     }
 
-    /** Strokes for this page: Ready slices use paper.touching; legacy uses {@code strokes}. */
+    /** Strokes on this page's slice of its paper (empty when it has none). */
     public static List<InkRenderer.InkStroke> strokesOf(Board board) {
-        if (board.paper != null) {
-            int index = board.paper.indexOfSliceId(board.id);
-            if (index < 0) {
-                index = board.sliceIndex;
-            }
-            return board.paper.touching(index);
-        }
-        return board.strokes;
+        int index = board.sliceIndex();
+        return index < 0 ? List.of() : board.paper().touching(index);
     }
 
     public static void assertSameInk(List<InkRenderer.InkStroke> expected, List<InkRenderer.InkStroke> actual) {

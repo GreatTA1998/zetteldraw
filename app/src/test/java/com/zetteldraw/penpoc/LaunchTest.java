@@ -104,7 +104,7 @@ public class LaunchTest {
         assertEquals("[1/1]", waitForPages(launch()).toString());
         assertEquals(1, repo.scratchpadPages().size());
         assertTrue(repo.scratchpadPages().get(0).isBlank());
-        assertTrue(repo.scratchpadPages().get(0).slicePx > 0);
+        assertTrue(repo.scratchpadPages().get(0).slicePx() > 0);
     }
 
     @Test

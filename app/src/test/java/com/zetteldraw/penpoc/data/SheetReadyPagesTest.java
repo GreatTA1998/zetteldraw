@@ -53,7 +53,7 @@ public class SheetReadyPagesTest {
             repo.createPage(null);
         }
         Board blank = repo.scratchpadPages().get(0);
-        NotebookPaper paper = blank.paper;
+        NotebookPaper paper = blank.paper();
         // Grow well past a typical stale Room board-row count.
         for (int i = 0; i < 40; i++) {
             TestInk.appendCovering(paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
@@ -89,7 +89,7 @@ public class SheetReadyPagesTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         for (int i = 0; i < 12; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
         String sheetId = NotebookPaper.sheetId(null);
@@ -106,7 +106,7 @@ public class SheetReadyPagesTest {
             repo.createPage(null);
         }
         Board blank = repo.scratchpadPages().get(0);
-        NotebookPaper paper = blank.paper;
+        NotebookPaper paper = blank.paper();
         for (int i = 0; i < 35; i++) {
             TestInk.appendCovering(paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }

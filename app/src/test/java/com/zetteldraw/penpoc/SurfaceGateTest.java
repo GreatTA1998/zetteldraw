@@ -54,11 +54,8 @@ public class SurfaceGateTest {
             String nextId = paper.sliceCount() == index ? id : ("pad-" + paper.sliceCount());
             paper.appendBlankPage(nextId);
         }
-        Board board = new Board(paper.sliceId(index), 1L + index);
-        board.paper = paper;
-        board.sliceIndex = index;
-        board.paperOrigin = paper.origin(index);
-        board.slicePx = paper.heightAt(index);
+        Board board = new Board(paper.sliceId(index));
+        board.seat(null, paper);
         return board;
     }
 
@@ -87,7 +84,7 @@ public class SurfaceGateTest {
 
     @Test
     public void nothingIsPaintedOrInkedUntilTheSurfaceIsVisible() {
-        PageInkView ink = laidOut(new Board("a", 1L));
+        PageInkView ink = laidOut(new Board("a"));
         settle();
         assertTrue("allowed in principle", ink.inkEnabled());
         assertFalse("but no surface yet", ink.penOn());

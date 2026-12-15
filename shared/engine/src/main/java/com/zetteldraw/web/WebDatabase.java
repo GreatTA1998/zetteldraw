@@ -1,6 +1,5 @@
 package com.zetteldraw.web;
 
-import com.zetteldraw.penpoc.data.db.BoardEntity;
 import com.zetteldraw.penpoc.data.db.NotebookEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 import com.zetteldraw.penpoc.data.db.OutboxEntry;
@@ -35,7 +34,6 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
     private Map<String, NotebookEntity> notebooks = new HashMap<>();
     private Map<String, NotebookLogEntity> logs = new HashMap<>();
     private Map<String, PageLinkEntity> links = new HashMap<>();
-    private Map<String, BoardEntity> boards = new HashMap<>();
     private Map<String, OutboxEntry> outbox = new HashMap<>();
     private SyncState state;
     private int depth;
@@ -88,7 +86,7 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
 
     private Object[] tables() {
         return new Object[] {new HashMap<>(notebooks), new HashMap<>(logs), new HashMap<>(links),
-                new HashMap<>(boards), new HashMap<>(outbox), state, dirty};
+                new HashMap<>(outbox), state, dirty};
     }
 
     @SuppressWarnings("unchecked")
@@ -96,10 +94,9 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
         notebooks = (Map<String, NotebookEntity>) t[0];
         logs = (Map<String, NotebookLogEntity>) t[1];
         links = (Map<String, PageLinkEntity>) t[2];
-        boards = (Map<String, BoardEntity>) t[3];
-        outbox = (Map<String, OutboxEntry>) t[4];
-        state = (SyncState) t[5];
-        dirty = (Boolean) t[6];
+        outbox = (Map<String, OutboxEntry>) t[3];
+        state = (SyncState) t[4];
+        dirty = (Boolean) t[5];
     }
 
     private void changed() {
@@ -243,23 +240,6 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
         changed();
     }
 
-    @Override
-    public BoardEntity board(String id) {
-        return copyOf(boards.get(id), BoardEntity::copy);
-    }
-
-    @Override
-    public List<BoardEntity> liveBoardsForIndex() {
-        return copies(select(boards, b -> b.deletedAt == null, Comparator.comparing((BoardEntity b) -> b.notebookId, NULLS_FIRST)
-                .thenComparing(b -> b.position).thenComparing(b -> b.id)), BoardEntity::copy);
-    }
-
-    @Override
-    public void upsertBoard(BoardEntity board) {
-        boards.put(board.id, board.copy());
-        changed();
-    }
-
     private static String key(String entity, String id) {
         return entity + "\n" + id;
     }
@@ -363,12 +343,7 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
             num(out, l.createdAt, l.updatedAt, l.rev);
             opt(out, l.deletedAt);
         }
-        out.writeInt(boards.size());
-        for (BoardEntity b : boards.values()) {
-            str(out, b.id, b.notebookId, b.position, b.inkHash, b.thumbHash, b.conflictOf);
-            num(out, b.inkBytes, b.createdAt, b.updatedAt, b.rev);
-            opt(out, b.deletedAt);
-        }
+        out.writeInt(0); // FORMAT 1's per-page rows: always empty now
         out.writeInt(outbox.size());
         for (OutboxEntry e : outbox.values()) {
             str(out, e.entity, e.id, e.op);
@@ -426,19 +401,13 @@ final class WebDatabase extends ZettelDatabase implements ZettelDao {
             links.put(l.id, l);
         }
         for (int i = in.readInt(); i > 0; i--) {
-            BoardEntity b = new BoardEntity();
-            b.id = str(in);
-            b.notebookId = str(in);
-            b.position = str(in);
-            b.inkHash = str(in);
-            b.thumbHash = str(in);
-            b.conflictOf = str(in);
-            b.inkBytes = in.readLong();
-            b.createdAt = in.readLong();
-            b.updatedAt = in.readLong();
-            b.rev = in.readLong();
-            b.deletedAt = opt(in);
-            boards.put(b.id, b);
+            for (int field = 0; field < 6; field++) {
+                str(in); // a per-page row (never written by the web): skip it
+            }
+            for (int field = 0; field < 4; field++) {
+                in.readLong();
+            }
+            opt(in);
         }
         for (int i = in.readInt(); i > 0; i--) {
             OutboxEntry e = new OutboxEntry();

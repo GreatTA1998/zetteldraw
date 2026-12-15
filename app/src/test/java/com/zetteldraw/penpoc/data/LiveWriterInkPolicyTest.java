@@ -9,7 +9,6 @@ import android.app.Application;
 
 import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.InkRenderer;
-import com.zetteldraw.penpoc.data.db.BoardEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 import com.zetteldraw.penpoc.data.db.OutboxEntry;
 
@@ -108,7 +107,7 @@ public class LiveWriterInkPolicyTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         for (int i = 0; i < inkedSlices; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
         int n = repo.scratchpadPages().size();

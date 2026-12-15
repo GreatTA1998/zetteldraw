@@ -94,7 +94,7 @@ public class PageMoveSafetyTest {
         assertEquals(last.id, after.get(0).id);
         assertEquals(p1.id, after.get(1).id);
         assertEquals(p2.id, after.get(2).id);
-        assertNotNull(after.get(0).paper.stroke("last"));
+        assertNotNull(after.get(0).paper().stroke("last"));
         assertEquals(strokes, strokeIdsOn(book));
     }
 
@@ -111,8 +111,8 @@ public class PageMoveSafetyTest {
         assertEquals(p1.id, after.get(0).id);
         assertEquals(last.id, after.get(1).id);
         assertEquals(secondLast.id, after.get(2).id);
-        assertNotNull(after.get(1).paper.stroke("c"));
-        assertNotNull(after.get(2).paper.stroke("b"));
+        assertNotNull(after.get(1).paper().stroke("c"));
+        assertNotNull(after.get(2).paper().stroke("b"));
     }
 
     @Test
@@ -134,7 +134,7 @@ public class PageMoveSafetyTest {
         assertEquals(anchor.id, dest.get(1).id);
         assertEquals(2, dest.size());
         for (String id : sourceStrokes) {
-            assertNotNull("dest must hold source stroke " + id, dest.get(0).paper.stroke(id));
+            assertNotNull("dest must hold source stroke " + id, dest.get(0).paper().stroke(id));
         }
     }
 
@@ -150,10 +150,10 @@ public class PageMoveSafetyTest {
         List<Board> scratch = repo.pages(null);
         assertEquals(1, scratch.size());
         assertEquals(first.id, scratch.get(0).id);
-        assertNotNull(scratch.get(0).paper.stroke("keep"));
+        assertNotNull(scratch.get(0).paper().stroke("keep"));
         List<Board> dest = repo.pages(other);
         assertEquals(last.id, dest.get(dest.size() - 1).id);
-        assertNotNull(dest.get(dest.size() - 1).paper.stroke("tail"));
+        assertNotNull(dest.get(dest.size() - 1).paper().stroke("tail"));
     }
 
     @Test
@@ -163,13 +163,12 @@ public class PageMoveSafetyTest {
         Board s3 = inkNearBottom(null, "c");
         repo.deletePage(s1.id);
         // paper is now [s2, s3].
-        assertEquals(s3.id, s2.paper.sliceId(1));
+        assertEquals(s3.id, s2.paper().sliceId(1));
         assertFalse("s2 still has its own ink at paper[0]", s2.isBlank());
-        assertTrue(s2.paper.containsInk(0));
-        // Orphaned chrome id (already deleted) must read blank even if sliceIndex
-        // still points at a neighbor with ink.
-        s1.sliceIndex = 0;
-        s1.paper = s2.paper;
+        assertTrue(s2.paper().containsInk(0));
+        // Orphaned chrome id (already deleted) seated on the live paper reads blank:
+        // its index comes from the paper, so it cannot point at a neighbor.
+        s1.seat(null, s2.paper());
         assertTrue("orphaned id must not look inked via neighbor sliceIndex", s1.isBlank());
     }
 
@@ -182,15 +181,15 @@ public class PageMoveSafetyTest {
         Board s1 = inkNearBottom(null, "s1");
         Board s2 = inkNearBottom(null, "s2");
         Board s3 = inkNearBottom(null, "s3");
-        assertEquals(0, s1.sliceIndex);
-        assertEquals(1, s2.sliceIndex);
-        assertEquals(2, s3.sliceIndex);
+        assertEquals(0, s1.sliceIndex());
+        assertEquals(1, s2.sliceIndex());
+        assertEquals(2, s3.sliceIndex());
         repo.deletePage(s1.id);
-        // Paper is now [s2, s3]. Old code tore by a stale cached sliceIndex (paper[1]
-        // = s3) and the neighbor page vanished; Move must resolve by page id.
-        assertEquals(s2.id, s2.paper.sliceId(0));
-        assertEquals(s3.id, s2.paper.sliceId(1));
-        s2.sliceIndex = 1;
+        // Paper is now [s2, s3]. A cached index would still say s2 = paper[1] (= s3);
+        // Board has no cached index, so Move resolves by page id.
+        assertEquals(0, s2.sliceIndex());
+        assertEquals(s2.id, s2.paper().sliceId(0));
+        assertEquals(s3.id, s2.paper().sliceId(1));
 
         repo.placePageBefore(s2.id, anchor.id);
 
@@ -204,8 +203,8 @@ public class PageMoveSafetyTest {
                 dest.stream().anyMatch(b -> s2.id.equals(b.id)));
         assertTrue("s3 must not be stolen onto dest",
                 dest.stream().noneMatch(b -> s3.id.equals(b.id)));
-        assertNotNull(find(dest, s2.id).paper.stroke("s2"));
-        assertNotNull(find(scratch, s3.id).paper.stroke("s3"));
+        assertNotNull(find(dest, s2.id).paper().stroke("s2"));
+        assertNotNull(find(scratch, s3.id).paper().stroke("s3"));
     }
 
     @Test
@@ -213,34 +212,34 @@ public class PageMoveSafetyTest {
         Board early = inkNearBottom(book, "early");
         Board blank = repo.createPage(book);
         String adopted = blank.id;
-        float origin = blank.paperOrigin;
+        float origin = blank.paperOrigin();
         for (int i = 0; i < DENSE; i++) {
             TestInk.appendCovering(
-                    blank.paper,
+                    blank.paper(),
                     denseStroke("d" + i, 12f + (i % 40), origin + 40f + (i % 15) * 40f),
                     i == 0 ? adopted : null);
         }
         repo.saveInk(blank);
         Board denseLast = repo.pages(book).get(repo.pages(book).size() - 1);
         assertEquals(denseLast.id, adopted);
-        assertEquals(DENSE, denseLast.paper.touching(denseLast.sliceIndex).size());
+        assertEquals(DENSE, denseLast.paper().touching(denseLast.sliceIndex()).size());
 
         repo.placePageBefore(denseLast.id, early.id);
 
         List<Board> after = repo.pages(book);
         assertEquals(denseLast.id, after.get(0).id);
         assertEquals(early.id, after.get(1).id);
-        assertEquals(DENSE, after.get(0).paper.touching(0).size());
+        assertEquals(DENSE, after.get(0).paper().touching(0).size());
         for (int i = 0; i < DENSE; i++) {
-            assertNotNull(after.get(0).paper.stroke("d" + i));
+            assertNotNull(after.get(0).paper().stroke("d" + i));
         }
-        assertNotNull(after.get(1).paper.stroke("early"));
+        assertNotNull(after.get(1).paper().stroke("early"));
     }
 
     private Board inkNearBottom(String notebookId, String strokeId) {
         Board blank = repo.createPage(notebookId);
         assertTrue(blank.isBlank());
-        TestInk.appendCovering(blank.paper, nearBottom(strokeId, blank.paperOrigin), blank.id);
+        TestInk.appendCovering(blank.paper(), nearBottom(strokeId, blank.paperOrigin()), blank.id);
         repo.saveInk(blank);
         List<Board> after = repo.pages(notebookId);
         Board inked = after.get(after.size() - 1);
@@ -252,10 +251,10 @@ public class PageMoveSafetyTest {
     private Set<String> strokeIdsOn(String notebookId) {
         List<Board> pages = repo.pages(notebookId);
         HashSet<String> ids = new HashSet<>();
-        if (pages.isEmpty() || pages.get(0).paper == null) {
+        if (pages.isEmpty() || pages.get(0).paper() == null) {
             return ids;
         }
-        for (InkRenderer.InkStroke stroke : pages.get(0).paper.strokes()) {
+        for (InkRenderer.InkStroke stroke : pages.get(0).paper().strokes()) {
             ids.add(stroke.id);
         }
         return ids;

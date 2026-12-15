@@ -18,7 +18,7 @@ import com.zetteldraw.penpoc.LaunchLog;
  * Bumping {@link #SCHEMA_VERSION} still means a matching server migration.
  */
 @Database(
-        entities = {NotebookEntity.class, BoardEntity.class, NotebookLogEntity.class, PageLinkEntity.class,
+        entities = {NotebookEntity.class, NotebookLogEntity.class, PageLinkEntity.class,
                 OutboxEntry.class, SyncState.class},
         version = ZettelDatabase.ROOM_VERSION,
         exportSchema = true)
@@ -26,7 +26,18 @@ public abstract class ZettelDatabase extends RoomDatabase {
     /** Shared sync contract — must equal {@code server/migrations} count. */
     public static final int SCHEMA_VERSION = 5;
     /** Local Room DB; may exceed {@link #SCHEMA_VERSION} for device-only cols. */
-    public static final int ROOM_VERSION = 6;
+    public static final int ROOM_VERSION = 7;
+
+    /**
+     * Drops the per-page {@code boards} entity from the app. The table and its
+     * rows are left on disk untouched: no app code has read them since every
+     * notebook moved to its ink log, and leaving them costs nothing.
+     */
+    public static final Migration MIGRATION_6_7 = new Migration(6, 7) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+        }
+    };
 
     public static final Migration MIGRATION_5_6 = new Migration(5, 6) {
         @Override
@@ -75,6 +86,10 @@ public abstract class ZettelDatabase extends RoomDatabase {
                     + "PRIMARY KEY(`id`))");
         }
     };
+    /** Every migration, oldest first. The app and the install-over tests open with this one list. */
+    public static final Migration[] MIGRATIONS = {
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7};
+
     private static final String NAME = "zetteldraw.db";
 
     public abstract ZettelDao dao();
@@ -86,7 +101,7 @@ public abstract class ZettelDatabase extends RoomDatabase {
     public static ZettelDatabase open(Context context) {
         return Room.databaseBuilder(context.getApplicationContext(), ZettelDatabase.class, NAME)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATIONS)
                 .addCallback(new Callback() {
                     @Override
                     public void onCreate(@NonNull SupportSQLiteDatabase db) {

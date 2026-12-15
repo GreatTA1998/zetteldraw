@@ -120,7 +120,7 @@ public class SyncRefreshStormTest {
         assertEquals(PAGES, db.dao().notebookLog(NotebookPaper.SCRATCHPAD_ID).rev);
         List<Board> pages = repo.scratchpadPages();
         assertTrue("Ready projection after log storm", pages.size() >= 1);
-        assertTrue(pages.get(0).paper.strokes().size() >= 1);
+        assertTrue(pages.get(0).paper().strokes().size() >= 1);
     }
 
     @Test
@@ -163,7 +163,7 @@ public class SyncRefreshStormTest {
         runUi();
         assertEquals(1, refreshes.get());
         Board after = repo.scratchpadPages().get(0);
-        TestInk.assertSameInk(ink, after.paper.strokes());
+        TestInk.assertSameInk(ink, after.paper().strokes());
     }
 
     private void runUi() {

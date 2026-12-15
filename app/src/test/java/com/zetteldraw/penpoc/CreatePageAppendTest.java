@@ -47,8 +47,8 @@ public class CreatePageAppendTest {
 
     @Test
     public void extendPagesKeepsThePenLiveAndSkipsAFullFrame() {
-        Board page = new Board("a", 1L);
-        Board blank = new Board("blank", 2L);
+        Board page = new Board("a");
+        Board blank = new Board("blank");
         PageInkView ink = laidOut(page);
         ink.setLive(true);
         ink.onSurface(true);
@@ -67,8 +67,8 @@ public class CreatePageAppendTest {
 
     @Test
     public void setPagesThatRemapStillFullRepaints() {
-        Board a = new Board("a", 1L);
-        Board b = new Board("b", 2L);
+        Board a = new Board("a");
+        Board b = new Board("b");
         PageInkView ink = laidOut(a);
         ink.setLive(true);
         ink.onSurface(true);

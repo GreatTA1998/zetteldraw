@@ -181,7 +181,7 @@ final class InkHistory {
         }
 
         private boolean applyPaper(boolean undo) {
-            NotebookPaper paper = page.paper;
+            NotebookPaper paper = page.paper();
             if (paper == null) {
                 return false;
             }

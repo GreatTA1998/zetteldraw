@@ -73,7 +73,7 @@ public class CorruptLogEnsureSheetTest {
         assertTrue(device.ensureReady());
         assertTrue(device.repo.isSheetReady(null));
         assertEquals(1, device.repo.scratchpadPages().size());
-        assertEquals(1, device.repo.scratchpadPages().get(0).paper.strokes().size());
+        assertEquals(1, device.repo.scratchpadPages().get(0).paper().strokes().size());
         // Healed rewrite shorter than corrupt seed.
         assertTrue(new File(device.inkDir(), sheetId + ".zdl").length() <= base.length);
     }

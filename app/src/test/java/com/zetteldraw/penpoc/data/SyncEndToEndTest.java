@@ -89,7 +89,7 @@ public class SyncEndToEndTest {
         List<Board> onB = b.repo.notebookPages(notebook.id());
         assertEquals("moved page only — no soft trailing blank", 1, onB.size());
         assertEquals(page.id, onB.get(0).id);
-        TestInk.assertSameInk(page.strokes, onB.get(0).strokes);
+        TestInk.assertSameInk(TestInk.strokesOf(page), TestInk.strokesOf(onB.get(0)));
 
         // B renames; A sees it.
         b.tick();
@@ -107,17 +107,17 @@ public class SyncEndToEndTest {
         assertNull(titleOn(b, notebook.id()));
         Board back = find(b.repo.scratchpadPages(), page.id);
         assertNotNull("page survives the notebook delete", back);
-        TestInk.assertSameInk(page.strokes, back.strokes);
+        TestInk.assertSameInk(TestInk.strokesOf(page), TestInk.strokesOf(back));
 
         // Both edit the Scratchpad log offline; B's edit is newer and wins, A's log is shelved.
         assertTrue(a.ensureReady());
         page = find(a.repo.scratchpadPages(), page.id);
         assertNotNull(page);
-        page.strokes.add(TestInk.stroke(100f, 100f, 6));
+        TestInk.draw(page, 100f);
         a.tick();
         a.repo.saveInk(page);
         drain(a);
-        back.strokes.add(TestInk.stroke(300f, 300f, 6));
+        TestInk.draw(back, 300f);
         b.tick();
         b.repo.saveInk(back);
         drain(b);
@@ -131,7 +131,7 @@ public class SyncEndToEndTest {
 
         assertEquals(bHash, a.db.dao().notebookLog(sheetId).inkHash);
         assertEquals(bHash, b.db.dao().notebookLog(sheetId).inkHash);
-        TestInk.assertSameInk(back.strokes, find(a.repo.scratchpadPages(), page.id).strokes);
+        TestInk.assertSameInk(TestInk.strokesOf(back), TestInk.strokesOf(find(a.repo.scratchpadPages(), page.id)));
         for (Device d : new Device[]{a, b}) {
             boolean kept = false;
             for (NotebookLogEntity copy : d.db.dao().conflictLogCopies()) {

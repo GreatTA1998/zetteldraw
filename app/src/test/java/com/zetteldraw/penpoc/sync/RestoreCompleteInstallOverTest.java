@@ -48,9 +48,7 @@ public class RestoreCompleteInstallOverTest {
         dbFile = new File(root, "zetteldraw.db");
         db = Room.databaseBuilder(context, ZettelDatabase.class, dbFile.getPath())
                 .allowMainThreadQueries()
-                .addMigrations(ZettelDatabase.MIGRATION_1_2, ZettelDatabase.MIGRATION_2_3,
-                        ZettelDatabase.MIGRATION_3_4, ZettelDatabase.MIGRATION_4_5,
-                        ZettelDatabase.MIGRATION_5_6)
+                .addMigrations(ZettelDatabase.MIGRATIONS)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build();
         // Simulate v263 after "Restore complete: 50 notebooks, 306 pages".
@@ -80,11 +78,9 @@ public class RestoreCompleteInstallOverTest {
         File root = dbFile.getParentFile();
         db = Room.databaseBuilder(context, ZettelDatabase.class, dbFile.getPath())
                 .allowMainThreadQueries()
-                .addMigrations(ZettelDatabase.MIGRATION_1_2, ZettelDatabase.MIGRATION_2_3,
-                        ZettelDatabase.MIGRATION_3_4, ZettelDatabase.MIGRATION_4_5,
-                        ZettelDatabase.MIGRATION_5_6)
+                .addMigrations(ZettelDatabase.MIGRATIONS)
                 .build();
-        assertEquals("Room stays on schema 6", ZettelDatabase.ROOM_VERSION, db.getOpenHelper().getReadableDatabase().getVersion());
+        assertEquals("Room stays on its schema", ZettelDatabase.ROOM_VERSION, db.getOpenHelper().getReadableDatabase().getVersion());
         RoomBoardRepository repo = repo(db, root);
         assertFalse("must not re-freeze after restore complete", repo.isRestoring());
         assertEquals(1_700_000_000_000L, repo.lastSyncedAt());

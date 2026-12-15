@@ -340,8 +340,7 @@ public final class PageInkView extends FrameLayout {
         if (current) {
             renderToken = null;
         }
-        // Paper jobs: accept when the layout token still matches. Do not require
-        // sameStrokes(page.strokes, …) — Ready clears page.strokes in projectLocked.
+        // Paper jobs: accept when the layout token still matches.
         boolean usable = current && next != null && next.layout == renderingLayout;
         for (RenderJob job : jobs) {
             if (usable) {
@@ -375,7 +374,7 @@ public final class PageInkView extends FrameLayout {
         int last = next.lastVisible(surfaceView.getHeight());
         for (int index = next.firstVisible(); index <= last; index++) {
             Board page = next.page(index);
-            if (page.paper == null) {
+            if (page.paper() == null) {
                 continue;
             }
             int height = next.surfaceHeight(index);
@@ -383,10 +382,9 @@ public final class PageInkView extends FrameLayout {
             if (cached != null && cached.getHeight() == height) {
                 continue;
             }
-            syncPaperOrigin(page);
             jobs.add(new RenderJob(page,
-                    new ArrayList<>(page.paper.touching(page.sliceIndex)),
-                    page.paperOrigin,
+                    new ArrayList<>(page.paper().touching(page.sliceIndex())),
+                    page.paperOrigin(),
                     height));
             paintedPageIds.add(page.id);
         }
@@ -577,8 +575,8 @@ public final class PageInkView extends FrameLayout {
     private boolean applyHistory(Set<Board> changed) {
         HashSet<NotebookPaper> papers = new HashSet<>();
         for (Board page : changed) {
-            if (page.paper != null) {
-                papers.add(page.paper);
+            if (page.paper() != null) {
+                papers.add(page.paper());
             } else {
                 invalidatePage(page.id);
             }
@@ -781,8 +779,7 @@ public final class PageInkView extends FrameLayout {
             // (also placed by surfaceY) lines up with every slice base. Using
             // layout.tops here when paperOrigin drifted made seam-spanning
             // selections look offset / doubled above and below the mark.
-            syncPaperOrigin(page);
-            float top = view.surfaceY(page.paperOrigin);
+            float top = view.surfaceY(page.paperOrigin());
             if (paperSelection) {
                 Selection sel = selection;
                 // Never fall back to bitmapFor while the selection is up: that
@@ -1004,7 +1001,7 @@ public final class PageInkView extends FrameLayout {
             return bitmap;
         }
         int width = surfaceView.getWidth();
-        if (width <= 0 || page.paper == null) {
+        if (width <= 0 || page.paper() == null) {
             return null;
         }
         bitmap = renderSlice(page, width, height, null);
@@ -1062,7 +1059,7 @@ public final class PageInkView extends FrameLayout {
     }
 
     private boolean beginSelection(Board page, List<InkRenderer.InkStroke> picked) {
-        if (surfaceView.getWidth() <= 0 || page.paper == null) {
+        if (surfaceView.getWidth() <= 0 || page.paper() == null) {
             return false;
         }
         cancelResume();
@@ -1216,8 +1213,7 @@ public final class PageInkView extends FrameLayout {
         int hits = 0;
         for (int i = 0; i < shown.layout.size(); i++) {
             Board slice = shown.page(i);
-            syncPaperOrigin(slice);
-            float top = slice.paperOrigin;
+            float top = slice.paperOrigin();
             float bottom = top + shown.layout.heights[i];
             if (paper.bottom >= top && paper.top < bottom) {
                 hits++;
@@ -1353,7 +1349,7 @@ public final class PageInkView extends FrameLayout {
         removeCallbacks(dragFrame);
         boolean needFull = spansMultipleSlices(s);
         RectF dirty = touchedArea(s);
-        NotebookPaper paper = s.page.paper;
+        NotebookPaper paper = s.page.paper();
         ArrayList<InkRenderer.InkStroke> removed = selectedStrokes(s);
         if (paper == null || removed.isEmpty()) {
             clearSelectionGc(true, null);
@@ -1406,7 +1402,7 @@ public final class PageInkView extends FrameLayout {
 
     private boolean pasteOnPaperAt(float paperX, float paperY) {
         Board page = shown.page(0);
-        NotebookPaper paper = page.paper;
+        NotebookPaper paper = page.paper();
         if (paper == null) {
             return false;
         }
@@ -1431,7 +1427,7 @@ public final class PageInkView extends FrameLayout {
 
     private ArrayList<InkRenderer.InkStroke> selectedStrokes(Selection s) {
         ArrayList<InkRenderer.InkStroke> picked = new ArrayList<>();
-        NotebookPaper paper = s.page.paper;
+        NotebookPaper paper = s.page.paper();
         if (paper == null) {
             return picked;
         }
@@ -1461,12 +1457,12 @@ public final class PageInkView extends FrameLayout {
     }
 
     private static boolean onPaper(InkViewport view) {
-        return view != null && !view.isEmpty() && view.page(0).paper != null;
+        return view != null && !view.isEmpty() && view.page(0).paper() != null;
     }
 
     private static int pageWidthOf(List<Board> pages) {
-        return pages != null && !pages.isEmpty() && pages.get(0).paper != null
-                ? pages.get(0).paper.pageWidth : NotebookPaper.PAGE_WIDTH;
+        return pages != null && !pages.isEmpty() && pages.get(0).paper() != null
+                ? pages.get(0).paper().pageWidth : NotebookPaper.PAGE_WIDTH;
     }
 
     /** Surface points onto the notebook. With no gap, content y is paper y. */
@@ -1485,7 +1481,7 @@ public final class PageInkView extends FrameLayout {
             return;
         }
         Board page = drawnOn.page(index);
-        NotebookPaper paper = page.paper;
+        NotebookPaper paper = page.paper();
         ArrayList<TouchPoint> paperPoints = toPaper(points, drawnOn);
         InkRenderer.InkStroke stroke = InkRenderer.strokeAtWidth(paperPoints, penWidth);
         paper.appendStroke(stroke);
@@ -1505,7 +1501,7 @@ public final class PageInkView extends FrameLayout {
     }
 
     private void erasePaper(List<TouchPoint> eraserPath, InkViewport view) {
-        NotebookPaper paper = view.page(0).paper;
+        NotebookPaper paper = view.page(0).paper();
         int index = view.pageIndexAt(eraserPath.get(0).y);
         Board page = view.page(index < 0 ? 0 : index);
         List<TouchPoint> path = toPaper(eraserPath, view);
@@ -1536,12 +1532,12 @@ public final class PageInkView extends FrameLayout {
 
     private void finishPaperLasso(List<TouchPoint> outline, InkViewport drawnOn) {
         List<TouchPoint> paperOutline = toPaper(outline, drawnOn);
-        NotebookPaper paper = drawnOn.page(0).paper;
+        NotebookPaper paper = drawnOn.page(0).paper();
         runSelect(() -> selectOnPaper(paper, paperOutline));
     }
 
     private void selectOnPaper(NotebookPaper paper, List<TouchPoint> outline) {
-        if (selection != null || shown.isEmpty() || shown.page(0).paper != paper) {
+        if (selection != null || shown.isEmpty() || shown.page(0).paper() != paper) {
             reportLasso(0);
             return;
         }
@@ -1572,8 +1568,7 @@ public final class PageInkView extends FrameLayout {
         moved.offset(s.dx, s.dy);
         for (int i = 0; i < shown.layout.size(); i++) {
             Board slice = shown.page(i);
-            syncPaperOrigin(slice);
-            float top = slice.paperOrigin;
+            float top = slice.paperOrigin();
             float bottom = top + shown.layout.heights[i];
             boolean visible = i >= first && i <= last;
             boolean touched = moved.bottom >= top && moved.top < bottom
@@ -1588,13 +1583,6 @@ public final class PageInkView extends FrameLayout {
         }
     }
 
-    /** Keep {@link Board#paperOrigin} equal to the live log after tear/extend. */
-    private static void syncPaperOrigin(Board page) {
-        if (page == null || page.paper == null || page.sliceIndex < 0) {
-            return;
-        }
-        page.paperOrigin = page.paper.origin(page.sliceIndex);
-    }
 
     private void commitPaperSelection(Selection s) {
         removeCallbacks(dragFrame);
@@ -1602,7 +1590,7 @@ public final class PageInkView extends FrameLayout {
         float dy = s.dy;
         boolean needFull = spansMultipleSlices(s);
         RectF dirty = touchedArea(s);
-        NotebookPaper paper = s.page.paper;
+        NotebookPaper paper = s.page.paper();
         Set<String> ids = s.ids;
         if (paper == null) {
             clearSelectionGc(true, null);
@@ -1648,11 +1636,10 @@ public final class PageInkView extends FrameLayout {
         RectF bounds = stroke.bounds;
         for (int i = 0; i < view.layout.size(); i++) {
             Board each = view.page(i);
-            if (each.paper != paper) {
+            if (each.paper() != paper) {
                 continue;
             }
-            syncPaperOrigin(each);
-            float top = each.paperOrigin;
+            float top = each.paperOrigin();
             float bottom = top + view.layout.heights[i];
             if (bounds.bottom < top || bounds.top >= bottom) {
                 continue;
@@ -1665,7 +1652,7 @@ public final class PageInkView extends FrameLayout {
             canvas.save();
             canvas.clipRect(0, 0, cached.getWidth(), cached.getHeight());
             canvas.scale(view.layout.scale, view.layout.scale);
-            canvas.translate(0f, -each.paperOrigin);
+            canvas.translate(0f, -each.paperOrigin());
             InkRenderer.draw(canvas, paint, stroke);
             canvas.restore();
         }
@@ -1681,11 +1668,10 @@ public final class PageInkView extends FrameLayout {
         }
         for (int i = 0; i < shown.layout.size(); i++) {
             Board each = shown.page(i);
-            if (each.paper != paper) {
+            if (each.paper() != paper) {
                 continue;
             }
-            syncPaperOrigin(each);
-            float top = each.paperOrigin;
+            float top = each.paperOrigin();
             float bottom = top + shown.layout.heights[i];
             if (paperBounds.bottom >= top && paperBounds.top < bottom) {
                 invalidatePage(each.id);
@@ -1696,19 +1682,18 @@ public final class PageInkView extends FrameLayout {
     /** One slice of the paper, drawn in the slice's own bitmap. Main-thread / cache miss path. */
     private Bitmap renderSlice(Board page, int width, int height, Set<String> exclude) {
         paintedPageIds.add(page.id);
-        if (page.paper == null) {
+        if (page.paper() == null) {
             Bitmap blank = Bitmap.createBitmap(Math.max(1, width), Math.max(1, height), Bitmap.Config.ARGB_8888);
             blank.eraseColor(Color.WHITE);
             return blank;
         }
-        syncPaperOrigin(page);
         ArrayList<InkRenderer.InkStroke> rest = new ArrayList<>();
-        for (InkRenderer.InkStroke stroke : page.paper.touching(page.sliceIndex)) {
+        for (InkRenderer.InkStroke stroke : page.paper().touching(page.sliceIndex())) {
             if (exclude == null || !exclude.contains(stroke.id)) {
                 rest.add(stroke);
             }
         }
-        return renderPaperSnapshot(rest, width, height, page.paperOrigin, shown.layout.scale);
+        return renderPaperSnapshot(rest, width, height, page.paperOrigin(), shown.layout.scale);
     }
 
     /**

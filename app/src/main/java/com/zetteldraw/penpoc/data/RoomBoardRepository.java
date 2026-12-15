@@ -5,7 +5,6 @@ import android.util.Log;
 import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.LaunchLog;
 import com.zetteldraw.penpoc.Notebook;
-import com.zetteldraw.penpoc.data.db.BoardEntity;
 import com.zetteldraw.penpoc.data.db.NotebookEntity;
 import com.zetteldraw.penpoc.data.db.NotebookLogEntity;
 import com.zetteldraw.penpoc.data.db.OutboxEntry;
@@ -118,16 +117,9 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         synchronized (lock) {
             lastQueuedAt = dao.maxQueuedAt();
             db.runInTransaction(this::seedNotebooks);
-            int inked = 0;
-            List<BoardEntity> live = dao.liveBoardsForIndex();
-            for (BoardEntity row : live) {
-                if (row.inkHash != null) {
-                    inked++;
-                }
-            }
             SyncState state = dao.syncState();
-            LaunchLog.mark("storage ready: " + dao.liveNotebooks().size() + " notebooks, " + live.size()
-                    + " pages (" + inked + " inked), outbox " + dao.outboxCount() + ", sync cursor "
+            LaunchLog.mark("storage ready: " + dao.liveNotebooks().size() + " notebooks, outbox "
+                    + dao.outboxCount() + ", sync cursor "
                     + (state == null ? "none" : state.cursor));
         }
         this.sheetStore = new InkSheetStore(new SheetDeps());
@@ -167,8 +159,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         @Override
         public void bindPaperToBoards(String sheetId, NotebookPaper paper) {
             for (Board board : cache.values()) {
-                if (sheetId.equals(board.sheetId)) {
-                    board.paper = paper;
+                if (sheetId.equals(board.sheetId())) {
+                    board.seat(sheetId, paper);
                 }
             }
         }
@@ -190,8 +182,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /**
      * Ready projection only (greenfield L4). Empty until {@link #ensureSheet}
-     * installs a Ready sheet. BoardEntity rows are identity / blank slots —
-     * never a paint/list SoT.
+     * installs a Ready sheet. Every page is a slice of that sheet's paper.
      */
     @Override
     public List<Board> pages(String notebookId) {
@@ -217,24 +208,24 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /**
      * Ready-only: queue {@link InkSheetStore#flushSheetOrFalse} when
-     * {@code page.paper != null}. Paper-null calls are a no-op (no BoardEntity
-     * {@code .zdi} write-behind) — UI + Move/tear already hold paper on open.
+     * {@code page.paper() != null}. Paper-null calls are a no-op — UI + Move/tear
+     * already hold paper on open.
      */
     @Override
     public void saveInk(Board page) {
         if (page == null) {
             return;
         }
-        if (page.paper == null) {
-            LaunchLog.mark("saveInk refused; not Ready (no BoardEntity write-behind)");
+        if (page.paper() == null) {
+            LaunchLog.mark("saveInk refused; not Ready");
             return;
         }
-        writer.execute(() -> sheetStore.flushSheetOrFalse(page.sheetId));
+        writer.execute(() -> sheetStore.flushSheetOrFalse(page.sheetId()));
     }
 
     /** {@link #saveInk} on the caller: true once the stroke is in the log on disk. */
     public boolean flushInk(Board page) {
-        return page != null && page.paper != null && sheetStore.flushSheetOrFalse(page.sheetId);
+        return page != null && page.paper() != null && sheetStore.flushSheetOrFalse(page.sheetId());
     }
 
     @Override
@@ -246,7 +237,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         synchronized (lock) {
             before = cache.get(beforeBoardId);
         }
-        String dest = before == null ? null : notebookIdOfSheet(before.sheetId);
+        String dest = before == null ? null : notebookIdOfSheet(before.sheetId());
         return placePageBefore(boardId, beforeBoardId, dest);
     }
 
@@ -261,7 +252,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             moving = cache.get(boardId);
             before = beforeBoardId == null ? null : cache.get(beforeBoardId);
         }
-        if (moving == null || moving.paper == null) {
+        if (moving == null || moving.paper() == null) {
             LaunchLog.mark("place-before refused: missing source board or paper");
             return false;
         }
@@ -273,7 +264,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             // A rewrite would persist a held tear; end the Undo window first.
             commitPendingDeleteLocked();
             InkSheetStore.OpenSheet dest = sheetStore.get(destSheetId);
-            int sourceIndex = moving.paper.indexOfSliceId(boardId);
+            int sourceIndex = moving.paper().indexOfSliceId(boardId);
             if (dest == null || !dest.ready || sourceIndex < 0) {
                 LaunchLog.mark("place-before refused: dest not ready or source missing"
                         + " destReady=" + (dest != null && dest.ready)
@@ -282,11 +273,11 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             }
             // Same notebook only when the source already lives on the *destination*
             // sheet — never when a stale on-screen target shares the source paper.
-            boolean sameNotebook = moving.paper == dest.paper
-                    && java.util.Objects.equals(moving.sheetId, destSheetId);
+            boolean sameNotebook = moving.paper() == dest.paper
+                    && java.util.Objects.equals(moving.sheetId(), destSheetId);
             // null before, or stale cross-notebook target → append.
             boolean append = beforeBoardId == null
-                    || (!sameNotebook && (before == null || before.paper != dest.paper))
+                    || (!sameNotebook && (before == null || before.paper() != dest.paper))
                     || (before != null && dest.paper.indexOfSliceId(beforeBoardId) < 0);
             int beforeIndex = append ? -1 : dest.paper.indexOfSliceId(beforeBoardId);
             if (!append && beforeIndex < 0) {
@@ -298,14 +289,14 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                     return false;
                 }
             }
-            String sourceSheetId = moving.sheetId;
+            String sourceSheetId = moving.sheetId();
             int destStrokes = dest.paper.strokes().size();
             try {
                 // One paper spine: same-paper tearMove* reorders; cross tears.
                 if (append) {
-                    moving.paper.tearMoveAfter(sourceIndex, dest.paper, dest.paper.sliceCount() - 1);
+                    moving.paper().tearMoveAfter(sourceIndex, dest.paper, dest.paper.sliceCount() - 1);
                 } else {
-                    moving.paper.tearMoveBefore(sourceIndex, dest.paper, beforeIndex);
+                    moving.paper().tearMoveBefore(sourceIndex, dest.paper, beforeIndex);
                 }
             } catch (RuntimeException e) {
                 Log.e(TAG, "place page failed; left sheets unchanged", e);
@@ -314,11 +305,11 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             }
             boolean lost = dest.paper.indexOfSliceId(boardId) < 0;
             boolean crossBroken = !sameNotebook && (dest.paper.strokes().size() < destStrokes
-                    || moving.paper.indexOfSliceId(boardId) >= 0);
+                    || moving.paper().indexOfSliceId(boardId) >= 0);
             if (lost || crossBroken) {
                 LaunchLog.mark("place-before postflight failed"
                         + " lost=" + lost
-                        + " sourceStillHas=" + (moving.paper.indexOfSliceId(boardId) >= 0));
+                        + " sourceStillHas=" + (moving.paper().indexOfSliceId(boardId) >= 0));
                 if (!sameNotebook) {
                     // Memory may be torn; hold flushes and reload from disk.
                     sheetStore.setPairFlushHeld(sourceSheetId, destSheetId, true);
@@ -326,10 +317,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 }
                 return false;
             }
-            syncSliceIndex(dest.paper, boardId);
-            if (!sameNotebook) {
-                syncAllSliceIndices(moving.paper);
-            }
+            // The page now lives on the destination paper; seat it there (sheet and paper together).
+            moving.seat(destSheetId, dest.paper);
             // One persist spine: hold → dest rewrite → verify → release → (cross) flush.
             sheetStore.setPairFlushHeld(sourceSheetId, destSheetId, true);
             final String movedId = boardId;
@@ -373,7 +362,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         byte[] records;
         synchronized (lock) {
             Board moving = cache.get(boardId);
-            int sourceIndex = moving == null || moving.paper == null ? -1 : moving.paper.indexOfSliceId(boardId);
+            int sourceIndex = moving == null || moving.paper() == null ? -1 : moving.paper().indexOfSliceId(boardId);
             NotebookEntity destRow = destNotebookId == null ? null : dao.notebook(destNotebookId);
             boolean destLive = destNotebookId == null || (destRow != null && destRow.deletedAt == null);
             if (sourceIndex < 0 || !destLive || !sheetStore.claimClosedAppendLocked(destSheetId)) {
@@ -381,19 +370,16 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 return false;
             }
             commitPendingDeleteLocked();
-            sourceSheetId = moving.sheetId;
+            sourceSheetId = moving.sheetId();
             try {
-                records = moving.paper.tearMoveOntoEnd(sourceIndex, tail.origin());
+                records = moving.paper().tearMoveOntoEnd(sourceIndex, tail.origin());
             } catch (RuntimeException e) {
                 LaunchLog.mark("closed move failed; left unchanged: " + e.getMessage());
                 sheetStore.finishClosedAppend(destSheetId);
                 return false;
             }
             sheetStore.setSheetFlushHeld(sourceSheetId, true);
-            syncAllSliceIndices(moving.paper);
-            moving.paper = null;
-            moving.sheetId = destSheetId;
-            moving.sliceIndex = -1;
+            moving.seat(destSheetId, null);
         }
         NotebookPaper.Tail before = tail;
         boolean[] persisted = {true};
@@ -464,9 +450,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 return false;
             }
             for (Board board : cache.values()) {
-                if (sheetId.equals(board.sheetId)) {
-                    board.paper = null;
-                    board.sliceIndex = -1;
+                if (sheetId.equals(board.sheetId())) {
+                    board.seat(sheetId, null);
                 }
             }
             return true;
@@ -489,34 +474,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 Log.e(TAG, "place-before invariant broken page=" + pageId
                         + " onDest=" + onDest + " onSource=" + onSource);
             }
-        }
-    }
-
-    /** Refresh the Board.sliceIndex for this id after a tear/reorder. */
-    private void syncSliceIndex(NotebookPaper paper, String boardId) {
-        if (paper == null || boardId == null) {
-            return;
-        }
-        Board board = cache.get(boardId);
-        if (board == null) {
-            return;
-        }
-        int index = paper.indexOfSliceId(boardId);
-        board.paper = paper;
-        board.sliceIndex = index;
-        if (index >= 0) {
-            board.paperOrigin = paper.origin(index);
-            board.slicePx = paper.heightAt(index);
-        }
-    }
-
-    /** Reseat every cached board that still lives on this paper (by slice id). */
-    private void syncAllSliceIndices(NotebookPaper paper) {
-        if (paper == null) {
-            return;
-        }
-        for (int i = 0; i < paper.sliceCount(); i++) {
-            syncSliceIndex(paper, paper.sliceId(i));
         }
     }
 
@@ -584,8 +541,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     /**
      * Cross-notebook Move for callers that only know the dest notebook id.
      * Ready pages only — {@link #placePageBefore} (same spine as the UI Move
-     * menu). Unmigrated / paper-null ids refuse; open via {@link #ensureSheet}
-     * first so Move never reseats BoardEntity rows beside Ready.
+     * menu). Paper-null ids refuse; open via {@link #ensureSheet} first.
      */
     @Override
     public boolean movePageToNotebook(String boardId, String notebookId) {
@@ -593,17 +549,17 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         synchronized (lock) {
             moving = cache.get(boardId);
         }
-        String sourceNotebookId = moving == null ? null : notebookIdOfSheet(moving.sheetId);
-        boolean sourceOpen = moving != null && moving.paper != null;
-        if (moving != null && !sourceOpen && moving.sheetId != null && knownPageHeight > 0
+        String sourceNotebookId = moving == null ? null : notebookIdOfSheet(moving.sheetId());
+        boolean sourceOpen = moving != null && moving.paper() != null;
+        if (moving != null && !sourceOpen && moving.sheetId() != null && knownPageHeight > 0
                 && ensureSheet(sourceNotebookId, knownPageWidth, knownPageHeight)) {
             pages(sourceNotebookId);
         }
-        if (moving == null || moving.paper == null) {
+        if (moving == null || moving.paper() == null) {
             LaunchLog.mark("movePageToNotebook refused: not Ready " + boardId);
             return false;
         }
-        if (!isSheetReady(notebookId) && !Objects.equals(moving.sheetId, NotebookPaper.sheetId(notebookId))) {
+        if (!isSheetReady(notebookId) && !Objects.equals(moving.sheetId(), NotebookPaper.sheetId(notebookId))) {
             boolean moved = moveOntoClosedNotebook(boardId, notebookId);
             if (!sourceOpen) {
                 evictSheet(sourceNotebookId);
@@ -635,17 +591,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             }
             commitPendingDeleteLocked();
             String id = sheet.paper.appendBlankPage();
-            Board board = cache.get(id);
-            if (board == null) {
-                board = new Board(id, clock.getAsLong());
-                cache.put(id, board);
-            }
-            board.paper = sheet.paper;
-            board.sheetId = sheetId;
-            board.sliceIndex = sheet.paper.sliceCount() - 1;
-            board.paperOrigin = sheet.paper.origin(board.sliceIndex);
-            board.slicePx = sheet.paper.heightAt(board.sliceIndex);
-            board.strokes.clear();
+            Board board = cache.computeIfAbsent(id, Board::new);
+            board.seat(sheetId, sheet.paper);
             writer.execute(() -> sheetStore.flushSheetOrFalse(sheetId));
             return board;
         }
@@ -701,7 +648,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 sheet.paper.tearDelete(slice);
             }
             sheetStore.setSheetFlushHeld(sheet.sheetId, true);
-            syncAllSliceIndices(sheet.paper);
             pendingDelete = new PendingDelete(boardId, sheet, before, wipe);
             return true;
         }
@@ -722,7 +668,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 return false;
             }
             pending.paper.restore(pending.before);
-            syncAllSliceIndices(pending.paper);
             return true;
         }
     }
@@ -924,7 +869,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     @Override
     public void deleteNotebook(String notebookId) {
         // One return spine with pull-delete: Ready migrate + Move only.
-        // BoardEntity reseat is gone — Ready-only Scratchpad ignores it anyway.
         if (!returnReadyPagesToScratchpad(notebookId)) {
             LaunchLog.mark("deleteNotebook refused: pages not returned " + notebookId);
             return;
@@ -951,8 +895,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     /**
      * Move Ready paper slices onto Scratchpad (same spine as the Move menu)
      * before a notebook tombstone — local delete or winning remote pull-delete.
-     * Ensures first. Returns false when ensure fails while inked BoardEntity
-     * rows remain (local delete refuses; pull still tombstones).
+     * Ensures first. Returns false when ensure fails (local delete refuses;
+     * pull still tombstones).
      */
     private boolean returnReadyPagesToScratchpad(String notebookId) {
         if (notebookId == null) {
@@ -1407,7 +1351,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
     /**
      * UI thread, at most one queued at a time: tells each screen to reload.
      * Ready ink lands via {@link InkSheetStore} under the pull lock; screens
-     * re-project with {@link #pages} — no BoardEntity stroke swap.
+     * re-project with {@link #pages}.
      */
     private void deliverRemoteChanges() {
         synchronized (refreshLock) {
@@ -1899,12 +1843,6 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
                 row.rev = rev;
                 dao.upsertPageLink(row);
             }
-        } else {
-            BoardEntity row = dao.board(id);
-            if (row != null && rev > row.rev) {
-                row.rev = rev;
-                dao.upsertBoard(row);
-            }
         }
     }
 
@@ -2038,18 +1976,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         ArrayList<Board> pages = new ArrayList<>();
         for (int i = 0; i < paper.sliceCount(); i++) {
             String id = paper.sliceId(i);
-            Board board = cache.get(id);
-            if (board == null) {
-                BoardEntity row = dao.board(id);
-                board = new Board(id, row == null ? clock.getAsLong() : row.createdAt);
-                cache.put(id, board);
-            }
-            board.paper = paper;
-            board.sheetId = sheetId;
-            board.sliceIndex = i;
-            board.paperOrigin = paper.origin(i);
-            board.slicePx = paper.heightAt(i);
-            board.strokes.clear();
+            Board board = cache.computeIfAbsent(id, Board::new);
+            board.seat(sheetId, paper);
             pages.add(board);
         }
         return pages;
