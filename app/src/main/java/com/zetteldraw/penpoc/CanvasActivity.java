@@ -142,6 +142,9 @@ public final class CanvasActivity extends Activity {
      * {@link #modeBar} Confirm/Cancel — real delete holds one Undo payload.
      */
     private LinearLayout deleteUndoBar;
+    /** The page (index into {@link #slots}) the bottom action bar serves; -1 = bar hidden. Its only state. */
+    private int stickyShown = -1;
+    private LinearLayout stickyBar;
     private TextView deleteUndoText;
     private Button deleteUndoButton;
     /** Timeout / dismiss commits the deferred tear (does not undo). */
@@ -429,6 +432,12 @@ public final class CanvasActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT));
         drawingArea.addView(scroller, matchMatch());
+        stickyBar = buildStickyBar();
+        FrameLayout.LayoutParams stickyLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        stickyLp.setMargins(0, 0, dp(10), dp(12));
+        drawingArea.addView(stickyBar, stickyLp);
 
         drawingArea.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> onDrawingAreaLaidOut());
 
@@ -1773,6 +1782,7 @@ public final class CanvasActivity extends Activity {
         if (!modeActive()) {
             modeBar.setVisibility(View.GONE);
             modeConfirm.setVisibility(View.GONE);
+            refreshSticky();
         } else {
             refreshModeBar();
         }
@@ -1934,6 +1944,7 @@ public final class CanvasActivity extends Activity {
     }
 
     private void refreshModeBar() {
+        refreshSticky(); // every scroll, layout and mode change already lands here
         if (modeBar.getVisibility() != View.VISIBLE) {
             return;
         }
@@ -2112,12 +2123,12 @@ public final class CanvasActivity extends Activity {
     }
 
     /** Wipe and Delete: real tear, no confirm, one Undo chip. */
-    private void showPageMenu(PageSlot slot) {
+    private void showPageMenu(PageSlot slot, View anchor) {
         LinearLayout menu = panel();
         menu.setMinimumWidth(dp(200));
         addPanelButton(menu, getString(R.string.wipe), () -> wipe(slot));
         addPanelButton(menu, getString(R.string.delete_page), () -> deletePage(slot));
-        showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
+        showOverlay(menu, pageAnchoredLp(anchor, menu), drawingArea);
     }
 
     /**
@@ -2262,6 +2273,53 @@ public final class CanvasActivity extends Activity {
      * In-window Move destination picker (not snackbar+nav). Appends the page
      * as newest in the chosen notebook. Uses the shared hierarchy menu.
      */
+    /**
+     * Index of the page whose action row ends below the viewport while the page is
+     * on screen, else -1. Slots tile the column, so only the slot holding the
+     * viewport's bottom edge can qualify; it needs {@code chromeH} of itself showing.
+     */
+    static int stickyIndex(int scrollY, int viewportH, int[] slotTops, int chromeH) {
+        int bottom = scrollY + viewportH;
+        for (int i = 0; i + 1 < slotTops.length; i++) {
+            if (slotTops[i + 1] > bottom) {
+                return slotTops[i] + chromeH < bottom ? i : -1;
+            }
+        }
+        return -1;
+    }
+
+    /** Pure function of scroll, slots and mode; the view is touched only when the answer changes. */
+    private void refreshSticky() {
+        boolean idle = !modeActive() && pendingScrollY < 0;
+        int want = idle ? stickyIndex(scroller.getScrollY(), scroller.getHeight(), slotTops, dp(48)) : -1;
+        if (want == stickyShown) {
+            return;
+        }
+        stickyShown = want;
+        stickyBar.setVisibility(want < 0 ? View.GONE : View.VISIBLE);
+        updateExcludeRects();
+    }
+
+    /** Link / Reorder / Share / Move / ⋮ for the page whose own row is cut off. The slot is read at tap time. */
+    private LinearLayout buildStickyBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackground(inkBox(6, 1));
+        bar.setVisibility(View.GONE);
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
+        stickyButton(bar, R.string.link, 14, v -> startMode(slots.get(stickyShown), false));
+        stickyButton(bar, R.string.reorder, 14, v -> startMode(slots.get(stickyShown), true));
+        stickyButton(bar, R.string.share_page, 14, v -> sharePage(slots.get(stickyShown)));
+        stickyButton(bar, R.string.move, 14, v -> showMoveMenu(slots.get(stickyShown)));
+        stickyButton(bar, R.string.notebook_options, 20, v -> showPageMenu(slots.get(stickyShown), bar));
+        return bar;
+    }
+
+    private void stickyButton(LinearLayout bar, int label, int sp, View.OnClickListener tap) {
+        Button button = tinyButton(getString(label), sp);
+        onTap(button, tap);
+        bar.addView(button, wrap());
+    }
+
     private void showMoveMenu(PageSlot slot) {
         if (editsBlocked()) {
             return;
@@ -3405,6 +3463,8 @@ public final class CanvasActivity extends Activity {
         shownGeneration = loadGeneration;
         currentPages = java.util.Collections.emptyList();
         slots.clear();
+        slotTops = new int[]{0};
+        refreshSticky();
         pageColumn.removeAllViews();
         if (createPageButton.getParent() instanceof ViewGroup) {
             ((ViewGroup) createPageButton.getParent()).removeView(createPageButton);
@@ -3970,6 +4030,7 @@ public final class CanvasActivity extends Activity {
         addExclude(rects, lassoMenu, MOVE_EXCLUDE_PAD_PX, origin, loc);
         // + Create block: same hole as Link/Move so stylus taps click, not raw dots.
         addExclude(rects, createPageButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
+        addExclude(rects, stickyBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         int top = scroller.getScrollY();
         int bottom = top + scroller.getHeight();
         int first = indexAt(top);
@@ -4087,7 +4148,7 @@ public final class CanvasActivity extends Activity {
             onTap(reorderButton, v -> startMode(this, true));
             onTap(shareButton, v -> sharePage(this));
             onTap(moveButton, v -> showMoveMenu(this));
-            onTap(moreButton, v -> showPageMenu(this));
+            onTap(moreButton, v -> showPageMenu(this, moreButton));
 
             int mark = page.paper() != null ? dp(2) : pageGap;
             // Comfortable inset from dashed edge / page rim (hit pad stays 0).
