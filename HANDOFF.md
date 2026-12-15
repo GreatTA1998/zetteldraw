@@ -277,3 +277,12 @@ All on the Grok Bot box, directory `/workspace/secrets/` (mode 700), files mode 
 - Rule enforced in code: `resolveBearer` in `workers/sync/src/auth.ts` accepts a token signed with `SMOKE_SESSION_SECRET` only when `sub === SMOKE_SUB`. The door Worker runs the same function through `sync.fetch`.
 - To turn the smoke key off: `wrangler versions secret delete SMOKE_SESSION_SECRET --name zetteldraw` (and `--name zetteldraw-sync`), then deploy.
 - Other Fly and R2 tokens in `/workspace` (`zetteldraw-r2-token.txt`, `fly-token.env`, `zetteldraw-fly-deploy.env`) are older and are not for deploys.
+
+## Live now (2026-12-15 09:20 Asia/Taipei, supersedes the table at the top of this file)
+
+| Worker | Version at 100% | Previous (rollback) |
+|---|---|---|
+| zetteldraw (web + door) | `9178304a-74eb-4240-bc21-219e9feece15` (code from `smoke-key-landing-sh` 74b24e6 + secret `SMOKE_SESSION_SECRET`) | `991be3b1-7b56-4d4e-a253-fee9949c94eb`, before that `3afe51d7-1faa-4cce-8aa6-bc9be8ecc0d3` (apk-landing-page) |
+| zetteldraw-sync | `c5d90059-7bc8-4859-b666-87063847958a` (same code, plus the secret) | `bb2ee01a-d5cd-4570-a350-5c9c4f573d81`, before that `b511e7f5-a89e-4feb-99a1-6d984b8b23d2` |
+
+Live code is #47 (single-hash), #54–#56 (the `-sh` stack, superseding #48–#50), `apk-landing-page` and the smoke key (#57). Deploy the web Worker with `--name zetteldraw` when using `wrangler versions deploy`: `web/wrangler.jsonc` is named `zetteldraw-web`.
