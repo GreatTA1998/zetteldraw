@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { sessionResponse } from "../../../web/src/lib/session-api.ts";
+import { apkManifest, apkPage, wantsApkPage } from "./apk-page.ts";
 import { crossSiteWrite, syncPath } from "./route.ts";
 import { tipPut } from "./tip-put.ts";
 
@@ -77,3 +78,19 @@ const denied = await tipPut(new Request("https://zetteldraw.example/zetteldraw.a
 assert.equal(denied?.status, 401);
 
 console.log("door routing ok");
+
+const apk = (init: RequestInit = {}, path = "/apk") => new Request("https://zetteldraw.com" + path, init);
+const html = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+assert.equal(wantsApkPage(apk({ headers: html })), true);
+assert.equal(wantsApkPage(apk()), false);
+assert.equal(wantsApkPage(apk({ headers: { accept: "*/*" } })), false);
+assert.equal(wantsApkPage(apk({ headers: html }, "/apk?download=1")), false);
+assert.equal(wantsApkPage(apk({ headers: html }, "/apk/zetteldraw.apk")), false);
+assert.equal(wantsApkPage(apk({ headers: { ...html, range: "bytes=0-9" } })), false);
+assert.equal(wantsApkPage(apk({ method: "HEAD", headers: html })), false);
+const page = await apkPage("v284 <b>").text();
+assert.match(page, /<title>Update Zetteldraw<\/title>/);
+assert.match(page, /http-equiv="refresh" content="0;url=\/apk\?download=1"/);
+assert.match(page, /Version v284__b_/);
+const manifest = (await apkManifest().json()) as { name: string; short_name: string; start_url: string };
+assert.deepEqual([manifest.name, manifest.short_name, manifest.start_url], ["Update Zetteldraw", "Update Zetteldraw", "/apk"]);
