@@ -17,14 +17,11 @@ export async function tipPut(
   }
   const length = Number(request.headers.get("content-length"));
   if (!(length > 0 && length <= MAX_BYTES) || request.body === null) return text(400, "need a body of 1..64 MiB");
-  const contentType = request.headers.get("content-type") ??
-    (key.endsWith(".json") ? "application/json"
-      : key.endsWith(".ts") ? "text/plain; charset=utf-8"
-        : key.endsWith(".aab") ? "application/octet-stream"
-          : "application/vnd.android.package-archive");
   const stored = await env.TIP.put(key, request.body, {
     httpMetadata: {
-      contentType,
+      contentType: request.headers.get("content-type") ??
+        (key.endsWith(".json") ? "application/json" : key.endsWith(".ts") ? "text/plain; charset=utf-8"
+          : key.endsWith(".aab") ? "application/octet-stream" : "application/vnd.android.package-archive"),
       contentDisposition: request.headers.get("content-disposition") ?? undefined,
       cacheControl: key === "release.json" ? "no-store" : "public, max-age=60",
     },

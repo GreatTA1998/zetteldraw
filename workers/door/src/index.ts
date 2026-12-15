@@ -4,12 +4,13 @@
  * by itself change which Worker the apex hostnames invoke.
  *
  * /apk and /aab stream from the TIP bucket with the same download headers the
- * apex returns today. Sync paths call the existing sync handler. Everything
+ * apex returns today, except that a browser navigation to /apk gets apk-page.ts. Sync paths call the existing sync handler. Everything
  * else stays the OpenNext site, including /.
  */
 import site from "../../../web/.open-next/worker.js";
 import sync, { type Env as SyncEnv } from "../../sync/src/index";
 import { sessionResponse } from "../../../web/src/lib/session-api";
+import { APK_MANIFEST_PATH, apkManifest, apkPage, wantsApkPage } from "./apk-page";
 import { crossSiteWrite, syncPath } from "./route";
 import { tipPut } from "./tip-put";
 
@@ -28,10 +29,9 @@ function text(status: number, message: string): Response {
 
 async function releaseTag(tip: R2Bucket): Promise<string> {
   const meta = await tip.get("release.json");
-  if (!meta) return "";
   try {
-    const body = JSON.parse(await meta.text()) as { tag?: unknown };
-    return typeof body.tag === "string" ? body.tag.trim() : "";
+    const tag = meta && (JSON.parse(await meta.text()) as { tag?: unknown }).tag;
+    return typeof tag === "string" ? tag.trim() : "";
   } catch {
     return "";
   }
@@ -53,26 +53,16 @@ async function serveObject(
   return new Response(object.body, { status: 200, headers });
 }
 
-function apkHeaders(tag: string, size: number): Headers {
-  const name = `zetteldraw-${tag.replace(/[^\w.-]/g, "_")}.apk`;
+function fileHeaders(tag: string, size: number, kind: "apk" | "aab"): Headers {
   const headers = new Headers({
-    "content-type": "application/vnd.android.package-archive",
-    "content-disposition": `attachment; filename="${name}"`,
+    "content-type": kind === "apk" ? "application/vnd.android.package-archive" : "application/octet-stream",
+    "content-disposition": kind === "apk"
+      ? `attachment; filename="zetteldraw-${tag.replace(/[^\w.-]/g, "_")}.apk"`
+      : 'attachment; filename="zetteldraw-closed-testing-unsigned.aab"',
     "cache-control": "no-store",
     "content-length": String(size),
   });
-  if (tag) headers.set("x-zetteldraw-release", tag);
-  return headers;
-}
-
-function aabHeaders(tag: string, size: number): Headers {
-  const headers = new Headers({
-    "content-type": "application/octet-stream",
-    "content-disposition": 'attachment; filename="zetteldraw-closed-testing-unsigned.aab"',
-    "cache-control": "no-store",
-    "x-zetteldraw-aab": "r2",
-    "content-length": String(size),
-  });
+  if (kind === "aab") headers.set("x-zetteldraw-aab", "r2");
   if (tag) headers.set("x-zetteldraw-release", tag);
   return headers;
 }
@@ -80,12 +70,10 @@ function aabHeaders(tag: string, size: number): Headers {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (APK.has(path)) {
-      return serveObject(request, env.TIP, "zetteldraw.apk", apkHeaders, "The Zetteldraw APK is unavailable right now (tip object missing). Try again in a minute.\n");
-    }
-    if (AAB.has(path)) {
-      return serveObject(request, env.TIP, "closed-testing-unsigned.aab", aabHeaders, "The Zetteldraw AAB is unavailable right now (tip object missing).\n");
-    }
+    if (path === APK_MANIFEST_PATH) return apkManifest();
+    if (wantsApkPage(request)) return apkPage(await releaseTag(env.TIP));
+    if (APK.has(path)) return serveObject(request, env.TIP, "zetteldraw.apk", (tag, size) => fileHeaders(tag, size, "apk"), "The Zetteldraw APK is unavailable right now (tip object missing). Try again in a minute.\n");
+    if (AAB.has(path)) return serveObject(request, env.TIP, "closed-testing-unsigned.aab", (tag, size) => fileHeaders(tag, size, "aab"), "The Zetteldraw AAB is unavailable right now (tip object missing).\n");
     const published = await tipPut(request, env);
     if (published) return published;
     if (path === "/api/session") {
