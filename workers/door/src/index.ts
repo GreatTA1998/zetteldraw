@@ -4,12 +4,13 @@
  * by itself change which Worker the apex hostnames invoke.
  *
  * /apk and /aab stream from the TIP bucket with the same download headers the
- * apex returns today. Sync paths call the existing sync handler. Everything
+ * apex returns today, except that a browser navigation to /apk gets apk-page.ts. Sync paths call the existing sync handler. Everything
  * else stays the OpenNext site, including /.
  */
 import site from "../../../web/.open-next/worker.js";
 import sync, { type Env as SyncEnv } from "../../sync/src/index";
 import { sessionResponse } from "../../../web/src/lib/session-api";
+import { APK_MANIFEST_PATH, apkManifest, apkPage, wantsApkPage } from "./apk-page";
 import { crossSiteWrite, syncPath } from "./route";
 import { tipPut } from "./tip-put";
 
@@ -80,6 +81,8 @@ function aabHeaders(tag: string, size: number): Headers {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path === APK_MANIFEST_PATH) return apkManifest();
+    if (wantsApkPage(request)) return apkPage(await releaseTag(env.TIP));
     if (APK.has(path)) {
       return serveObject(request, env.TIP, "zetteldraw.apk", apkHeaders, "The Zetteldraw APK is unavailable right now (tip object missing). Try again in a minute.\n");
     }
