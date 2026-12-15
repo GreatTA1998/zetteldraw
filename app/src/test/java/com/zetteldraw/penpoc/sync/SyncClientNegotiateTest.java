@@ -1,7 +1,7 @@
 package com.zetteldraw.penpoc.sync;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import org.junit.After;
 import org.junit.Test;
@@ -19,9 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Room 5 talking to a schema-4 sync: wire must drop to 4 (healthz and/or 409 retry).
- */
+/** The client speaks its own schema only. A schema-4 server is a mismatch, not a downgrade. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = android.app.Application.class)
 public class SyncClientNegotiateTest {
@@ -35,59 +33,58 @@ public class SyncClientNegotiateTest {
     }
 
     @Test
-    public void healthz4SendsSchemaHeader4OnClaim() throws Exception {
+    public void matchingServerClaimsWithThisSchema() throws Exception {
         List<String> schemaHeaders = new ArrayList<>();
         server = new TinyServer((path, headers) -> {
             if (path.startsWith("/healthz")) {
-                return json(200, "{\"ok\":true,\"schema_version\":4}");
+                return json(200, "{\"ok\":true,\"schema_version\":5}");
             }
-            String schema = headers.stream()
-                    .filter(h -> h.toLowerCase(Locale.ROOT).startsWith("x-zetteldraw-schema:"))
-                    .map(h -> h.substring(h.indexOf(':') + 1).trim())
-                    .findFirst()
-                    .orElse("");
-            schemaHeaders.add(schema);
-            if (!"4".equals(schema)) {
-                return json(409, "{\"error\":\"schema_mismatch\",\"server_schema\":4,\"client_schema\":"
-                        + (schema.isEmpty() ? "null" : schema) + "}");
-            }
+            schemaHeaders.add(schemaHeader(headers));
             return json(200, "{\"ok\":true}");
         });
-        SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d");
-        SyncClient client = new SyncClient(config, /* room */ 5);
+        SyncClient client = new SyncClient(new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d"), 5);
         client.negotiateSchema();
-        assertEquals(4, client.wireSchema());
+        assertEquals(5, client.wireSchema());
         client.claimWriter("device-id-ok", "Boox", 0L);
-        assertEquals(List.of("4"), schemaHeaders);
+        assertEquals(List.of("5"), schemaHeaders);
     }
 
     @Test
-    public void schema409AdoptsWireAndRetries() throws Exception {
+    public void schema4ServerIsAMismatch() throws Exception {
+        server = new TinyServer((path, headers) -> json(200, "{\"ok\":true,\"schema_version\":4}"));
+        SyncClient client = new SyncClient(new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d"), 5);
+        try {
+            client.negotiateSchema();
+            fail("expected SchemaMismatch");
+        } catch (SyncClient.SchemaMismatch e) {
+            assertEquals(4, e.serverVersion);
+        }
+    }
+
+    @Test
+    public void schema409DoesNotDowngrade() throws Exception {
         AtomicInteger claims = new AtomicInteger();
         server = new TinyServer((path, headers) -> {
-            if (path.startsWith("/healthz")) {
-                // Pretend healthz is unreachable for this test — force 409 path.
-                return json(503, "{\"error\":\"down\"}");
-            }
-            String schema = headers.stream()
-                    .filter(h -> h.toLowerCase(Locale.ROOT).startsWith("x-zetteldraw-schema:"))
-                    .map(h -> h.substring(h.indexOf(':') + 1).trim())
-                    .findFirst()
-                    .orElse("");
-            int n = claims.incrementAndGet();
-            if ("5".equals(schema)) {
-                return json(409, "{\"error\":\"schema_mismatch\",\"server_schema\":4,\"client_schema\":5}");
-            }
-            assertEquals("retry must speak 4", "4", schema);
-            assertTrue("first claim 409, second ok", n >= 2);
-            return json(200, "{\"ok\":true,\"attempt\":" + n + "}");
+            claims.incrementAndGet();
+            assertEquals("5", schemaHeader(headers));
+            return json(409, "{\"error\":\"schema_mismatch\",\"server_schema\":4,\"client_schema\":5}");
         });
-        SyncConfig config = new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d");
-        SyncClient client = new SyncClient(config, 5);
-        // Skip negotiate (healthz 503); claim must 409→adopt→retry.
-        client.claimWriter("device-id-ok", "Boox", 0L);
-        assertEquals(4, client.wireSchema());
-        assertEquals(2, claims.get());
+        SyncClient client = new SyncClient(new SyncConfig("http://127.0.0.1:" + server.port(), "t", "d"), 5);
+        try {
+            client.claimWriter("device-id-ok", "Boox", 0L);
+            fail("expected SchemaMismatch");
+        } catch (SyncClient.SchemaMismatch e) {
+            assertEquals(4, e.serverVersion);
+        }
+        assertEquals(1, claims.get());
+    }
+
+    private static String schemaHeader(List<String> headers) {
+        return headers.stream()
+                .filter(h -> h.toLowerCase(Locale.ROOT).startsWith("x-zetteldraw-schema:"))
+                .map(h -> h.substring(h.indexOf(':') + 1).trim())
+                .findFirst()
+                .orElse("");
     }
 
     private static TinyServer.Response json(int code, String body) {

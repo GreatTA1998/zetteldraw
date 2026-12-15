@@ -213,4 +213,44 @@ public class ConflictTest {
 
     private static void drainWrites(RoomBoardRepository target) throws Exception {
     }
+
+    @Test
+    public void pullRejectsALogWhoseHashIsNotTheBytes() throws Exception {
+        Board ready = repo.scratchpadPages().get(0);
+        TestInk.draw(ready, 12f);
+        repo.saveInk(ready);
+        drainWrites(repo);
+
+        String sheetId = NotebookPaper.sheetId(null);
+        NotebookLogEntity local = device.db.dao().notebookLog(sheetId);
+        String diskHash = repo.localInkLogHash(sheetId);
+
+        NotebookPaper remotePaper = NotebookPaper.empty(PAGE);
+        TestInk.appendCovering(remotePaper, TestInk.stroke(500f, 60f, 24), ready.id);
+        byte[] remoteBytes = remotePaper.bytes();
+        NotebookLogEntity remote = local.copy();
+        remote.inkHash = InkFileStore.sha256(new byte[] {7, 7, 7});
+        remote.inkBytes = remoteBytes.length;
+        remote.updatedAt = local.updatedAt + 5_000;
+        remote.rev = Math.max(1, local.rev) + 10;
+
+        // Inline body and streamed blob take the same single check.
+        for (boolean inline : new boolean[] {true, false}) {
+            SyncStore.PullPage pull = new SyncStore.PullPage();
+            pull.logs.add(remote);
+            if (inline) {
+                pull.blobs.put(remote.inkHash, remoteBytes);
+            }
+            pull.cursor = remote.rev;
+            try {
+                repo.applyPull(pull, hash -> remoteBytes);
+                org.junit.Assert.fail("a log whose bytes do not hash to its name must not land");
+            } catch (java.io.IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("blob hash mismatch for "));
+            }
+            assertEquals(local.inkHash, device.db.dao().notebookLog(sheetId).inkHash);
+            assertEquals(local.rev, device.db.dao().notebookLog(sheetId).rev);
+            assertEquals(diskHash, repo.localInkLogHash(sheetId));
+        }
+    }
 }

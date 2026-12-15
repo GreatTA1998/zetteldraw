@@ -28,15 +28,12 @@ public final class SyncClient {
     private static final int BLOB_PUT_ATTEMPTS = 3;
 
     private final SyncConfig config;
-    /** Local Room / shared contract version. */
+    /** Local Room / shared contract version. Also the only dialect this client speaks. */
     private final int roomSchema;
-    /** Dialect sent on the wire after {@link #negotiateSchema()}. */
-    private int wireSchema;
 
     public SyncClient(SyncConfig config, int schemaVersion) {
         this.config = config;
         this.roomSchema = schemaVersion;
-        this.wireSchema = schemaVersion;
     }
 
     /** Room schema this build was compiled for. */
@@ -44,37 +41,20 @@ public final class SyncClient {
         return roomSchema;
     }
 
-    /** Schema advertised on sync requests (may be negotiated down). */
+    /** Schema advertised on sync requests. Always this app's schema. */
     public int wireSchema() {
-        return wireSchema;
+        return roomSchema;
     }
 
     /**
-     * Probe {@code /healthz} and set the wire dialect. Throws
-     * {@link SchemaMismatch} only when {@link SyncSchemaCompat} rejects the gap.
+     * Probe {@code /healthz}. Throws {@link SchemaMismatch} unless the server
+     * speaks this app's schema. The Room-5-to-server-4 shim left with Fly.
      */
     public void negotiateSchema() throws IOException {
-        adoptWire(fetchServerSchema(), "healthz");
-    }
-
-    /**
-     * Set {@link #wireSchema} from a known server dialect. Throws
-     * {@link SchemaMismatch} when {@link SyncSchemaCompat} rejects the gap.
-     *
-     * @return true when the wire dialect changed (caller may retry a 409)
-     */
-    boolean adoptWire(int server, String via) throws SchemaMismatch {
-        if (!SyncSchemaCompat.canSyncWith(roomSchema, server)) {
+        int server = fetchServerSchema();
+        if (server != roomSchema) {
             throw new SchemaMismatch(server);
         }
-        int wire = SyncSchemaCompat.wireSchema(roomSchema, server);
-        if (wire == wireSchema) {
-            return false;
-        }
-        wireSchema = wire;
-        LaunchLog.mark("sync wire schema " + roomSchema + " → " + wire
-                + " (server " + server + " via " + via + ")");
-        return true;
     }
 
     /** Unauthenticated health probe — returns deployed {@code schema_version}. */
@@ -274,12 +254,8 @@ public final class SyncClient {
                 String text = readChecked(conn, code);
                 throw new IOException("GET /sync/blob/" + hash + " -> " + code + ": " + text);
             }
-            byte[] bytes = readBytes(conn.getInputStream());
-            String actual = InkFileStore.sha256(bytes);
-            if (!actual.equals(hash)) {
-                throw new IOException("downloaded blob hash mismatch for " + hash);
-            }
-            return bytes;
+            // Unverified here: applyPull replays it, then checks the hash once with the paper's digest.
+            return readBytes(conn.getInputStream());
         } finally {
             conn.disconnect();
         }
@@ -389,75 +365,55 @@ public final class SyncClient {
     }
 
     private JSONObject request(String method, String path, byte[] body) throws IOException {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            HttpURLConnection conn = open(method, path, READ_TIMEOUT_MS);
-            try {
-                conn.setRequestProperty("Accept", "application/json");
-                if (body != null) {
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setFixedLengthStreamingMode(body.length);
-                    try (OutputStream out = conn.getOutputStream()) {
-                        out.write(body);
-                    }
-                }
-                int code = conn.getResponseCode();
-                String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
-                // Deployed sync may still be 4 while Room is 5: adopt wire and retry once.
-                if (code == 409 && attempt == 0 && adoptWireFrom409(text)) {
-                    continue;
-                }
-                throwIfAuthOrSchema(code, text);
-                if (code < 200 || code >= 300) {
-                    String err = "";
-                    String message = "";
-                    java.util.ArrayList<String> missing = new java.util.ArrayList<>();
-                    try {
-                        JSONObject errBody = new JSONObject(text);
-                        err = errBody.optString("error", "");
-                        message = errBody.optString("message", "");
-                        org.json.JSONArray arr = errBody.optJSONArray("missing_hashes");
-                        if (arr != null) {
-                            for (int i = 0; i < arr.length(); i++) {
-                                String h = arr.optString(i, "");
-                                if (!h.isEmpty()) missing.add(h);
-                            }
-                        }
-                    } catch (JSONException ignored) {
-                    }
-                    if ("missing_blobs".equals(err) || !missing.isEmpty()
-                            || message.contains("Held ink not in cloud yet")
-                            || message.contains("ink file(s) still missing")) {
-                        throw new MissingBlobs(message.isEmpty() ? text : message, missing);
-                    }
-                    if (!message.isEmpty()) {
-                        throw new IOException(message);
-                    }
-                    throw new IOException(method + " " + path + " -> " + code + ": " + text);
-                }
-                try {
-                    return new JSONObject(text);
-                } catch (JSONException e) {
-                    throw new IOException("bad JSON from server", e);
-                }
-            } finally {
-                conn.disconnect();
-            }
-        }
-        throw new IOException(method + " " + path + " failed");
-    }
-
-    /** 409 body → adopt compatible wire dialect; false = hard {@link SchemaMismatch}. */
-    private boolean adoptWireFrom409(String text) throws SchemaMismatch {
-        int server = -1;
+        HttpURLConnection conn = open(method, path, READ_TIMEOUT_MS);
         try {
-            server = new JSONObject(text == null ? "" : text).optInt("server_schema", -1);
-        } catch (JSONException ignored) {
+            conn.setRequestProperty("Accept", "application/json");
+            if (body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setFixedLengthStreamingMode(body.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body);
+                }
+            }
+            int code = conn.getResponseCode();
+            String text = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            throwIfAuthOrSchema(code, text);
+            if (code < 200 || code >= 300) {
+                String err = "";
+                String message = "";
+                java.util.ArrayList<String> missing = new java.util.ArrayList<>();
+                try {
+                    JSONObject errBody = new JSONObject(text);
+                    err = errBody.optString("error", "");
+                    message = errBody.optString("message", "");
+                    org.json.JSONArray arr = errBody.optJSONArray("missing_hashes");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            String h = arr.optString(i, "");
+                            if (!h.isEmpty()) missing.add(h);
+                        }
+                    }
+                } catch (JSONException ignored) {
+                }
+                if ("missing_blobs".equals(err) || !missing.isEmpty()
+                        || message.contains("Held ink not in cloud yet")
+                        || message.contains("ink file(s) still missing")) {
+                    throw new MissingBlobs(message.isEmpty() ? text : message, missing);
+                }
+                if (!message.isEmpty()) {
+                    throw new IOException(message);
+                }
+                throw new IOException(method + " " + path + " -> " + code + ": " + text);
+            }
+            try {
+                return new JSONObject(text);
+            } catch (JSONException e) {
+                throw new IOException("bad JSON from server", e);
+            }
+        } finally {
+            conn.disconnect();
         }
-        if (server < 1) {
-            return false;
-        }
-        return adoptWire(server, "409");
     }
 
     /** One bearer + schema connection spine for JSON and blob transport. */
@@ -467,7 +423,7 @@ public final class SyncClient {
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(readTimeoutMs);
         conn.setRequestProperty("Authorization", "Bearer " + config.bearerToken());
-        conn.setRequestProperty(SyncProtocol.SCHEMA_HEADER, String.valueOf(wireSchema));
+        conn.setRequestProperty(SyncProtocol.SCHEMA_HEADER, String.valueOf(roomSchema));
         return conn;
     }
 

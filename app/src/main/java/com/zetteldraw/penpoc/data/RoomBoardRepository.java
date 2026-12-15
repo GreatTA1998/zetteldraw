@@ -1093,7 +1093,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         batch.queuedAt.put(entry.entity + ":" + entry.id, entry.queuedAt);
     }
 
-    /** A pulled log's verified body, or null when it has none or its {@code .zdl} already holds it. */
+    /** A pulled log's unverified body (applyPull checks its hash after replay), or null when it has none or its {@code .zdl} already holds it. */
     private byte[] pulledBody(PullPage page, NotebookLogEntity remote, Blobs blobs) throws IOException {
         if (remote.inkHash == null || remote.deletedAt != null) {
             return null;
@@ -1105,7 +1105,7 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             }
             bytes = blobs.get(remote.inkHash);
         }
-        if (bytes == null || !InkFileStore.sha256(bytes).equals(remote.inkHash)) {
+        if (bytes == null) {
             throw new IOException("bad ink log for " + remote.id);
         }
         return bytes;
@@ -1343,7 +1343,9 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
             byte[] bytes = pulledBody(page, remote, blobs);
             HashMap<String, InkSheetStore.StagedLog> one = new HashMap<>(1);
             if (bytes != null) {
-                one.put(remote.id, new InkSheetStore.StagedLog(bytes, NotebookPaper.replay(bytes)));
+                NotebookPaper paper = NotebookPaper.replay(bytes);
+                if (!paper.acceptsHash(bytes, remote.inkHash)) throw new IOException("blob hash mismatch for " + remote.inkHash);
+                one.put(remote.id, new InkSheetStore.StagedLog(bytes, paper));
             }
             PullPage single = new PullPage();
             single.logs.add(remote);

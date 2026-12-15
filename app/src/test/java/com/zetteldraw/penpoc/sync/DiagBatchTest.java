@@ -9,17 +9,17 @@ public class DiagBatchTest {
     @Test
     public void cursorSkipsAlreadySentPrefix() {
         String all = "a\nb\nc\n";
-        String first = DiagBatch.next(all, 0);
+        String first = DiagnosticsUploader.next(all, 0);
         assertEquals(all, first);
-        assertEquals("", DiagBatch.next(all, first.length()));
+        assertEquals("", DiagnosticsUploader.next(all, first.length()));
         String grown = all + "d\n";
-        assertEquals("d\n", DiagBatch.next(grown, first.length()));
+        assertEquals("d\n", DiagnosticsUploader.next(grown, first.length()));
     }
 
     @Test
     public void trimmedLogResetsCursorAndResends() {
-        assertEquals(0, DiagBatch.clamp("kept\n", 40));
-        assertEquals("kept\n", DiagBatch.next("kept\n", 40));
+        assertEquals(0, DiagnosticsUploader.clamp("kept\n", 40));
+        assertEquals("kept\n", DiagnosticsUploader.next("kept\n", 40));
     }
 
     @Test
@@ -28,10 +28,10 @@ public class DiagBatchTest {
         for (int i = 0; i < 8000; i++) {
             all.append("line-").append(i).append('\n');
         }
-        String first = DiagBatch.next(all.toString(), 0);
-        assertTrue(first.length() <= DiagBatch.MAX_CHARS);
+        String first = DiagnosticsUploader.next(all.toString(), 0);
+        assertTrue(first.length() <= DiagnosticsUploader.MAX_CHARS);
         assertTrue(first.endsWith("\n"));
-        String rest = DiagBatch.next(all.toString(), first.length());
+        String rest = DiagnosticsUploader.next(all.toString(), first.length());
         assertTrue(rest.length() > 0);
     }
 }

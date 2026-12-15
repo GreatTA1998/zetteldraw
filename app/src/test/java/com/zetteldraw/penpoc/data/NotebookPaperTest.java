@@ -2,6 +2,7 @@ package com.zetteldraw.penpoc.data;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -440,5 +441,36 @@ public class NotebookPaperTest {
         assertEquals(1, healed.strokes().size());
         assertEquals("keep-me", healed.strokes().get(0).id);
         assertTrue(healed.bytes().length <= base.length);
+    }
+
+    @Test
+    public void paperDigestIsTheLogIdentity() throws Exception {
+        NotebookPaper source = NotebookPaper.empty(800);
+        TestInk.appendCovering(source, line("a", 40f, 10f, 90f), "p0");
+        byte[] bytes = source.bytes();
+        String hash = InkFileStore.sha256(bytes);
+
+        // Whole log: replay keeps the caller's array, so the paper's digest is the check.
+        NotebookPaper whole = NotebookPaper.replay(bytes);
+        assertTrue(whole.acceptsHash(bytes, hash));
+        assertFalse(whole.acceptsHash(bytes, InkFileStore.sha256(new byte[] {1})));
+        assertEquals(hash, whole.logSha256());
+        whole.releaseLog(bytes.length);
+        assertEquals("released prefix keeps the identity", hash, whole.logSha256());
+        assertTrue(whole.logIs(bytes.length, hash));
+
+        // An append moves the digest by the new record only.
+        NotebookPaper grown = NotebookPaper.replay(bytes);
+        assertTrue(grown.acceptsHash(bytes, hash));
+        TestInk.appendCovering(grown, line("b", 60f, 10f, 90f), "p0");
+        assertEquals(InkFileStore.sha256(grown.bytes()), grown.logSha256());
+
+        // Torn tail: the paper heals to a shorter copy, but the bytes to be written are what is hashed.
+        byte[] torn = Arrays.copyOf(bytes, bytes.length + 3);
+        String tornHash = InkFileStore.sha256(torn);
+        NotebookPaper healed = NotebookPaper.replay(torn);
+        assertTrue(healed.acceptsHash(torn, tornHash));
+        assertFalse(healed.acceptsHash(torn, hash));
+        assertEquals("healed paper names its own prefix", hash, healed.logSha256());
     }
 }
