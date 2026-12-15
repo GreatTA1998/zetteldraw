@@ -91,7 +91,7 @@ public class PageSpaceTest {
         Board page = ZettelData.repository(ApplicationProvider.getApplicationContext())
                 .scratchpadPages().get(0);
 
-        View slot = (View) CanvasActivitySmokeTest.pageLabelViews(root).get(0).getParent();
+        View slot = (View) CanvasActivitySmokeTest.pageLabelViews(root).get(0).getParent().getParent().getParent();
         assertEquals("the page chrome shrinks with the ink",
                 Math.round(1521 * 0.5f), slot.getLayoutParams().height);
         ink.addStroke(points(100f, 200f));

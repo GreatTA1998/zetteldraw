@@ -142,9 +142,6 @@ public final class CanvasActivity extends Activity {
      * {@link #modeBar} Confirm/Cancel — real delete holds one Undo payload.
      */
     private LinearLayout deleteUndoBar;
-    /** The page (index into {@link #slots}) the bottom action bar serves; -1 = bar hidden. Its only state. */
-    private int stickyShown = -1;
-    private LinearLayout stickyBar;
     private TextView deleteUndoText;
     private Button deleteUndoButton;
     /** Timeout / dismiss commits the deferred tear (does not undo). */
@@ -432,12 +429,6 @@ public final class CanvasActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT));
         drawingArea.addView(scroller, matchMatch());
-        stickyBar = buildStickyBar();
-        FrameLayout.LayoutParams stickyLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.END);
-        stickyLp.setMargins(0, 0, dp(10), dp(12));
-        drawingArea.addView(stickyBar, stickyLp);
 
         drawingArea.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> onDrawingAreaLaidOut());
 
@@ -1782,7 +1773,6 @@ public final class CanvasActivity extends Activity {
         if (!modeActive()) {
             modeBar.setVisibility(View.GONE);
             modeConfirm.setVisibility(View.GONE);
-            refreshSticky();
         } else {
             refreshModeBar();
         }
@@ -1944,7 +1934,6 @@ public final class CanvasActivity extends Activity {
     }
 
     private void refreshModeBar() {
-        refreshSticky(); // every scroll, layout and mode change already lands here
         if (modeBar.getVisibility() != View.VISIBLE) {
             return;
         }
@@ -2123,12 +2112,12 @@ public final class CanvasActivity extends Activity {
     }
 
     /** Wipe and Delete: real tear, no confirm, one Undo chip. */
-    private void showPageMenu(PageSlot slot, View anchor) {
+    private void showPageMenu(PageSlot slot) {
         LinearLayout menu = panel();
         menu.setMinimumWidth(dp(200));
         addPanelButton(menu, getString(R.string.wipe), () -> wipe(slot));
         addPanelButton(menu, getString(R.string.delete_page), () -> deletePage(slot));
-        showOverlay(menu, pageAnchoredLp(anchor, menu), drawingArea);
+        showOverlay(menu, pageAnchoredLp(slot.moreButton, menu), drawingArea);
     }
 
     /**
@@ -2273,52 +2262,6 @@ public final class CanvasActivity extends Activity {
      * In-window Move destination picker (not snackbar+nav). Appends the page
      * as newest in the chosen notebook. Uses the shared hierarchy menu.
      */
-    /**
-     * Index of the page whose action row ends below the viewport while the page is
-     * on screen, else -1. Slots tile the column, so only the slot holding the
-     * viewport's bottom edge can qualify; it needs {@code chromeH} of itself showing.
-     */
-    static int stickyIndex(int scrollY, int viewportH, int[] slotTops, int chromeH) {
-        int bottom = scrollY + viewportH;
-        for (int i = 0; i + 1 < slotTops.length; i++) {
-            if (slotTops[i + 1] > bottom) {
-                return slotTops[i] + chromeH < bottom ? i : -1;
-            }
-        }
-        return -1;
-    }
-
-    /** Pure function of scroll, slots and mode; the view is touched only when the answer changes. */
-    private void refreshSticky() {
-        boolean idle = !modeActive() && pendingScrollY < 0;
-        int want = idle ? stickyIndex(scroller.getScrollY(), scroller.getHeight(), slotTops, dp(48)) : -1;
-        if (want == stickyShown) {
-            return;
-        }
-        stickyShown = want;
-        stickyBar.setVisibility(want < 0 ? View.GONE : View.VISIBLE);
-        updateExcludeRects();
-    }
-
-    /** Link / Reorder / Share / Move / ⋮ for the page whose own row is cut off. The slot is read at tap time. */
-    private LinearLayout buildStickyBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setBackground(inkBox(6, 1));
-        bar.setVisibility(View.GONE);
-        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateExcludeRects());
-        stickyButton(bar, R.string.link, 14, v -> startMode(slots.get(stickyShown), false));
-        stickyButton(bar, R.string.reorder, 14, v -> startMode(slots.get(stickyShown), true));
-        stickyButton(bar, R.string.share_page, 14, v -> sharePage(slots.get(stickyShown)));
-        stickyButton(bar, R.string.move, 14, v -> showMoveMenu(slots.get(stickyShown)));
-        stickyButton(bar, R.string.notebook_options, 20, v -> showPageMenu(slots.get(stickyShown), bar));
-        return bar;
-    }
-
-    private void stickyButton(LinearLayout bar, int label, int sp, View.OnClickListener tap) {
-        Button button = tinyButton(getString(label), sp);
-        onTap(button, tap);
-        bar.addView(button, wrap());
-    }
 
     private void showMoveMenu(PageSlot slot) {
         if (editsBlocked()) {
@@ -3470,8 +3413,6 @@ public final class CanvasActivity extends Activity {
         shownGeneration = loadGeneration;
         currentPages = java.util.Collections.emptyList();
         slots.clear();
-        slotTops = new int[]{0};
-        refreshSticky();
         pageColumn.removeAllViews();
         if (createPageButton.getParent() instanceof ViewGroup) {
             ((ViewGroup) createPageButton.getParent()).removeView(createPageButton);
@@ -4037,7 +3978,6 @@ public final class CanvasActivity extends Activity {
         addExclude(rects, lassoMenu, MOVE_EXCLUDE_PAD_PX, origin, loc);
         // + Create block: same hole as Link/Move so stylus taps click, not raw dots.
         addExclude(rects, createPageButton, MOVE_EXCLUDE_PAD_PX, origin, loc);
-        addExclude(rects, stickyBar, MOVE_EXCLUDE_PAD_PX, origin, loc);
         int top = scroller.getScrollY();
         int bottom = top + scroller.getHeight();
         int first = indexAt(top);
@@ -4114,7 +4054,6 @@ public final class CanvasActivity extends Activity {
         /** 1-based page index; snackbars use this alone, chrome shows {@code index/total}. */
         int index;
         final TextView number;
-        final LinearLayout actions;
         final Button linkButton;
         final Button reorderButton;
         final Button shareButton;
@@ -4130,14 +4069,6 @@ public final class CanvasActivity extends Activity {
             number.setTextColor(Color.rgb(0x55, 0x55, 0x55));
             number.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             setIndex(index, total);
-            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT);
-            labelLp.gravity = Gravity.TOP | Gravity.START;
-            labelLp.leftMargin = dp(10);
-            labelLp.topMargin = dp(6);
-            addView(number, labelLp);
-
             linkButton = tinyButton(getString(R.string.link), 14);
             reorderButton = tinyButton(getString(R.string.reorder), 14);
             shareButton = tinyButton(getString(R.string.share_page), 14);
@@ -4155,73 +4086,50 @@ public final class CanvasActivity extends Activity {
             onTap(reorderButton, v -> startMode(this, true));
             onTap(shareButton, v -> sharePage(this));
             onTap(moveButton, v -> showMoveMenu(this));
-            onTap(moreButton, v -> showPageMenu(this, moreButton));
+            onTap(moreButton, v -> showPageMenu(this));
 
-            int mark = page.paper() != null ? dp(2) : pageGap;
-            // Comfortable inset from dashed edge / page rim (hit pad stays 0).
-            int chromeBottom = (page.paper() != null ? 0 : pageGap) + dp(16);
-            // ⋮ is a Noto Symbols fallback glyph (Roboto has no U+22EE): its dots
-            // run baseline→cap height, so their midline sits higher above the
-            // shared bottom line than a 14sp word's. Lift the words by the
-            // measured difference; ⋮ itself stays put.
-            Rect dots = inkBounds(moreButton);
-            int lift = inkMidlineAboveBottom(moreButton, dots)
-                    - inkMidlineAboveBottom(moveButton, inkBounds(moveButton));
+            // Header row at the top: number · Link · Reorder · Share … Move · ⋮.
+            LinearLayout header = new LinearLayout(context);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams numberLp = wrap();
+            numberLp.leftMargin = dp(10);
+            numberLp.rightMargin = dp(14);
+            header.addView(number, numberLp);
+            header.addView(linkButton, wrap());
+            // Pre-v173 optical gaps used pad+margin; pad is 0 now — put the
+            // same space in margin so interstitial hits stay drawable (lasso).
+            for (Button word : new Button[]{reorderButton, shareButton}) {
+                LinearLayout.LayoutParams lp = wrap();
+                lp.leftMargin = dp(14);
+                header.addView(word, lp);
+            }
+            header.addView(new View(context), new LinearLayout.LayoutParams(0, 0, 1f));
+            header.addView(moveButton, wrap());
+            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+            moreLp.leftMargin = dp(20); // was Move pad 4 + 6 + ⋮ pad 10
+            // The dots' ink sits 22dp from the rim, as on the old bottom row.
+            header.setPadding(0, 0, dp(22) - (dp(40) - inkBounds(moreButton).width()) / 2, 0);
+            header.addView(moreButton, moreLp);
 
-            // Left: references above Link · Reorder · Share.
-            LinearLayout left = new LinearLayout(context);
-            left.setOrientation(LinearLayout.VERTICAL);
+            // Stacked link references sit just below the header, at the left.
+            LinearLayout top = new LinearLayout(context);
+            top.setOrientation(LinearLayout.VERTICAL);
+            top.addView(header, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             LinearLayout lines = new LinearLayout(context);
             lines.setOrientation(LinearLayout.VERTICAL);
             fillLinkLines(lines);
-            left.addView(lines, wrap());
-            LinearLayout leftRow = new LinearLayout(context);
-            leftRow.setOrientation(LinearLayout.HORIZONTAL);
-            leftRow.addView(linkButton, wrap());
-            // Pre-v173 optical gaps used pad+margin; pad is 0 now — put the
-            // same space in margin so interstitial hits stay drawable (lasso).
-            LinearLayout.LayoutParams reorderLp = wrap();
-            reorderLp.leftMargin = dp(14); // was 4+6+4
-            leftRow.addView(reorderButton, reorderLp);
-            LinearLayout.LayoutParams shareLp = wrap();
-            shareLp.leftMargin = dp(14);
-            leftRow.addView(shareButton, shareLp);
-            left.addView(leftRow, wrap());
-            FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT);
-            leftLp.gravity = Gravity.BOTTOM | Gravity.START;
-            leftLp.leftMargin = dp(22); // farther from left edge (was 14)
-            leftLp.bottomMargin = chromeBottom + lift;
-            addView(left, leftLp);
-
-            // Right: Move + ⋮. Host is 40dp for finger hit with the glyph on its
-            // bottom; Move is lifted like Link/Reorder so word and dot midlines meet.
-            actions = new LinearLayout(context);
-            actions.setOrientation(LinearLayout.HORIZONTAL);
-            actions.setGravity(Gravity.BOTTOM);
-            actions.setBaselineAligned(false);
-            LinearLayout.LayoutParams moveLp = wrap();
-            moveLp.bottomMargin = lift;
-            actions.addView(moveButton, moveLp);
-            FrameLayout moreHost = new FrameLayout(context);
-            moreHost.addView(moreButton, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams linesLp = wrap();
+            linesLp.leftMargin = dp(22);
+            top.addView(lines, linesLp);
+            FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-            moreLp.leftMargin = dp(20); // was Move pad 4 + 6 + ⋮ pad 10
-            actions.addView(moreHost, moreLp);
-            FrameLayout.LayoutParams actionsLp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT);
-            actionsLp.gravity = Gravity.BOTTOM | Gravity.END;
-            // The dots' ink sits 22dp from the rim, mirroring Link's left inset;
-            // the glyph stays centred in the host so the finger box straddles it.
-            actionsLp.rightMargin = dp(22) - (dp(40) - dots.width()) / 2;
-            actionsLp.bottomMargin = chromeBottom;
-            addView(actions, actionsLp);
+            topLp.topMargin = dp(6);
+            addView(top, topLp);
 
+            int mark = page.paper() != null ? dp(2) : pageGap;
             FrameLayout.LayoutParams dashLp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, mark);
             dashLp.gravity = Gravity.BOTTOM;
@@ -4290,20 +4198,13 @@ public final class CanvasActivity extends Activity {
         button.setGravity(Gravity.CENTER);
     }
 
-    /**
-     * Page ⋮: pad 0, filling its 40dp finger host (the host, not a min size,
-     * is the hit box). Glyph gravity is BOTTOM so the dots sit on the host
-     * bottom; the host extends upward for the tap. Fallback line spacing is
-     * off so the line box ends a Roboto descent below the baseline on every
-     * Android version (13+ would otherwise grow it to the Noto Symbols
-     * descent), which {@link #inkMidlineAboveBottom} relies on.
-     */
+    /** Page ⋮: pad 0, a 40dp finger box, dots centred in the header row. */
     private void chromeMore(Button button) {
         chromeWord(button);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             button.setFallbackLineSpacing(false);
         }
-        button.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        button.setGravity(Gravity.CENTER);
     }
 
     /** Ink bounds of a label's text, relative to its baseline (y grows downward). */
@@ -4312,15 +4213,6 @@ public final class CanvasActivity extends Activity {
         String text = label.getText().toString();
         label.getPaint().getTextBounds(text, 0, text.length(), ink);
         return ink;
-    }
-
-    /**
-     * How far the label's ink midline sits above the view's bottom edge. With
-     * includeFontPadding off the line box ends {@code descent} below the
-     * baseline, and the ink midline is half the text bounds above it.
-     */
-    private static int inkMidlineAboveBottom(TextView label, Rect ink) {
-        return label.getPaint().getFontMetricsInt().descent - (ink.top + ink.bottom) / 2;
     }
 
     private static final class DashedRule extends View {
