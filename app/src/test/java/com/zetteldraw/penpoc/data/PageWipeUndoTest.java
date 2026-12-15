@@ -62,9 +62,9 @@ public class PageWipeUndoTest {
         Board first = drawn(a, 10f);
         Board second = drawn(a, 20f);
         // Cross the dashed mark so wipe cuts the stroke and Undo must put both pieces back.
-        TestInk.appendCovering(first.paper, TestInk.stroke(8f, first.paperOrigin + first.slicePx - 20f, 24));
+        TestInk.appendCovering(first.paper(), TestInk.stroke(8f, first.paperOrigin() + first.slicePx() - 20f, 24));
         a.repo.saveInk(first);
-        NotebookPaper paper = first.paper;
+        NotebookPaper paper = first.paper();
         byte[] logBefore = TestInk.logOf(a, first);
         Set<String> strokeIdsBefore = paper.strokeIdSet();
         List<com.zetteldraw.penpoc.InkRenderer.InkStroke> inkBefore =
@@ -118,7 +118,7 @@ public class PageWipeUndoTest {
         drawn(a, 20f);
         relay(a, b);
         byte[] logBefore = TestInk.logOf(a, first);
-        Set<String> idsBefore = first.paper.strokeIdSet();
+        Set<String> idsBefore = first.paper().strokeIdSet();
 
         assertTrue(a.repo.wipePage(first.id));
         // Remote still has the pre-wipe log. Live holdFlush must refuse to adopt it
@@ -127,8 +127,8 @@ public class PageWipeUndoTest {
         a.ensureReady();
         assertTrue(a.repo.scratchpadPages().get(0).isBlank());
         assertTrue(a.repo.undoPendingDelete());
-        TestInk.assertLog(logBefore, first.paper);
-        assertEquals(idsBefore, first.paper.strokeIdSet());
+        TestInk.assertLog(logBefore, first.paper());
+        assertEquals(idsBefore, first.paper().strokeIdSet());
         assertFalse(a.repo.scratchpadPages().get(0).isBlank());
     }
 

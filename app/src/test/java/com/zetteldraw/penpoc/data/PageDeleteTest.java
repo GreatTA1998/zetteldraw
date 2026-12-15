@@ -67,7 +67,7 @@ public class PageDeleteTest {
         a.tick();
         String firstId = first.id;
         a.repo.deletePage(firstId);
-        assertTrue(a.repo.scratchpadPages().get(0).paper.indexOfSliceId(firstId) < 0);
+        assertTrue(a.repo.scratchpadPages().get(0).paper().indexOfSliceId(firstId) < 0);
         assertEquals(List.of(second.id), inkedIds(a.repo.scratchpadPages()));
         String sheetId = NotebookPaper.sheetId(null);
         // Deferred: tear is in memory only until commit.
@@ -88,7 +88,7 @@ public class PageDeleteTest {
         Board first = drawnScratchpadPage(a, 10f);
         Board second = drawnScratchpadPage(a, 20f);
         String firstId = first.id;
-        NotebookPaper paper = first.paper;
+        NotebookPaper paper = first.paper();
         byte[] logBefore = TestInk.logOf(a, first);
         java.util.Set<String> strokeIdsBefore = paper.strokeIdSet();
         // Drawing already queued a LOG outbox; capture size so Undo must not add more.

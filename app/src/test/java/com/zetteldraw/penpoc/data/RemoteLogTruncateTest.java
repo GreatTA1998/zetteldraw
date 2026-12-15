@@ -55,7 +55,7 @@ public class RemoteLogTruncateTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         for (int i = 0; i < 8; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
         String sheetId = NotebookPaper.sheetId(null);
@@ -141,7 +141,7 @@ public class RemoteLogTruncateTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         for (int i = 0; i < 6; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
         String sheetId = NotebookPaper.sheetId(null);
@@ -254,14 +254,14 @@ public class RemoteLogTruncateTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         for (int i = 0; i < 8; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
         String otherId = repo.createNotebook("safe-notes").id();
         assertTrue(TestSheets.ready(repo, otherId, PAGE));
         Board otherBlank = repo.pages(otherId).get(0);
         for (int i = 0; i < 5; i++) {
-            TestInk.appendCovering(otherBlank.paper, TestInk.stroke(12f, i * PAGE + 30f, 6));
+            TestInk.appendCovering(otherBlank.paper(), TestInk.stroke(12f, i * PAGE + 30f, 6));
         }
         repo.saveInk(otherBlank);
         int otherPages = repo.pages(otherId).size();
@@ -302,7 +302,7 @@ public class RemoteLogTruncateTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         for (int i = 0; i < inkedSlices; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         repo.saveInk(blank);
         int fullCount = repo.scratchpadPages().size();

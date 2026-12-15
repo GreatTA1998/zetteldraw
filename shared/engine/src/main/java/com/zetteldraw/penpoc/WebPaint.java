@@ -27,7 +27,7 @@ public final class WebPaint {
         int strokes = 0;
         int points = 0;
         for (Board page : pages) {
-            for (InkRenderer.InkStroke stroke : paper.touching(page.sliceIndex)) {
+            for (InkRenderer.InkStroke stroke : paper.touching(page.sliceIndex())) {
                 strokes++;
                 points += stroke.pointCount();
             }
@@ -40,7 +40,7 @@ public final class WebPaint {
         int p = 0;
         for (int i = 0; i < pages.size(); i++) {
             strokeAt[i] = s;
-            for (InkRenderer.InkStroke stroke : paper.touching(pages.get(i).sliceIndex)) {
+            for (InkRenderer.InkStroke stroke : paper.touching(pages.get(i).sliceIndex())) {
                 int n = stroke.pointCount();
                 counts[s++] = n;
                 for (int k = 0; k < n; k++, p++) {

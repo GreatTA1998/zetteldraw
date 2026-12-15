@@ -47,7 +47,7 @@ public class ClaimExplicitTest {
         }
         Board blank = device.repo.scratchpadPages().get(0);
         for (int i = 0; i < 12; i++) {
-            TestInk.appendCovering(blank.paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
+            TestInk.appendCovering(blank.paper(), TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
         device.repo.saveInk(blank);
         device.repo.markSynced(device.clock.get());

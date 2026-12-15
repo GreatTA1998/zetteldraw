@@ -73,8 +73,8 @@ public class MoveOpenCrashHealTest {
         assertFalse(pages.isEmpty());
         assertEquals("recoverable page kept", pageId, pages.get(0).id);
         // Clamp to notebook sliceHeight (PAGE), not MAX_SLICE_HEIGHT — 32k still OOMs paint.
-        assertEquals(PAGE, pages.get(0).slicePx);
-        assertTrue("open says it repaired", pages.get(0).paper.healedOnOpen);
+        assertEquals(PAGE, pages.get(0).slicePx());
+        assertTrue("open says it repaired", pages.get(0).paper().healedOnOpen);
         assertEquals("preimage kept", 1, parkedCount());
     }
 
@@ -151,7 +151,7 @@ public class MoveOpenCrashHealTest {
         List<Board> pages = repo.pages(drawer);
         assertEquals(1, pages.size());
         assertEquals(id, pages.get(0).id);
-        assertTrue("open says it repaired", pages.get(0).paper.healedOnOpen);
+        assertTrue("open says it repaired", pages.get(0).paper().healedOnOpen);
         assertEquals("preimage kept", 1, parkedCount());
     }
 
@@ -209,7 +209,7 @@ public class MoveOpenCrashHealTest {
         List<Board> pages = repo.pages(drawer);
         assertTrue(pages.stream().anyMatch(b -> pageId.equals(b.id)));
         for (Board page : pages) {
-            assertTrue(page.slicePx > 0 && page.slicePx <= NotebookPaper.MAX_SLICE_HEIGHT);
+            assertTrue(page.slicePx() > 0 && page.slicePx() <= NotebookPaper.MAX_SLICE_HEIGHT);
         }
     }
 
@@ -267,7 +267,7 @@ public class MoveOpenCrashHealTest {
 
     private Board createInked(String notebookId, String strokeId) {
         Board blank = repo.createPage(notebookId);
-        TestInk.appendCovering(blank.paper, TestInk.stroke(12f, blank.paperOrigin + 40f, 6), blank.id);
+        TestInk.appendCovering(blank.paper(), TestInk.stroke(12f, blank.paperOrigin() + 40f, 6), blank.id);
         // Rename stroke for assert helpers when needed.
         repo.saveInk(blank);
         return blank;

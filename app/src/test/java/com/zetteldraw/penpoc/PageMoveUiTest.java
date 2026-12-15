@@ -62,7 +62,7 @@ public class PageMoveUiTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         openNotebook(root, "book");
-        int height = repo.pages(book.id()).get(0).slicePx;
+        int height = repo.pages(book.id()).get(0).slicePx();
         ink(repo, book.id(), 10f);
         ink(repo, book.id(), height + 10f);
         ink(repo, book.id(), 2f * height + 10f);
@@ -118,7 +118,7 @@ public class PageMoveUiTest {
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
         openNotebook(root, "book");
-        int height = repo.pages(book.id()).get(0).slicePx;
+        int height = repo.pages(book.id()).get(0).slicePx();
         ink(repo, book.id(), 10f);
         ink(repo, book.id(), height + 10f);
         openNotebook(root, "book");
@@ -218,7 +218,7 @@ public class PageMoveUiTest {
     private static void ink(BoardRepository repo, String notebookId, float y) {
         List<Board> pages = repo.pages(notebookId);
         Board page = pages.get(pages.size() - 1);
-        TestInk.appendCovering(page.paper, TestStrokes.stroke(4f, y), page.id);
+        TestInk.appendCovering(page.paper(), TestStrokes.stroke(4f, y), page.id);
         repo.saveInk(page);
     }
 

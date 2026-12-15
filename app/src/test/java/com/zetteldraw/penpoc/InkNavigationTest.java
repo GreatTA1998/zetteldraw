@@ -118,7 +118,7 @@ public class InkNavigationTest {
     @Test
     public void eachReasonToHoldThePenIsReleasedOnItsOwn() {
         PageInkView ink = new PageInkView(context);
-        ink.setPages(Arrays.asList(new Board("a", 1L)), new int[]{1000}, 24);
+        ink.setPages(Arrays.asList(new Board("a")), new int[]{1000}, 24);
         ink.setLive(true);
         idle();
         assertTrue(ink.inkEnabled());
@@ -194,8 +194,8 @@ public class InkNavigationTest {
         NavClicks.openNotebook(root, "Notebook 1");
         idle();
 
-        assertEquals("the stroke belongs to the Scratchpad page it was drawn on", 1, scratch.paper.strokes().size());
-        assertEquals(140f, scratch.paper.strokes().get(0).points.get(0).y, 0f);
+        assertEquals("the stroke belongs to the Scratchpad page it was drawn on", 1, scratch.paper().strokes().size());
+        assertEquals(140f, scratch.paper().strokes().get(0).points.get(0).y, 0f);
         assertEquals("ink does not mint a Create-new-page blank", 1, repo.scratchpadPages().size());
         List<Board> comedyPages = repo.notebookPages(Notebook.NOTEBOOK_1.uuid);
         assertTrue("empty notebook stays empty until Create new page", comedyPages.isEmpty());
@@ -210,7 +210,7 @@ public class InkNavigationTest {
         comedyInk.addStroke(points(120f, 140f));
         idle();
         assertEquals("new strokes go to the notebook now shown", 1,
-                repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0).paper.strokes().size());
+                repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0).paper().strokes().size());
         controller.pause().stop().destroy();
     }
 
@@ -231,11 +231,11 @@ public class InkNavigationTest {
                 repo.createPage(null);
             }
             Board first = repo.scratchpadPages().get(0);
-            assertNotNull(first.paper);
+            assertNotNull(first.paper());
             PageInkView ink = new PageInkView(context);
             ink.setListener(new SavingListener(repo));
             // Second slot is chrome height only — Ready list is still one blank until ink.
-            ink.setPages(Arrays.asList(first, new Board("next", 2L)), new int[]{1000, 1000}, 24);
+            ink.setPages(Arrays.asList(first, new Board("next")), new int[]{1000, 1000}, 24);
             idle();
 
             long started = System.nanoTime();
@@ -248,8 +248,8 @@ public class InkNavigationTest {
             long ms = (System.nanoTime() - started) / 1_000_000;
             assertTrue("the UI never waited for the disk (" + ms + " ms)", ms < 1_000);
 
-            assertEquals(2, first.paper.strokes().size());
-            assertEquals(900f, first.paper.strokes().get(1).points.get(0).y, 0f);
+            assertEquals(2, first.paper().strokes().size());
+            assertEquals(900f, first.paper().strokes().get(1).points.get(0).y, 0f);
 
             disk.release();
             for (int round = 0; round < 4; round++) {
@@ -300,20 +300,19 @@ public class InkNavigationTest {
         assertEquals("40/40", labels.get(39));
         assertTrue(ink.inkEnabled());
         Board firstComedy = repo.notebookPages(Notebook.NOTEBOOK_1.uuid).get(0);
-        int before = firstComedy.paper.strokes().size();
+        int before = firstComedy.paper().strokes().size();
         ink.addStroke(points(120f, 200f));
         idle();
-        assertEquals(before + 1, firstComedy.paper.strokes().size());
+        assertEquals(before + 1, firstComedy.paper().strokes().size());
         // Opening the notebook shows its last inked page, so the surface point lands there.
-        float y = firstComedy.paper.strokes().get(before).points.get(0).y;
-        int slice = firstComedy.paper.sliceIndexAt(y);
-        assertEquals(firstComedy.paper.lastInkedSlice(), slice);
+        float y = firstComedy.paper().strokes().get(before).points.get(0).y;
+        int slice = firstComedy.paper().sliceIndexAt(y);
+        assertEquals(firstComedy.paper().lastInkedSlice(), slice);
         // Scroll may clamp above the last-slice origin when Create new page sits
         // under the list; compact chrome also changes pageHeight vs older tips.
         // Local Y should still land on the visible last-inked page (not slice 0).
-        float localY = y - firstComedy.paper.origin(slice);
-        assertTrue("stroke local Y on last page, was " + localY, localY >= 0f && localY < firstComedy.slicePx + 40f);
-        assertTrue(scratch.strokes.isEmpty());
+        float localY = y - firstComedy.paper().origin(slice);
+        assertTrue("stroke local Y on last page, was " + localY, localY >= 0f && localY < firstComedy.slicePx() + 40f);
         controller.pause().stop().destroy();
     }
 
@@ -323,7 +322,7 @@ public class InkNavigationTest {
         // One flush grows 40 inked slices (was 40×60 BoardEntity saves before Ready-only).
         for (int p = 0; p < 40; p++) {
             com.zetteldraw.penpoc.data.TestInk.appendCovering(
-                    blank.paper,
+                    blank.paper(),
                     com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, p * 800f + 20f),
                     p == 0 ? blank.id : null);
         }
@@ -396,11 +395,8 @@ public class InkNavigationTest {
             if (paper.indexOfSliceId(id) < 0) {
                 paper.appendBlankPage(id);
             }
-            Board board = new Board(id, 1L + i);
-            board.paper = paper;
-            board.sliceIndex = i;
-            board.paperOrigin = paper.origin(i);
-            board.slicePx = paper.heightAt(i);
+            Board board = new Board(id);
+            board.seat(null, paper);
             boards.add(board);
         }
         return boards;

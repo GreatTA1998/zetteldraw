@@ -78,10 +78,10 @@ public class PageReorderTest {
         assertEquals(p3.id, after.get(1).id);
         assertEquals(p2.id, after.get(2).id);
         assertEquals(p4.id, after.get(3).id);
-        assertNotNull(after.get(0).paper.stroke("a"));
-        assertNotNull(after.get(1).paper.stroke("c"));
-        assertNotNull(after.get(2).paper.stroke("b"));
-        assertNotNull(after.get(3).paper.stroke("d"));
+        assertNotNull(after.get(0).paper().stroke("a"));
+        assertNotNull(after.get(1).paper().stroke("c"));
+        assertNotNull(after.get(2).paper().stroke("b"));
+        assertNotNull(after.get(3).paper().stroke("d"));
     }
 
     @Test
@@ -100,8 +100,8 @@ public class PageReorderTest {
         assertEquals(source.id, dest.get(0).id);
         assertEquals(first.id, dest.get(1).id);
         assertEquals(second.id, dest.get(2).id);
-        assertNotNull(dest.get(0).paper.stroke("moved"));
-        assertNotNull(dest.get(1).paper.stroke("stay"));
+        assertNotNull(dest.get(0).paper().stroke("moved"));
+        assertNotNull(dest.get(1).paper().stroke("stay"));
     }
 
     @Test
@@ -127,12 +127,12 @@ public class PageReorderTest {
         Board blank = repo.createPage(notebook);
         String adopted = blank.id;
         for (int i = 0; i < DENSE_STROKES; i++) {
-            TestInk.appendCovering(blank.paper, denseStroke("s" + i, 20f + (i % 50), 30f + (i % 20) * 35f),
+            TestInk.appendCovering(blank.paper(), denseStroke("s" + i, 20f + (i % 50), 30f + (i % 20) * 35f),
                     i == 0 ? adopted : null);
         }
         repo.saveInk(blank);
         Board dense = repo.pages(notebook).get(0);
-        assertEquals(DENSE_STROKES, dense.paper.touching(0).size());
+        assertEquals(DENSE_STROKES, dense.paper().touching(0).size());
 
         long started = System.nanoTime();
         repo.placePageBefore(dense.id, anchor.id);
@@ -141,7 +141,7 @@ public class PageReorderTest {
 
         List<Board> dest = repo.pages(other);
         assertEquals(dense.id, dest.get(0).id);
-        assertEquals(DENSE_STROKES, dest.get(0).paper.touching(0).size());
+        assertEquals(DENSE_STROKES, dest.get(0).paper().touching(0).size());
         NotebookPaper replayed = NotebookPaper.replay(TestInk.logOf(device, dest.get(0)));
         assertTrue(replayed.containsInk(0));
     }
@@ -151,7 +151,7 @@ public class PageReorderTest {
         Board only = inkNearBottom(notebook, "solo");
         assertFalse(repo.placePageBefore(only.id, only.id));
         assertEquals(only.id, repo.pages(notebook).get(0).id);
-        assertNotNull(repo.pages(notebook).get(0).paper.stroke("solo"));
+        assertNotNull(repo.pages(notebook).get(0).paper().stroke("solo"));
     }
 
     /** Create-new-page blanks are real slices — place/move do not require ink. */
@@ -174,13 +174,13 @@ public class PageReorderTest {
         Board blank = repo.createPage(notebook);
         String adopted = blank.id;
         for (int i = 0; i < DENSE_STROKES; i++) {
-            TestInk.appendCovering(blank.paper, denseStroke("s" + i, 20f + (i % 50), 30f + (i % 20) * 35f),
+            TestInk.appendCovering(blank.paper(), denseStroke("s" + i, 20f + (i % 50), 30f + (i % 20) * 35f),
                     i == 0 ? adopted : null);
         }
         repo.saveInk(blank);
         Board second = inkNearBottom(notebook, "anchor");
         Board dense = repo.pages(notebook).get(0);
-        assertEquals(DENSE_STROKES, dense.paper.touching(0).size());
+        assertEquals(DENSE_STROKES, dense.paper().touching(0).size());
 
         // Append after second.
         assertTrue(repo.placePageBefore(dense.id, null, notebook));
@@ -188,8 +188,8 @@ public class PageReorderTest {
         List<Board> pages = repo.pages(notebook);
         assertEquals(second.id, pages.get(0).id);
         assertEquals(dense.id, pages.get(1).id);
-        assertEquals(DENSE_STROKES, pages.get(1).paper.touching(1).size());
-        assertEquals(DENSE_STROKES + 1, pages.get(1).paper.strokes().size());
+        assertEquals(DENSE_STROKES, pages.get(1).paper().touching(1).size());
+        assertEquals(DENSE_STROKES + 1, pages.get(1).paper().strokes().size());
         NotebookPaper replayed = NotebookPaper.replay(TestInk.logOf(device, pages.get(1)));
         assertEquals(DENSE_STROKES + 1, replayed.strokes().size());
         assertTrue(replayed.containsInk(1));
@@ -216,7 +216,7 @@ public class PageReorderTest {
     private Board inkNearBottom(String notebookId, String strokeId) {
         Board blank = repo.createPage(notebookId);
         assertTrue(blank.isBlank());
-        TestInk.appendCovering(blank.paper, nearBottom(strokeId, blank.paperOrigin), blank.id);
+        TestInk.appendCovering(blank.paper(), nearBottom(strokeId, blank.paperOrigin()), blank.id);
         repo.saveInk(blank);
         List<Board> after = repo.pages(notebookId);
         Board inked = after.get(after.size() - 1);

@@ -135,7 +135,7 @@ public class NestedNotebooksTest {
         idleForPaint();
         relayout(root);
         assertNotNull(find(root, "1/" + repo.pages(dating.id()).size()));
-        TestInk.appendCovering(repo.pages(dating.id()).get(0).paper, TestStrokes.stroke(11f, 20f));
+        TestInk.appendCovering(repo.pages(dating.id()).get(0).paper(), TestStrokes.stroke(11f, 20f));
         repo.saveInk(repo.pages(dating.id()).get(0));
 
         NavClicks.openNotebook(root, "stacey");
@@ -149,7 +149,7 @@ public class NestedNotebooksTest {
         assertEquals("stacey", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
         assertTrue(byDescription(root, "Switch notebook").get(0).isSelected());
         assertNull("Dating is not on the compact bar while Stacey is open", find(root, "dating"));
-        TestInk.appendCovering(repo.pages(stacey.id()).get(0).paper, TestStrokes.stroke(99f, 20f));
+        TestInk.appendCovering(repo.pages(stacey.id()).get(0).paper(), TestStrokes.stroke(99f, 20f));
         repo.saveInk(repo.pages(stacey.id()).get(0));
         assertNotEquals(NotebookPaper.sheetId(dating.id()), NotebookPaper.sheetId(stacey.id()));
 
@@ -166,8 +166,8 @@ public class NestedNotebooksTest {
         relayout(root);
         assertEquals("stacey", ((TextView) byDescription(root, "Switch notebook").get(0)).getText().toString());
         assertNull(find(root, "dating"));
-        assertEquals(99f, repo.pages(stacey.id()).get(0).paper.strokes().get(0).points.get(0).x, 0.01f);
-        assertEquals(11f, repo.pages(dating.id()).get(0).paper.strokes().get(0).points.get(0).x, 0.01f);
+        assertEquals(99f, repo.pages(stacey.id()).get(0).paper().strokes().get(0).points.get(0).x, 0.01f);
+        assertEquals(11f, repo.pages(dating.id()).get(0).paper().strokes().get(0).points.get(0).x, 0.01f);
 
         controller.pause().stop().destroy();
     }
@@ -184,7 +184,7 @@ public class NestedNotebooksTest {
         View root = activity.getWindow().getDecorView();
         idle();
         Board first = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(first.paper, TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        TestInk.appendCovering(first.paper(), TestStrokes.stroke(20f, first.paperOrigin() + 20f), first.id);
         repo.saveInk(first);
         String sourceId = repo.scratchpadPages().get(0).id;
         // Already on Scratchpad — re-tap would open the hierarchy menu, not reload.
@@ -210,7 +210,7 @@ public class NestedNotebooksTest {
         assertEquals(sourceId, moved.id);
         assertFalse(moved.isBlank());
         boolean found = false;
-        for (com.zetteldraw.penpoc.InkRenderer.InkStroke stroke : moved.paper.strokes()) {
+        for (com.zetteldraw.penpoc.InkRenderer.InkStroke stroke : moved.paper().strokes()) {
             if (stroke.points.get(0).x == 20f) {
                 found = true;
             }
@@ -242,7 +242,7 @@ public class NestedNotebooksTest {
 
         List<Board> pages = repo.pages(notebook.id());
         assertEquals(3, pages.size());
-        assertEquals(2, pages.get(0).paper.lastInkedSlice());
+        assertEquals(2, pages.get(0).paper().lastInkedSlice());
         View scroller = pageScroller(root);
         assertEquals(2 * height, scroller.getScrollY());
         TextView third = find(root, "3/3");
@@ -336,8 +336,8 @@ public class NestedNotebooksTest {
         // the last-ink target is inside ScrollView's range (short h500 viewport).
         assertTrue(repo.ensureSheet(notebook.id(), NotebookPaper.PAGE_WIDTH, 1521));
         Board first = repo.createPage(notebook.id());
-        int height = first.slicePx;
-        TestInk.appendCovering(first.paper, TestStrokes.stroke(12f, 2f * height + 10f), first.id);
+        int height = first.slicePx();
+        TestInk.appendCovering(first.paper(), TestStrokes.stroke(12f, 2f * height + 10f), first.id);
         // Sync flush so the next activity opens the grown paper.
         repo.saveInk(first);
         idle();
@@ -352,12 +352,12 @@ public class NestedNotebooksTest {
         relayout(root);
 
         Board p0 = repo.pages(notebook.id()).get(0);
-        assertEquals(NotebookPaper.PAGE_WIDTH, p0.paper.pageWidth);
+        assertEquals(NotebookPaper.PAGE_WIDTH, p0.paper().pageWidth);
         assertEquals(3, repo.pages(notebook.id()).size());
         java.lang.reflect.Field f = CanvasActivity.class.getDeclaredField("drawingArea");
         f.setAccessible(true);
         View area = (View) f.get(controller.get());
-        float scale = InkViewport.scaleFor(area.getWidth(), p0.paper.pageWidth);
+        float scale = InkViewport.scaleFor(area.getWidth(), p0.paper().pageWidth);
         assertTrue("must shrink on a narrower surface", scale < 1f);
         assertEquals("page-space target scaled to the scroller once",
                 Math.round(2 * height * scale), pageScroller(root).getScrollY());
@@ -382,9 +382,9 @@ public class NestedNotebooksTest {
             relayout(root);
         }
         List<Board> pages = repo.pages(notebookId);
-        int height = pages.get(0).slicePx;
+        int height = pages.get(0).slicePx();
         assertTrue(height > 40);
-        TestInk.appendCovering(pages.get(0).paper, TestStrokes.stroke(12f, 2f * height + 10f), pages.get(0).id);
+        TestInk.appendCovering(pages.get(0).paper(), TestStrokes.stroke(12f, 2f * height + 10f), pages.get(0).id);
         repo.saveInk(pages.get(0));
         probe.pause().stop().destroy();
         app.getSharedPreferences("canvas", Context.MODE_PRIVATE)
@@ -463,11 +463,8 @@ public class NestedNotebooksTest {
         List<Board> pages = new ArrayList<>();
         int[] heights = new int[paper.sliceCount()];
         for (int i = 0; i < paper.sliceCount(); i++) {
-            Board page = new Board(paper.sliceId(i), 1L);
-            page.paper = paper;
-            page.sliceIndex = i;
-            page.paperOrigin = paper.origin(i);
-            page.slicePx = height;
+            Board page = new Board(paper.sliceId(i));
+            page.seat(null, paper);
             pages.add(page);
             heights[i] = height;
         }

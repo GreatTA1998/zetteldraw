@@ -93,8 +93,8 @@ public class ClosedNotebookMoveTest {
     @Test
     public void inkOnTheLastPageEdgeStaysThereOnBothMovePaths() throws Exception {
         Board edge = drawn(dest, 10f);
-        float end = edge.paperOrigin + edge.slicePx - 0.005f;
-        edge.paper.appendStroke(TestInk.stroke(10f, end - 22f, 12));
+        float end = edge.paperOrigin() + edge.slicePx() - 0.005f;
+        edge.paper().appendStroke(TestInk.stroke(10f, end - 22f, 12));
         repo.saveInk(edge);
         Board moving = drawn(null, 40f);
         NotebookPaper expectedDest = NotebookPaper.replay(log(dest));
@@ -118,7 +118,7 @@ public class ClosedNotebookMoveTest {
         drawn(null, 50f);
         assertTrue(repo.evictSheet(dest));
         assertTrue(repo.evictSheet(null));
-        assertNull(moving.paper);
+        assertNull(moving.paper());
 
         assertTrue(repo.movePageToNotebook(moving.id, dest));
 
@@ -157,7 +157,7 @@ public class ClosedNotebookMoveTest {
         repo.sheetStoreForTest().setSheetFlushHeld(sheetId, false);
         assertTrue(repo.sheetStoreForTest().flushSheetOrFalse(sheetId));
         assertTrue(repo.evictSheet(null));
-        assertNull(page.paper);
+        assertNull(page.paper());
     }
 
     @Test

@@ -56,13 +56,9 @@ public class ReadyFirstPaintTest {
 
         NotebookPaper paper = NotebookPaper.empty(1000);
         paper.appendStroke(TestStrokes.stroke(40f, 60f));
-        Board page = new Board("ready-0", 1L);
-        page.paper = paper;
-        page.sliceIndex = 0;
-        page.paperOrigin = 0f;
-        page.slicePx = 1000;
+        Board page = new Board("ready-0");
+        page.seat(null, paper);
         // Ready clears page.strokes; leave them empty so a sameStrokes finish gate would fail.
-        page.strokes.clear();
 
         PageInkView ink = new PageInkView(context);
         ink.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),

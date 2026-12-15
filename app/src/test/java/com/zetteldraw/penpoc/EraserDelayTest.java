@@ -165,11 +165,8 @@ public class EraserDelayTest {
         if (paper.indexOfSliceId("a") < 0) {
             paper.appendBlankPage("a");
         }
-        Board page = new Board("a", 1L);
-        page.paper = paper;
-        page.sliceIndex = 0;
-        page.paperOrigin = paper.origin(0);
-        page.slicePx = paper.heightAt(0);
+        Board page = new Board("a");
+        page.seat(null, paper);
         return page;
     }
 

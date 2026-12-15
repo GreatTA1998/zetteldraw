@@ -177,11 +177,11 @@ public class UiScaleInkIndependenceTest {
         PageInkView ink = (PageInkView) field(activity, "inkView");
         Board page = ZettelData.repository(app).scratchpadPages().get(0);
         ink.addStroke(points(100f, 200f));
-        TouchPoint stored = page.paper.strokes().get(0).points.get(0);
+        TouchPoint stored = page.paper().strokes().get(0).points.get(0);
         Sample s = new Sample(
-                page.paper.pageWidth,
+                page.paper().pageWidth,
                 area.getWidth(),
-                InkViewport.scaleFor(area.getWidth(), page.paper.pageWidth),
+                InkViewport.scaleFor(area.getWidth(), page.paper().pageWidth),
                 stored.x,
                 stored.y,
                 (Integer) field(activity, "pageGap"));

@@ -98,15 +98,15 @@ public class PageMoveScratchpadToSubNotebookTest {
         // Last-page move leaves earlier only — no soft blank auto-appended.
         assertEquals(1, scratch.size());
         assertEquals(earlier.id, scratch.get(0).id);
-        assertNotNull(scratch.get(0).paper.stroke("keep"));
+        assertNotNull(scratch.get(0).paper().stroke("keep"));
         assertTrue("moved page must leave Scratchpad",
                 scratch.stream().noneMatch(b -> movedId.equals(b.id)));
 
         List<Board> dest = repo.pages(sub);
         assertEquals(movedId, dest.get(0).id);
         assertTrue(dest.get(1).isBlank());
-        assertNotNull("dest must show the drawing", dest.get(0).paper.stroke("elton-drawing"));
-        assertEquals(0, dest.get(0).sliceIndex);
+        assertNotNull("dest must show the drawing", dest.get(0).paper().stroke("elton-drawing"));
+        assertEquals(0, dest.get(0).sliceIndex());
     }
 
     /**
@@ -135,10 +135,10 @@ public class PageMoveScratchpadToSubNotebookTest {
         assertTrue("must NOT misfile onto actions.life parent",
                 repo.pages(actions).stream().noneMatch(b -> movedId.equals(b.id)));
         assertNotNull("parent ink stays on actions.life",
-                find(repo.pages(actions), parentPage.id).paper.stroke("parent-stay"));
+                find(repo.pages(actions), parentPage.id).paper().stroke("parent-stay"));
         List<Board> homePages = repo.pages(home);
         Board landed = find(homePages, movedId);
-        assertNotNull(landed.paper.stroke("second-loss"));
+        assertNotNull(landed.paper().stroke("second-loss"));
     }
 
     @Test
@@ -273,7 +273,7 @@ public class PageMoveScratchpadToSubNotebookTest {
                 repo.pages(null).stream().noneMatch(b -> movedId.equals(b.id)));
         List<Board> dest = repo.pages(top);
         assertEquals(movedId, dest.get(dest.size() - 2).id);
-        assertNotNull(dest.get(dest.size() - 2).paper.stroke("top-level-move"));
+        assertNotNull(dest.get(dest.size() - 2).paper().stroke("top-level-move"));
         assertTrue(dest.get(dest.size() - 1).isBlank());
     }
 
@@ -335,7 +335,7 @@ public class PageMoveScratchpadToSubNotebookTest {
 
     private boolean hasPageWithStroke(String notebookId, String pageId, String strokeId) {
         for (Board page : repo.pages(notebookId)) {
-            if (pageId.equals(page.id) && page.paper != null && page.paper.stroke(strokeId) != null) {
+            if (pageId.equals(page.id) && page.paper() != null && page.paper().stroke(strokeId) != null) {
                 return true;
             }
         }
@@ -345,7 +345,7 @@ public class PageMoveScratchpadToSubNotebookTest {
     private Board inkNearBottom(String notebookId, String strokeId) {
         Board blank = repo.createPage(notebookId);
         assertTrue(blank.isBlank());
-        TestInk.appendCovering(blank.paper, nearBottom(strokeId, blank.paperOrigin), blank.id);
+        TestInk.appendCovering(blank.paper(), nearBottom(strokeId, blank.paperOrigin()), blank.id);
         repo.saveInk(blank);
         List<Board> after = repo.pages(notebookId);
         Board inked = after.get(after.size() - 1);

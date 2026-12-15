@@ -344,11 +344,7 @@ public final class NotebookPaper {
         return sliceIds.get(index);
     }
 
-    /**
-     * Index of the slice with this id, or -1. Prefer this over a cached
-     * {@code Board.sliceIndex}: after delete/reorder that field can point at
-     * a neighbor, and Move would tear the wrong page.
-     */
+    /** Index of the slice with this id, or -1. The only answer to where a page is. */
     public int indexOfSliceId(String id) {
         if (id == null) {
             return -1;

@@ -6,8 +6,7 @@ import androidx.room.Entity;
 import androidx.room.PrimaryKey;
 
 /**
- * One append-only ink log for a notebook. Sits beside {@link BoardEntity}:
- * the old per-page blobs stay. {@code conflictOf != null} is a hidden copy
+ * One append-only ink log for a notebook. {@code conflictOf != null} is a hidden copy
  * of a whole log, never a torn stroke.
  */
 @Entity(tableName = "notebook_logs")

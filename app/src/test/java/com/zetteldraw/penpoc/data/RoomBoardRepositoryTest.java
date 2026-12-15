@@ -124,10 +124,9 @@ public class RoomBoardRepositoryTest {
         Board page = repo.createPage(null);
         assertNotNull(page);
         assertTrue(page.isBlank());
-        assertNotNull(page.paper);
+        assertNotNull(page.paper());
         assertEquals(1, repo.scratchpadPages().size());
         assertSame(page, repo.scratchpadPages().get(0));
-        assertNull("blank pages are not BoardEntity rows", device.db.dao().board(page.id));
     }
 
     @Test
@@ -192,7 +191,7 @@ public class RoomBoardRepositoryTest {
         device.db.dao().deleteOutbox(OutboxEntry.LOG, sheetId);
 
         device.tick();
-        page.paper.translate(List.of(movedId), 25f, 40f);
+        page.paper().translate(List.of(movedId), 25f, 40f);
         repo.saveInk(page);
 
         String hashAfter = device.db.dao().notebookLog(sheetId).inkHash;

@@ -63,7 +63,7 @@ public class MovePageTearTest {
     @Test
     public void movingLastInkedScratchpadPageAppearsAsNewestInDoodles() {
         Board inked = inkNearBottom(null, "mark");
-        assertEquals(0, inked.paper.lastInkedSlice());
+        assertEquals(0, inked.paper().lastInkedSlice());
 
         String pageId = inked.id;
         assertTrue(repo.movePageToNotebook(pageId, doodles));
@@ -75,8 +75,8 @@ public class MovePageTearTest {
         assertFalse(pages.get(0).isBlank());
         assertEquals("placePageBefore spine keeps slice id (links stay valid)",
                 pageId, pages.get(0).id);
-        assertNotNull(pages.get(0).paper.stroke("mark"));
-        assertEquals("open lands on the moved page", 0, pages.get(0).paper.lastInkedSlice());
+        assertNotNull(pages.get(0).paper().stroke("mark"));
+        assertEquals("open lands on the moved page", 0, pages.get(0).paper().lastInkedSlice());
         assertEquals(0, openScrollIndex(pages));
     }
 
@@ -88,7 +88,7 @@ public class MovePageTearTest {
         assertEquals(2, before.size());
         assertEquals(first.id, before.get(0).id);
         assertEquals(second.id, before.get(1).id);
-        assertEquals(1, second.paper.lastInkedSlice());
+        assertEquals(1, second.paper().lastInkedSlice());
 
         repo.movePageToNotebook(second.id, doodles);
 
@@ -96,14 +96,14 @@ public class MovePageTearTest {
         assertEquals(1, scratch.size());
         assertEquals(first.id, scratch.get(0).id);
         assertFalse(scratch.get(0).isBlank());
-        assertNotNull(scratch.get(0).paper.stroke("keep"));
-        assertNull(scratch.get(0).paper.stroke("move"));
+        assertNotNull(scratch.get(0).paper().stroke("keep"));
+        assertNull(scratch.get(0).paper().stroke("move"));
 
         List<Board> pages = repo.pages(doodles);
         assertEquals(1, pages.size());
         assertFalse(pages.get(0).isBlank());
-        assertNotNull(pages.get(0).paper.stroke("move"));
-        assertEquals(0, pages.get(0).paper.lastInkedSlice());
+        assertNotNull(pages.get(0).paper().stroke("move"));
+        assertEquals(0, pages.get(0).paper().lastInkedSlice());
         assertEquals(0, openScrollIndex(pages));
     }
 
@@ -129,14 +129,14 @@ public class MovePageTearTest {
         Board blank = repo.createPage(null);
         String adopted = blank.id;
         for (int i = 0; i < DENSE_STROKES; i++) {
-            TestInk.appendCovering(blank.paper, denseStroke("s" + i, 20f + (i % 50), 30f + (i % 20) * 35f),
+            TestInk.appendCovering(blank.paper(), denseStroke("s" + i, 20f + (i % 50), 30f + (i % 20) * 35f),
                     i == 0 ? adopted : null);
         }
         repo.saveInk(blank);
         List<Board> before = repo.scratchpadPages();
         Board dense = before.get(0);
-        assertEquals(DENSE_STROKES, dense.paper.strokes().size());
-        assertEquals(DENSE_STROKES, dense.paper.touching(0).size());
+        assertEquals(DENSE_STROKES, dense.paper().strokes().size());
+        assertEquals(DENSE_STROKES, dense.paper().touching(0).size());
 
         long started = System.nanoTime();
         repo.movePageToNotebook(dense.id, doodles);
@@ -149,9 +149,9 @@ public class MovePageTearTest {
         List<Board> pages = repo.pages(doodles);
         assertEquals(1, pages.size());
         assertFalse(pages.get(0).isBlank());
-        assertEquals(DENSE_STROKES, pages.get(0).paper.strokes().size());
-        assertEquals(DENSE_STROKES, pages.get(0).paper.touching(0).size());
-        assertEquals(0, pages.get(0).paper.lastInkedSlice());
+        assertEquals(DENSE_STROKES, pages.get(0).paper().strokes().size());
+        assertEquals(DENSE_STROKES, pages.get(0).paper().touching(0).size());
+        assertEquals(0, pages.get(0).paper().lastInkedSlice());
         assertEquals(0, openScrollIndex(pages));
 
         // Survives a flush + reopen the way a crash after Move would.
@@ -164,7 +164,7 @@ public class MovePageTearTest {
     private Board inkNearBottom(String notebookId, String strokeId) {
         Board blank = repo.createPage(notebookId);
         assertTrue(blank.isBlank());
-        TestInk.appendCovering(blank.paper, nearBottom(strokeId, blank.paperOrigin), blank.id);
+        TestInk.appendCovering(blank.paper(), nearBottom(strokeId, blank.paperOrigin()), blank.id);
         repo.saveInk(blank);
         List<Board> after = repo.pages(notebookId);
         Board inked = after.get(after.size() - 1);
@@ -191,10 +191,10 @@ public class MovePageTearTest {
     }
 
     private static int openScrollIndex(List<Board> pages) {
-        if (pages.isEmpty() || pages.get(0).paper == null) {
+        if (pages.isEmpty() || pages.get(0).paper() == null) {
             return 0;
         }
-        int index = pages.get(0).paper.lastInkedSlice();
+        int index = pages.get(0).paper().lastInkedSlice();
         if (index < 0) {
             return 0;
         }

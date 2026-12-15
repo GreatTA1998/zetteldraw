@@ -72,7 +72,7 @@ public class ToolSwitchTest {
 
     @Test
     public void eraserSnapshotLeavesBrushAndRenderOffWithNoEnableAfterThem() {
-        PageInkView ink = show(laidOut(new Board("a", 1L)));
+        PageInkView ink = show(laidOut(new Board("a")));
         settle();
         assertTrue(ink.penOn());
         assertTrue(pen.raw);
@@ -141,7 +141,7 @@ public class ToolSwitchTest {
 
     @Test
     public void penToLassoAppliesEvenWhenThePenStyleIsCachedAndDrawingIsOff() {
-        PageInkView ink = show(laidOut(new Board("a", 1L)));
+        PageInkView ink = show(laidOut(new Board("a")));
         settle();
         assertEquals(TouchHelper.STROKE_STYLE_FOUNTAIN, pen.strokeStyle);
         assertTrue(pen.raw);
@@ -255,7 +255,7 @@ public class ToolSwitchTest {
 
     @Test
     public void sideButtonIsASnapshotChangeAndDoesNotEnableRawDrawing() {
-        PageInkView ink = show(laidOut(new Board("a", 1L)));
+        PageInkView ink = show(laidOut(new Board("a")));
         settle();
         int enable = pen.lastEnable;
         TouchPoint point = points(40f, 40f).get(0);
@@ -552,7 +552,7 @@ public class ToolSwitchTest {
 
     @Test
     public void toolControllerKeepsChromeSyncedWithInkTool() {
-        PageInkView ink = show(laidOut(new Board("a", 1L)));
+        PageInkView ink = show(laidOut(new Board("a")));
         settle();
         final ImageButton[] buttons = new ImageButton[3];
         buttons[0] = new ImageButton(context);
@@ -612,7 +612,7 @@ public class ToolSwitchTest {
                 ? repo.createPage(null)
                 : repo.scratchpadPages().get(0);
         com.zetteldraw.penpoc.data.TestInk.ensureSlice(page);
-        page.paper.appendStroke(TestStrokes.stroke(200f, page.paperOrigin + 200f));
+        page.paper().appendStroke(TestStrokes.stroke(200f, page.paperOrigin() + 200f));
         repo.saveInk(page);
         BoardRepository.NotebookInfo notebook = repo.createNotebook("stay-lasso");
         assertTrue(repo.ensureSheet(notebook.id(), 800));
@@ -707,11 +707,8 @@ public class ToolSwitchTest {
         if (paper.indexOfSliceId("a") < 0) {
             paper.appendBlankPage("a");
         }
-        Board page = new Board("a", 1L);
-        page.paper = paper;
-        page.sliceIndex = 0;
-        page.paperOrigin = paper.origin(0);
-        page.slicePx = paper.heightAt(0);
+        Board page = new Board("a");
+        page.seat(null, paper);
         return page;
     }
 

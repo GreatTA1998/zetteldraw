@@ -62,18 +62,6 @@ public interface ZettelDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void upsertPageLink(PageLinkEntity link);
 
-    // Boards
-
-    @Query("SELECT * FROM boards WHERE id = :id")
-    BoardEntity board(String id);
-
-    /** Everything that should appear in the Documents backup index, including conflict copies. */
-    @Query("SELECT * FROM boards WHERE deleted_at IS NULL ORDER BY notebook_id, position, id")
-    List<BoardEntity> liveBoardsForIndex();
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    void upsertBoard(BoardEntity board);
-
     // Outbox
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

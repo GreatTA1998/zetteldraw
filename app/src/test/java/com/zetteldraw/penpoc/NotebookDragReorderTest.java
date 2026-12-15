@@ -132,7 +132,7 @@ public class NotebookDragReorderTest {
         NavClicks.openNotebook(root, "notes");
         idleForPaint();
         Board page = repo.createPage(notes.id());
-        TestInk.appendCovering(page.paper, TestStrokes.stroke(12f, page.paperOrigin + 12f), page.id);
+        TestInk.appendCovering(page.paper(), TestStrokes.stroke(12f, page.paperOrigin() + 12f), page.id);
         repo.saveInk(page);
         String pageId = page.id;
         // Leave and return so the open sheet shows the new page.
@@ -273,7 +273,7 @@ public class NotebookDragReorderTest {
             repo.createPage(chapter.id());
         }
         Board page = repo.pages(chapter.id()).get(0);
-        TestInk.appendCovering(page.paper, TestStrokes.stroke(33f, page.paperOrigin + 20f), page.id);
+        TestInk.appendCovering(page.paper(), TestStrokes.stroke(33f, page.paperOrigin() + 20f), page.id);
         repo.saveInk(page);
         List<String> pagesBefore = ids(repo.pages(chapter.id()));
 
@@ -286,7 +286,7 @@ public class NotebookDragReorderTest {
         assertEquals("chapter", chip.getText().toString());
         assertTrue(chip.isSelected());
         assertEquals(pagesBefore, ids(repo.pages(chapter.id())));
-        assertEquals(33f, repo.pages(chapter.id()).get(0).paper.strokes().get(0).points.get(0).x, 0.01f);
+        assertEquals(33f, repo.pages(chapter.id()).get(0).paper().strokes().get(0).points.get(0).x, 0.01f);
         controller.pause().stop().destroy();
     }
 

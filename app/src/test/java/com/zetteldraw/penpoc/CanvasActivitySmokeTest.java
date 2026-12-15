@@ -187,10 +187,10 @@ public class CanvasActivitySmokeTest {
             repo.createPage(null);
         }
         Board first = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        TestInk.appendCovering(first.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin() + 20f), first.id);
         repo.saveInk(first);
         Board second = repo.createPage(null);
-        TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
+        TestInk.appendCovering(second.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin() + 40f), second.id);
         repo.saveInk(second);
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
@@ -264,7 +264,7 @@ public class CanvasActivitySmokeTest {
             repo.createPage(null);
         }
         Board first = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        TestInk.appendCovering(first.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin() + 20f), first.id);
         repo.saveInk(first);
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
@@ -300,15 +300,15 @@ public class CanvasActivitySmokeTest {
         for (Notebook other : List.of(Notebook.NOTEBOOK_1, Notebook.NOTEBOOK_2)) {
             assertTrue(repo.ensureSheet(other.uuid, 800));
             Board page = repo.createPage(other.uuid);
-            TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(30f, page.paperOrigin + 30f), page.id);
+            TestInk.appendCovering(page.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(30f, page.paperOrigin() + 30f), page.id);
             repo.saveInk(page);
             repo.invalidateOpenSheet(other.uuid);
         }
         Board first = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        TestInk.appendCovering(first.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin() + 20f), first.id);
         repo.saveInk(first);
         Board second = repo.createPage(null);
-        TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
+        TestInk.appendCovering(second.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin() + 40f), second.id);
         repo.saveInk(second);
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
@@ -410,12 +410,12 @@ public class CanvasActivitySmokeTest {
         idle();
         ink.addStroke(points(300f, 300f));
         idle();
-        assertEquals(2, page.paper.strokes().size());
+        assertEquals(2, page.paper().strokes().size());
         assertEquals("ink does not mint a Create-new-page blank", 1, repo.scratchpadPages().size());
         assertEquals(java.util.Arrays.asList("1/1"), pageLabels(root));
 
         clickDesc(root, "Undo");
-        assertEquals(1, page.paper.strokes().size());
+        assertEquals(1, page.paper().strokes().size());
         clickDesc(root, "Undo");
         assertTrue(page.isBlank());
         assertEquals("undo to blank keeps the Ready slice", 1, repo.scratchpadPages().size());
@@ -424,22 +424,22 @@ public class CanvasActivitySmokeTest {
 
         clickDesc(root, "Redo");
         clickDesc(root, "Redo");
-        assertEquals(2, page.paper.strokes().size());
+        assertEquals(2, page.paper().strokes().size());
         assertEquals("redo does not mint a blank either", 1, repo.scratchpadPages().size());
         assertEquals(java.util.Arrays.asList("1/1"), pageLabels(root));
-        assertEquals(2, repo.scratchpadPages().get(0).paper.strokes().size());
+        assertEquals(2, repo.scratchpadPages().get(0).paper().strokes().size());
 
-        InkRenderer.InkStroke first = page.paper.strokes().get(0);
+        InkRenderer.InkStroke first = page.paper().strokes().get(0);
         clickDesc(root, "Eraser");
         assertTrue(byDescription(root, "Eraser").get(0).isSelected());
         ink.eraseStrokes(points(100f, 100f));
         idle();
-        assertEquals(1, page.paper.strokes().size());
+        assertEquals(1, page.paper().strokes().size());
         clickDesc(root, "Undo");
-        assertEquals(2, page.paper.strokes().size());
-        assertSame("erased stroke comes back", first, page.paper.stroke(first.id));
+        assertEquals(2, page.paper().strokes().size());
+        assertSame("erased stroke comes back", first, page.paper().stroke(first.id));
         clickDesc(root, "Redo");
-        assertEquals(1, page.paper.strokes().size());
+        assertEquals(1, page.paper().strokes().size());
 
         ink.addStroke(points(500f, 500f));
         idle();
@@ -484,10 +484,10 @@ public class CanvasActivitySmokeTest {
         loadScratchpad(root);
 
         Board first = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(first.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin + 20f), first.id);
+        TestInk.appendCovering(first.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(20f, first.paperOrigin() + 20f), first.id);
         repo.saveInk(first);
         Board second = repo.createPage(null);
-        TestInk.appendCovering(second.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin + 40f), second.id);
+        TestInk.appendCovering(second.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(40f, second.paperOrigin() + 40f), second.id);
         repo.saveInk(second);
         // Leave and return: Scratchpad re-tap while active toggles the menu, not a reload.
         NavClicks.openNotebook(root, "Notebook 1");
@@ -549,14 +549,14 @@ public class CanvasActivitySmokeTest {
             repo.createPage(null);
         }
         Board page = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(200f, page.paperOrigin + 200f), page.id);
-        TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(500f, page.paperOrigin + 700f), page.id);
+        TestInk.appendCovering(page.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(200f, page.paperOrigin() + 200f), page.id);
+        TestInk.appendCovering(page.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(500f, page.paperOrigin() + 700f), page.id);
         repo.saveInk(page);
         BoardRepository.NotebookInfo notebook = repo.createNotebook("lasso");
         assertTrue(repo.ensureSheet(notebook.id(), 800));
         repo.movePageToNotebook(page.id, notebook.id());
-        InkRenderer.InkStroke original = page.paper.strokes().get(0);
-        InkRenderer.InkStroke other = page.paper.strokes().get(1);
+        InkRenderer.InkStroke original = page.paper().strokes().get(0);
+        InkRenderer.InkStroke other = page.paper().strokes().get(1);
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
@@ -598,12 +598,12 @@ public class CanvasActivitySmokeTest {
         assertFloatingLassoPill(root, ink);
         assertEquals("stays on Lasso after one move (Notes)", PageInkView.Tool.LASSO, ink.tool());
         assertTrue(byDescription(root, "Lasso").get(0).isSelected());
-        InkRenderer.InkStroke moved = page.paper.stroke(original.id);
+        InkRenderer.InkStroke moved = page.paper().stroke(original.id);
         assertEquals(original.id, moved.id);
         assertEquals(original.points.get(0).x + 100f, moved.points.get(0).x, 0.001f);
         assertEquals(original.points.get(0).y + 80f, moved.points.get(0).y, 0.001f);
-        assertEquals(other.id, page.paper.stroke(other.id).id);
-        assertEquals(other.points.get(0).x, page.paper.stroke(other.id).points.get(0).x, 0.001f);
+        assertEquals(other.id, page.paper().stroke(other.id).id);
+        assertEquals(other.points.get(0).x, page.paper().stroke(other.id).points.get(0).x, 0.001f);
         assertTrue(undo.isEnabled());
 
         // Second drag without re-lassoing (Elton v75 → v76).
@@ -612,7 +612,7 @@ public class CanvasActivitySmokeTest {
         touch(ink, MotionEvent.ACTION_UP, 360f, 315f);
         idle();
         assertTrue(ink.hasSelection());
-        moved = page.paper.stroke(original.id);
+        moved = page.paper().stroke(original.id);
         assertEquals(original.points.get(0).x + 150f, moved.points.get(0).x, 0.001f);
         assertEquals(original.points.get(0).y + 110f, moved.points.get(0).y, 0.001f);
 
@@ -623,22 +623,22 @@ public class CanvasActivitySmokeTest {
 
         clickDesc(root, "Undo");
         // Undo of second move; selection was already dismissed.
-        assertEquals(original.points.get(0).x + 100f, page.paper.stroke(original.id).points.get(0).x, 0.001f);
-        assertEquals(original.points.get(0).y + 80f, page.paper.stroke(original.id).points.get(0).y, 0.001f);
+        assertEquals(original.points.get(0).x + 100f, page.paper().stroke(original.id).points.get(0).x, 0.001f);
+        assertEquals(original.points.get(0).y + 80f, page.paper().stroke(original.id).points.get(0).y, 0.001f);
         assertTrue(undo.isEnabled());
         assertTrue(redo.isEnabled());
         clickDesc(root, "Undo");
-        assertEquals(original.points.get(0).x, page.paper.stroke(original.id).points.get(0).x, 0.001f);
-        assertEquals(original.points.get(0).y, page.paper.stroke(original.id).points.get(0).y, 0.001f);
+        assertEquals(original.points.get(0).x, page.paper().stroke(original.id).points.get(0).x, 0.001f);
+        assertEquals(original.points.get(0).y, page.paper().stroke(original.id).points.get(0).y, 0.001f);
         assertFalse(undo.isEnabled());
         assertTrue(redo.isEnabled());
         assertEquals("undo saves through the repository",
                 original.points.get(0).y,
-                repo.notebookPages(notebook.id()).get(0).paper.stroke(original.id).points.get(0).y, 0.001f);
+                repo.notebookPages(notebook.id()).get(0).paper().stroke(original.id).points.get(0).y, 0.001f);
         clickDesc(root, "Redo");
-        assertEquals(original.points.get(0).x + 100f, page.paper.stroke(original.id).points.get(0).x, 0.001f);
+        assertEquals(original.points.get(0).x + 100f, page.paper().stroke(original.id).points.get(0).x, 0.001f);
         clickDesc(root, "Undo");
-        assertEquals(original.points.get(0).y, page.paper.stroke(original.id).points.get(0).y, 0.001f);
+        assertEquals(original.points.get(0).y, page.paper().stroke(original.id).points.get(0).y, 0.001f);
 
         clickDesc(root, "Lasso");
         ink.finishLasso(outline);
@@ -648,7 +648,7 @@ public class CanvasActivitySmokeTest {
         touch(ink, MotionEvent.ACTION_UP, 20f, 900f);
         idle();
         assertFalse("tap outside cancels", ink.hasSelection());
-        assertEquals(original.points.get(0).y, page.paper.stroke(original.id).points.get(0).y, 0.001f);
+        assertEquals(original.points.get(0).y, page.paper().stroke(original.id).points.get(0).y, 0.001f);
         assertEquals(PageInkView.Tool.LASSO, ink.tool());
 
         controller.pause().stop().destroy();
@@ -663,12 +663,12 @@ public class CanvasActivitySmokeTest {
             repo.createPage(null);
         }
         Board page = repo.scratchpadPages().get(0);
-        TestInk.appendCovering(page.paper, com.zetteldraw.penpoc.data.TestStrokes.stroke(200f, page.paperOrigin + 200f), page.id);
+        TestInk.appendCovering(page.paper(), com.zetteldraw.penpoc.data.TestStrokes.stroke(200f, page.paperOrigin() + 200f), page.id);
         repo.saveInk(page);
         BoardRepository.NotebookInfo notebook = repo.createNotebook("longpress-paste");
         assertTrue(repo.ensureSheet(notebook.id(), 800));
         repo.movePageToNotebook(page.id, notebook.id());
-        InkRenderer.InkStroke original = page.paper.strokes().get(0);
+        InkRenderer.InkStroke original = page.paper().strokes().get(0);
 
         ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
         View root = controller.get().getWindow().getDecorView();
@@ -678,8 +678,8 @@ public class CanvasActivitySmokeTest {
         clickDesc(root, "Lasso");
         PageInkView ink = findInk(root);
         assertNotNull(ink);
-        assertNotNull(page.paper);
-        int strokesBefore = page.paper.strokes().size();
+        assertNotNull(page.paper());
+        int strokesBefore = page.paper().strokes().size();
 
         ArrayList<TouchPoint> outline = new ArrayList<>();
         outline.add(new TouchPoint(150f, 150f, 0.5f, 1f, 0, 0, 1L));
@@ -699,8 +699,8 @@ public class CanvasActivitySmokeTest {
 
         assertTrue(ink.pasteClipboardAt(400f, 500f));
         idle();
-        assertEquals(strokesBefore + 1, page.paper.strokes().size());
-        assertNotNull(page.paper.stroke(original.id));
+        assertEquals(strokesBefore + 1, page.paper().strokes().size());
+        assertNotNull(page.paper().stroke(original.id));
 
         controller.pause().stop().destroy();
     }
@@ -745,8 +745,8 @@ public class CanvasActivitySmokeTest {
         // Tall stack so + can leave the viewport.
         for (int i = 0; i < 4; i++) {
             Board page = repo.createPage(null);
-            TestInk.appendCovering(page.paper,
-                    com.zetteldraw.penpoc.data.TestStrokes.stroke(10f + i, page.paperOrigin + 10f), page.id);
+            TestInk.appendCovering(page.paper(),
+                    com.zetteldraw.penpoc.data.TestStrokes.stroke(10f + i, page.paperOrigin() + 10f), page.id);
             repo.saveInk(page);
         }
 

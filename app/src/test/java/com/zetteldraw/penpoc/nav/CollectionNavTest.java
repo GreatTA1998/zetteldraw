@@ -83,7 +83,7 @@ public class CollectionNavTest {
     private static List<Board> pages(int n) {
         ArrayList<Board> list = new ArrayList<>();
         for (int i = 0; i < n; i++) {
-            list.add(new Board("p" + i, 1L));
+            list.add(new Board("p" + i));
         }
         return list;
     }

@@ -26,10 +26,8 @@ public class InkHistoryTest {
     private final Board page = paperBoard(paper);
 
     private static Board paperBoard(NotebookPaper paper) {
-        Board board = Board.blank();
-        board.paper = paper;
-        board.sliceIndex = 0;
-        board.slicePx = 1000;
+        Board board = new Board(java.util.UUID.randomUUID().toString());
+        board.seat(null, paper);
         return board;
     }
 

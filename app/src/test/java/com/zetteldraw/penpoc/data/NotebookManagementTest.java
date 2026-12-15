@@ -12,7 +12,6 @@ import android.app.Application;
 
 import com.zetteldraw.penpoc.Board;
 import com.zetteldraw.penpoc.Notebook;
-import com.zetteldraw.penpoc.data.db.BoardEntity;
 import com.zetteldraw.penpoc.data.db.NotebookEntity;
 import com.zetteldraw.penpoc.data.db.OutboxEntry;
 
@@ -206,21 +205,21 @@ public class NotebookManagementTest {
         assertTrue(TestSheets.ready(repo, chapter.id(), 800));
         Board parentPage = repo.pages(shelf.id()).get(0);
         Board childPage = repo.pages(chapter.id()).get(0);
-        assertNotEquals(parentPage.sheetId, childPage.sheetId);
-        TestInk.appendCovering(parentPage.paper, TestInk.stroke(11f, 20f, 4));
-        TestInk.appendCovering(childPage.paper, TestInk.stroke(99f, 20f, 4));
+        assertNotEquals(parentPage.sheetId(), childPage.sheetId());
+        TestInk.appendCovering(parentPage.paper(), TestInk.stroke(11f, 20f, 4));
+        TestInk.appendCovering(childPage.paper(), TestInk.stroke(99f, 20f, 4));
         repo.saveInk(parentPage);
         repo.saveInk(childPage);
 
         for (Board page : repo.pages(shelf.id())) {
-            if (page.paper == null) {
+            if (page.paper() == null) {
                 continue;
             }
-            for (com.zetteldraw.penpoc.InkRenderer.InkStroke stroke : page.paper.strokes()) {
+            for (com.zetteldraw.penpoc.InkRenderer.InkStroke stroke : page.paper().strokes()) {
                 assertTrue(stroke.points.get(0).x < 50f);
             }
         }
-        assertEquals(99f, repo.pages(chapter.id()).get(0).paper.strokes().get(0).points.get(0).x, 0.01f);
+        assertEquals(99f, repo.pages(chapter.id()).get(0).paper().strokes().get(0).points.get(0).x, 0.01f);
         // No auto blank after ink — parent sheet has the one inked page.
         assertEquals(1, repo.pages(shelf.id()).size());
     }
