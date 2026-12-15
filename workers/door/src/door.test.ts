@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { sessionResponse } from "../../../web/src/lib/session-api.ts";
 import { crossSiteWrite, syncPath } from "./route.ts";
+import { tipPut } from "./tip-put.ts";
 
 assert.equal(syncPath("/healthz"), true);
 assert.equal(syncPath("/sync/pull"), true);
@@ -64,5 +65,15 @@ const crossed = await sessionResponse(
   upstream,
 );
 assert.equal(crossed.status, 403);
+
+const noBucket = { TIP: null as unknown as R2Bucket };
+assert.equal(await tipPut(new Request("https://zetteldraw.com/apk", { method: "PUT", body: "x" }), noBucket), null);
+assert.equal(await tipPut(new Request("https://zetteldraw.com/apk"), noBucket), null);
+const denied = await tipPut(new Request("https://zetteldraw.example/zetteldraw.apk", {
+  method: "PUT",
+  headers: { "content-length": "1" },
+  body: "x",
+}), noBucket);
+assert.equal(denied?.status, 401);
 
 console.log("door routing ok");
