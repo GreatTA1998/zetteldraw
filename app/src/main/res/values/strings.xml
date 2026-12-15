@@ -6,6 +6,7 @@
     <string name="switch_notebook">Switch notebook</string>
     <string name="open_loading">Loading pages…</string>
     <string name="pen">Pen</string>
+    <string name="pen_width_option">Pen width %1$s mm</string>
     <string name="eraser">Eraser</string>
     <string name="lasso">Lasso</string>
     <string name="undo">Undo</string>

@@ -50,7 +50,7 @@ public final class InkRenderer {
     }
 
     public static InkStroke strokeOwning(String id, ArrayList<TouchPoint> points, int color) {
-        return new InkStroke(id, points, widthsFor(points), color);
+        return new InkStroke(id, points, widthsFor(points, BASE_WIDTH_PX), color);
     }
 
     /**
@@ -66,6 +66,12 @@ public final class InkRenderer {
             return strokeOwning(id, points, color);
         }
         return new InkStroke(id, points, Arrays.copyOf(widths, widths.length), color);
+    }
+
+    /** A new pen stroke at the {@code baseWidth} pen (page px) the user picked; widths are stored per point. */
+    static InkStroke strokeAtWidth(List<TouchPoint> points, float baseWidth) {
+        ArrayList<TouchPoint> owned = copyPoints(points);
+        return new InkStroke(UUID.randomUUID().toString(), owned, widthsFor(owned, baseWidth), Color.BLACK);
     }
 
     public static InkStroke strokeFrom(List<TouchPoint> points, int color) {
@@ -197,7 +203,7 @@ public final class InkRenderer {
         return copy;
     }
 
-    static float[] widthsFor(List<TouchPoint> points) {
+    static float[] widthsFor(List<TouchPoint> points, float baseWidth) {
         int n = points.size();
         float[] widths = new float[n];
         if (n == 0) {
@@ -212,7 +218,7 @@ public final class InkRenderer {
                 float p01 = pressure01(points.get(i).pressure, cap);
                 pressureScale = PRESSURE_MIN_SCALE + (PRESSURE_MAX_SCALE - PRESSURE_MIN_SCALE) * p01;
             }
-            widths[i] = BASE_WIDTH_PX * pressureScale * taper[i];
+            widths[i] = baseWidth * pressureScale * taper[i];
         }
         return widths;
     }

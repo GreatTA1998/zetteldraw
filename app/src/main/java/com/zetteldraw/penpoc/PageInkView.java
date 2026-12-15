@@ -111,6 +111,8 @@ public final class PageInkView extends FrameLayout {
     private int fullFramesPainted;
     /** Surface bounds of Ready ink drawn this scribble session (Pen → Eraser flash). */
     private final RectF scribbleDirty = new RectF();
+    /** Pen width in page px: the one value both live Onyx ink and the committed stroke use. */
+    private float penWidth = InkRenderer.BASE_WIDTH_PX;
     /** Test: last leave-scribble used scribbleDirty HAND_WRITING (not full-panel). */
     boolean lastScribbleDropWasDirty;
     private static final long PEN_OFF_DEADLINE_MS = 1_000;
@@ -612,6 +614,17 @@ public final class PageInkView extends FrameLayout {
         syncRaw();
     }
 
+    /** Set from {@link PenWidth} by CanvasActivity at startup and on a pick; applies to the next stroke. */
+    void setPenWidth(float pagePx) {
+        penWidth = pagePx;
+        syncRaw();
+    }
+
+    /** Screen px per page px, for drawing a width the way ink shows it. */
+    float inkScale() {
+        return shown.layout.scale;
+    }
+
     /** Stop raw ink until {@link #release} of the same reason. */
     void hold(Hold reason) {
         holds.add(reason);
@@ -752,7 +765,7 @@ public final class PageInkView extends FrameLayout {
         if (dirty != null && !dirty.isEmpty()) {
             area = new Rect();
             dirty.roundOut(area);
-            int pad = (int) Math.ceil(InkRenderer.BASE_WIDTH_PX * 2f);
+            int pad = (int) Math.ceil(penWidth * 2f);
             area.inset(-pad, -pad);
         }
         ArrayList<Bitmap> layers = new ArrayList<>();
@@ -832,7 +845,7 @@ public final class PageInkView extends FrameLayout {
         SurfaceWorker.Style style = new SurfaceWorker.Style(
                 lasso ? TouchHelper.STROKE_STYLE_DASH : TouchHelper.STROKE_STYLE_FOUNTAIN,
                 lasso ? Math.max(2f, InkRenderer.BASE_WIDTH_PX * 0.5f)
-                        : InkRenderer.BASE_WIDTH_PX * shown.layout.scale,
+                        : penWidth * shown.layout.scale,
                 Color.BLACK,
                 !eraser, renderOn());
         worker.setPen(live && surfaceReady, on, canvasLimit(), excludeRects, style);
@@ -1474,7 +1487,7 @@ public final class PageInkView extends FrameLayout {
         Board page = drawnOn.page(index);
         NotebookPaper paper = page.paper;
         ArrayList<TouchPoint> paperPoints = toPaper(points, drawnOn);
-        InkRenderer.InkStroke stroke = InkRenderer.strokeFrom(paperPoints);
+        InkRenderer.InkStroke stroke = InkRenderer.strokeAtWidth(paperPoints, penWidth);
         paper.appendStroke(stroke);
         history.record(InkHistory.Edit.of(InkHistory.Part.paperAdded(page, stroke)));
         historyChanged();
