@@ -15,7 +15,6 @@ package com.zetteldraw.penpoc.data;
  * is structurally impossible from this type.
  *
  * @see LogLength
- * @see docs/system-architecture.md
  */
 public final class InkLogApply {
     private InkLogApply() {
@@ -158,8 +157,7 @@ public final class InkLogApply {
 
     /**
      * Exception shelf: before replacing the primary body, keep a pending local
-     * loser as {@code conflict_of} (same guarantee as {@link MetaPullApply} for
-     * legacy boards). Day-to-day live push-only never reaches here
+     * loser as {@code conflict_of}. Day-to-day live push-only never reaches here
      * ({@link Decision#KEEP_LIVE_LOCAL}).
      */
     public static boolean shelvesLosingLocal(

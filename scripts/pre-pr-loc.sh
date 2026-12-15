@@ -10,10 +10,8 @@ if [ -z "$base" ]; then
   cur=$(git rev-parse --abbrev-ref HEAD)
   if [ -n "$up" ] && [ "${up#origin/}" != "$cur" ]; then
     base=$up
-  elif git rev-parse --verify -q origin/cursor/unified-tip-d644 >/dev/null; then
-    base=origin/cursor/unified-tip-d644
   else
-    base=origin/main
+    base=origin/origin-main
   fi
 fi
 command -v cloc >/dev/null || { echo "cloc is required" >&2; exit 1; }

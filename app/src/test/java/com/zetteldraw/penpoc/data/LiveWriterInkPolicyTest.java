@@ -25,8 +25,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 /**
- * One live SoT: live writer never adopts remote ink over local (Ready LOG or
- * unmigrated BOARD residue). Shorter remote never overwrites longer local disk.
+ * One live SoT: live writer never adopts remote ink over local. Shorter
+ * remote never overwrites longer local disk.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)

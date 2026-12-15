@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
- * Install seed notebooks. A notebook is an ordered sequence of boards.
+ * Install seed notebooks. A notebook is one sheet of paper cut into pages.
  *
  * <p>Id keys stay stable ({@code comedy}/{@code journal}/{@code actions.life}) so
  * restores adopt the same rows as older tips; only the visible labels are generic.

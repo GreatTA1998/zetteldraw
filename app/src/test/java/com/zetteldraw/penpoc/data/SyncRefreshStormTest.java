@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * A sync pass that pulls many pages used to queue one full page-list reload
  * per pulled page onto the main thread. It must reach the UI as one refresh.
  *
- * <p>Ready-only: storm pages are notebook_logs, not BoardEntity stroke swaps.
+ * <p>The storm pages are notebook_logs.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)

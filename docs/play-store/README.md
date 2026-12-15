@@ -1,14 +1,14 @@
 # Play Store listing — Zetteldraw
 
-First Google Play release of the Android app. The store identity stays `com.zetteldraw.penpoc` (versionCode 71, versionName 3.50), the same application id as existing sideloads. The app only works as a pen notebook on **Boox/Onyx e-ink devices, arm64**. Play will still offer the AAB to other arm64 phones unless you exclude them in the device catalog. Say so in the listing.
+First Google Play release of the Android app. The store identity stays `com.zetteldraw.penpoc` (`versionCode` and `versionName` are in `app/build.gradle.kts`), the same application id as existing sideloads. The app only works as a pen notebook on **Boox/Onyx e-ink devices, arm64**. Play will still offer the AAB to other arm64 phones unless you exclude them in the device catalog. Say so in the listing.
 
-There is no FileProvider, custom permission authority, or deep link tied to a different package. `https://zetteldraw.com/apk` proxies the latest GitHub release APK and does not embed an application id.
+There is no FileProvider, custom permission authority, or deep link tied to a different package. `https://zetteldraw.com/apk` serves the latest tip APK from R2 and does not embed an application id.
 
 Play App Signing uses a different certificate from `app/debug.keystore`. Android will not install the Play build over a debug-signed sideload until that install is removed. Uninstall drops the app sandbox. Sync (Prepare transfer, then web Hand off) or `Documents/zetteldraw` is how notes survive that. The Documents mirror is not auto-imported.
 
 ## Build the release AAB
 
-JDK 17+, Android SDK platform 35, and HTTP access to `http://repo.boox.com/repository/maven-public/`.
+JDK 17+, Android SDK platform 36, and HTTP access to `http://repo.boox.com/repository/maven-public/`.
 
 Generate an upload key once. Do not commit the keystore or the passwords. Java's `keytool` writes a PKCS12 store; the Android Gradle Plugin accepts it. PKCS12 uses one password for the store and the key. Set `zetteldraw.storePassword` and `zetteldraw.keyPassword` to that same value. A different key password fails at `signReleaseBundle`.
 
@@ -31,7 +31,7 @@ Copy `keystore.properties.example` to `keystore.properties` in the repo root and
 
 `-Pzetteldraw.syncToken` is ignored for release. `BuildConfig.SYNC_TOKEN` is empty so a Play build cannot authenticate with the shared device token. Debug builds can still take the property.
 
-Hosted sync URL: `https://zetteldraw-sync.eltonlin1998.workers.dev`. The web OAuth client id is public and baked into `BuildConfig` by default (same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the web service). Tip and Play share that default; override with `-Pzetteldraw.syncUrl` / `-Pzetteldraw.googleWebClientId` only for LAN/dev.
+Hosted sync URL: `https://zetteldraw.com`. The web OAuth client id is public and baked into `BuildConfig` by default (same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the web service). Tip and Play share that default; override with `-Pzetteldraw.syncUrl` / `-Pzetteldraw.googleWebClientId` only for LAN/dev.
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
@@ -83,7 +83,7 @@ Notes are not sold and are not used for advertising. Privacy policy: https://zet
 
 In the app, Settings → Privacy policy opens `https://zetteldraw.com/privacy` (`CanvasActivity`). That path is `web/src/app/privacy/page.tsx`, served on zetteldraw.com. Use that URL in Play Console.
 
-The page describes Google account id and email, notebook and ink data, the random device id, the device model, the diagnostic launch timeline the app sends, and that sign-out does not delete server notes. It links to the account-deletion page. There is no in-app or server endpoint that deletes an account. You have to answer email requests. Play’s data-deletion URL is `https://zetteldraw.com/delete-account` (`web/src/app/delete-account/page.tsx`). The privacy URL stays `https://zetteldraw.com/privacy`.
+The page describes Google account id and email, notebook and ink data, the random device id, the device model, the diagnostics the app sends when the Settings checkbox is on, and that sign-out does not delete server notes. It links to the account-deletion page. There is no in-app or server endpoint that deletes an account. You have to answer email requests. Play’s data-deletion URL is `https://zetteldraw.com/delete-account` (`web/src/app/delete-account/page.tsx`). The privacy URL stays `https://zetteldraw.com/privacy`.
 
 ## Data safety
 
@@ -92,10 +92,10 @@ Answers below match the code in this repo, not a generic notes app. "Collected" 
 The sync Worker stores, when sync is on:
 
 - `users`: Google subject (`id`) and `email`
-- Notebooks, pages, page links, ink blobs, and server-rendered thumbnails
+- Notebooks, page links, and ink logs
 - `live_writers`: app-generated `device_id`, `device_label` (`Build.MODEL`, or `"Boox"` if the model is empty), and timestamps including transfer-prepared
 
-The app also POSTs a launch timeline to `/sync/device-log` after a successful sync (`SyncWorker.uploadDeviceLog`: device id, versionCode, launch text). This repo's server has no route for that path, so the service does not write the log to the database. The bytes still leave the device. Declare them, or remove the call before you answer "not collected".
+When the Settings checkbox **Stream diagnostics automatically (Wi-Fi only)** is on (default off), the app also POSTs the Launch log, crash records and sync/restore phase rows to `/sync/diag` (see [../sync-diag.md](../sync-diag.md)). The Worker stores them in `sync_diag` and prunes them after 14 days. Declare them as Diagnostics.
 
 Not collected: advertising ID, Android ID, IMEI, serial, location, contacts, SMS, photos from the camera or gallery, microphone, Bluetooth data, Wi-Fi scan results, payment data, name beyond what Google returns (the app keeps email and subject only), crash SDK, analytics SDK. The Onyx SDK manifest merges Bluetooth, Wi-Fi, overlay, and storage permissions; app code never requests them and does not read those sensors. The lasso clipboard is in-memory inside the app, not the Android clipboard. `allowBackup` is false. `WRITE_EXTERNAL_STORAGE` is limited to Android 9 and below for the public Documents mirror; Android 10+ uses MediaStore for files this app created. No third-party ad or analytics SDK.
 
@@ -103,12 +103,12 @@ Not collected: advertising ID, Android ID, IMEI, serial, location, contacts, SMS
 | --- | --- | --- | --- | --- | --- | --- |
 | Email address | Personal info → Email address | Yes | No | Optional (sync) | No | Account management, App functionality |
 | Google subject | Personal info → User IDs | Yes | No | Optional | No | Account management, App functionality |
-| Notebook titles, page order, links, ink, thumbnails | Files and docs | Yes | No | Optional | No | App functionality |
+| Notebook titles, page order, links, ink | Files and docs | Yes | No | Optional | No | App functionality |
 | Random device id | Device or other IDs | Yes | No | Optional | No | App functionality |
 | Device model name | Device or other IDs | Yes | No | Optional | No | App functionality |
-| Launch timeline | App info and performance → Diagnostics | Yes (sent) | No | Optional | Not stored by app code | App functionality |
+| Launch log, crash records, sync phases | App info and performance → Diagnostics | Only when the Settings checkbox is on | No | Optional | Server prunes after 14 days | App functionality |
 
-**Shared: No.** Data is sent to the first-party sync server (`https://zetteldraw-sync.eltonlin1998.workers.dev`). It is not sold and not sent to advertisers. Google Sign-In runs through Play services; the app then sends the ID token to that server. Google's form treats "shared" as transferred to a third party. A service provider processing data only for you is not "shared". Re-read the console help text on the day you submit, in case the wording around Google Sign-In has changed.
+**Shared: No.** Data is sent to the first-party sync server (`https://zetteldraw.com`). It is not sold and not sent to advertisers. Google Sign-In runs through Play services; the app then sends the ID token to that server. Google's form treats "shared" as transferred to a third party. A service provider processing data only for you is not "shared". Re-read the console help text on the day you submit, in case the wording around Google Sign-In has changed.
 
 **Encrypted in transit:** Yes, for a build whose `zetteldraw.syncUrl` is `https://`. The manifest still allows cleartext so a debug URL can be `http://` on a LAN. Do not ship a Play build pointed at HTTP. There is no certificate pinning.
 
@@ -171,10 +171,10 @@ Suggested shots: scratchpad with ink and the notebook tabs; lasso selection; Set
 
 ## Device catalog and policy notes
 
-- `minSdk` 26, `targetSdk` 35, `compileSdk` 35. ABI filter `arm64-v8a` only.
+- `minSdk` 26, `targetSdk` 36, `compileSdk` 36. ABI filter `arm64-v8a` only.
 - The manifest does not require an Onyx feature flag (there isn't one). In Play Console → Device catalog, exclude devices that are not Boox/Onyx if the catalog lets you, and keep the listing text anyway.
 - No ads, no billing, no news or health declaration.
-- Target 35 opts out of forced edge-to-edge (`android:windowOptOutEdgeToEdgeEnforcement`) so page height stays the pre-35 fullscreen window. The activity also pads by system-bar insets on API 35 if that opt-out is ignored. The opt-out is ignored once the app targets API 36; insets have to be handled for real then.
-- Sync is a normal WorkManager `Worker` (not expedited, and it never calls `setForeground`). WorkManager 2.9.1 still merges `SystemForegroundService` with no type, which target 35 rejects if that service is started. The app manifest sets `android:foregroundServiceType="shortService"` on it. The app does not show a sync notification.
+- Edge-to-edge is enforced from API 35. `themes.xml` still sets `android:windowOptOutEdgeToEdgeEnforcement`, which is ignored at target 36, and `CanvasActivity` pads the root by the system-bar and cutout insets on API 35+ so page height matches the visible area.
+- Sync is a normal WorkManager `Worker` (not expedited, and it never calls `setForeground`). WorkManager 2.9.1 still merges `SystemForegroundService` with no type, which target 35+ rejects if that service is started. The app manifest sets `android:foregroundServiceType="shortService"` on it. The app does not show a sync notification.
 - The Onyx SDK and WorkManager also merge permissions this app never requests at runtime: `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `BLUETOOTH`, `DUMP`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `SYSTEM_ALERT_WINDOW`, `READ_EXTERNAL_STORAGE`, `RECEIVE_BOOT_COMPLETED`. App code does not read those sensors, does not draw a system overlay (menus are in-window), and does not scan Bluetooth. Declare that in the permission forms if Play asks. Do not treat them as collected data. `WRITE_EXTERNAL_STORAGE` stays capped at Android 9 (`maxSdkVersion="28"`).
 - Native libraries in the release AAB are arm64 only. LOAD-segment alignment measured from that AAB: `libonyx_pen_touch_reader.so`, `libc++_shared.so`, and `libneopen_jni.so` are 16 KB (`0x4000`); `libmmkv.so` is 64 KB (`0x10000`). Re-check if the Onyx SDK version changes. This repo cannot rebuild those binaries.

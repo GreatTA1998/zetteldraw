@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish the tip APK to the durable R2 tip mirror (required) and optionally GitHub.
 #
-# Tips are ONLY built/published from the `tip` branch. Other PRs merge into tip;
+# Tips are ONLY built/published from `origin-main`. Other PRs merge into it;
 # never tip a feature branch alone. See docs/tip-branch.md and
 # scripts/tip-required-commits.txt (ancestors checked below).
 #
@@ -13,7 +13,7 @@
 #   GITHUB_TOKEN / GH_TOKEN  — if set and valid, also create/upload GitHub release asset
 #   GITHUB_REPO      default GreatTA1998/zetteldraw
 #
-# PUT canonical keys (zetteldraw.apk, release.json, web-apk.ts), never /apk or /aab.
+# PUT canonical keys (zetteldraw.apk, release.json), never /apk or /aab.
 # TIP_BASE is the door Worker once TIP_TOKEN is set there. GET /apk and /aab are unchanged.
 set -euo pipefail
 
@@ -22,9 +22,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
 case "$branch" in
-  tip|cursor/tip-436d|cursor/unified-tip-d644) ;;
+  origin-main) ;;
   *)
-    echo "error: tip APKs may only be published from tip or cursor/tip-436d (currently on $branch)" >&2
+    echo "error: tip APKs may only be published from origin-main (currently on $branch)" >&2
     exit 1
     ;;
 esac
@@ -124,17 +124,6 @@ curl -sS -f -X PUT "${TIP_BASE}/release.json" \
   --data "${META}"
 echo
 
-
-# Keep Render's build-time apk.ts overlay in sync when shipping from this repo.
-WEB_APK="${REPO_ROOT}/web/src/lib/apk.ts"
-if [[ -f "$WEB_APK" ]]; then
-  echo "Uploading web-apk.ts overlay"
-  curl -sS -f -X PUT "${TIP_BASE}/web-apk.ts" \
-    -H "Authorization: Bearer ${TIP_TOKEN}" \
-    -H "Content-Type: text/plain; charset=utf-8" \
-    --data-binary @"${WEB_APK}"
-  echo
-fi
 
 echo "R2 tip mirror updated"
 echo "Verify:"

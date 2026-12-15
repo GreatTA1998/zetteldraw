@@ -28,12 +28,12 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Two simulated devices sync through the real server. Needs the
- * docker-compose stack: {@code WITH_ANDROID=1 server/scripts/integration.sh}
- * (or set ZD_SYNC_URL / ZD_SYNC_TOKEN yourself). Skipped otherwise.
+ * Two simulated devices sync through a real sync server. Needs a server
+ * you start yourself and point at with ZD_SYNC_URL / ZD_SYNC_TOKEN. Skipped
+ * otherwise.
  *
- * <p>Ready-only: ink via {@code saveInk} / {@code .zdl}; conflict shelf is the
- * Ready log shelf (BoardEntity board shelf deleted).
+ * <p>Ink goes through {@code saveInk} / {@code .zdl}, and the conflict shelf is
+ * the log shelf.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)

@@ -169,8 +169,7 @@ public class NotebookManagementTest {
 
     @Test
     public void pulledDeleteSendsLocallyFiledPagesToScratchpad() throws Exception {
-        // Ready SoT: pull-delete must Move inked slices like local deleteNotebook
-        // (BoardEntity notebookId=null alone is not enough after Ready-only pages).
+        // Pull-delete must Move inked slices like local deleteNotebook.
         // Empty Scratchpad dest is the hard case — filed pages must land as real
         // slices (no soft trailing blank projection).
         device.ensureReady();

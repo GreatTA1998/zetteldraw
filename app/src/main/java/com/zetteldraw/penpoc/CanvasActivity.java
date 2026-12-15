@@ -103,7 +103,7 @@ public final class CanvasActivity extends Activity {
      * Scroll intent lives in {@link CollectionNav} (Y only — not page count).
      * Length SoT is Ready ink-log via the repository. Remember via
      * {@link #effectiveScrollY()}, never a ScrollView that has not yet applied
-     * {@link #pendingScrollY}. See docs/ink-sot-rewrite.md.
+     * {@link #pendingScrollY}.
      */
     private BoardRepository repository;
     private CollectionNav collectionNav;
@@ -2310,8 +2310,7 @@ public final class CanvasActivity extends Activity {
      * Shared indented notebook hierarchy for the chip switcher, Move destination
      * and Place-under parent. Panel spans nearly the full drawing-area width;
      * rows pack into ~180dp columns when the tree is taller than one screen so
-     * large libraries need far less vertical scrolling (v145; lost in v148 tip
-     * rollback). Hold a row to drag: {@link NotebookDrag}. Icon foot: Scratchpad+Archive.
+     * large libraries need far less vertical scrolling. Hold a row to drag: {@link NotebookDrag}. Icon foot: Scratchpad+Archive.
      */
     private void showNotebookHierarchyMenu(
             HashSet<String> skipIds,

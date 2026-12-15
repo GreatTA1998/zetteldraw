@@ -53,7 +53,7 @@ public abstract class ZettelDatabase extends RoomDatabase {
         }
     };
 
-    /** Page links by the two page ids. No ink, and no foreign key: a slice id is not a board row. */
+    /** Page links by the two page ids. No ink, and no foreign key: a page id is a slice id on a notebook's log, not a row in any table. */
     public static final Migration MIGRATION_3_4 = new Migration(3, 4) {
         @Override
         public void migrate(@NonNull SupportSQLiteDatabase db) {

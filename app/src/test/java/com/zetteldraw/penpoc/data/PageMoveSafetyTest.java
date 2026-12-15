@@ -29,7 +29,7 @@ import java.util.UUID;
 /**
  * Zero-tolerance invariants for Move / place-before: no page or stroke id may
  * vanish silently. Covers last-page, second-to-last, trailing-blank targets,
- * before-page-1, dense/sparse, and stale Board.sliceIndex after a prior tear.
+ * before-page-1, dense/sparse, and a page whose index shifted after a prior tear.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)
@@ -157,7 +157,7 @@ public class PageMoveSafetyTest {
     }
 
     @Test
-    public void isBlankResolvesByPageIdNotStaleSliceIndex() {
+    public void isBlankReadsThePaperByPageId() {
         Board s1 = inkNearBottom(null, "a");
         Board s2 = inkNearBottom(null, "b");
         Board s3 = inkNearBottom(null, "c");
@@ -169,11 +169,11 @@ public class PageMoveSafetyTest {
         // Orphaned chrome id (already deleted) seated on the live paper reads blank:
         // its index comes from the paper, so it cannot point at a neighbor.
         s1.seat(null, s2.paper());
-        assertTrue("orphaned id must not look inked via neighbor sliceIndex", s1.isBlank());
+        assertTrue("orphaned id must not look inked via a neighbor's index", s1.isBlank());
     }
 
     @Test
-    public void staleSliceIndexStillMovesTheRequestedPageNotItsNeighbor() {
+    public void movesTheRequestedPageByIdAfterAnEarlierPageWasDeleted() {
         String other = repo.createNotebook("stale-dest").id();
         repo.ensureSheet(other, PAGE);
         Board anchor = inkNearBottom(other, "anchor");

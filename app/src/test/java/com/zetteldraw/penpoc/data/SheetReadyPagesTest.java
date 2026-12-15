@@ -21,8 +21,9 @@ import org.robolectric.annotation.Config;
 import java.util.List;
 
 /**
- * Ready-gate: when a notebook_log exists, {@link RoomBoardRepository#pages} must
- * not fall back to stale Room board rows (the ~50→~23 collapse).
+ * Ready-gate: when a notebook_log exists, {@link RoomBoardRepository#pages} stays
+ * empty until the sheet is Ready and then lists every slice (an earlier build
+ * listed a short, stale Room list: the ~50→~23 collapse).
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)
@@ -54,7 +55,7 @@ public class SheetReadyPagesTest {
         }
         Board blank = repo.scratchpadPages().get(0);
         NotebookPaper paper = blank.paper();
-        // Grow well past a typical stale Room board-row count.
+        // Grow well past the short list an earlier build fell back to.
         for (int i = 0; i < 40; i++) {
             TestInk.appendCovering(paper, TestInk.stroke(10f, i * PAGE + 20f, 8));
         }
@@ -65,12 +66,12 @@ public class SheetReadyPagesTest {
         int fullCount = full.size();
         assertTrue("expected many pages from covering ink, was " + fullCount, fullCount > 30);
 
-        // Cold process: log on disk, no OpenSheet — must not project Room rows.
+        // Cold process: log on disk, no OpenSheet — no pages until it is Ready.
         device.reopen();
         repo = device.repo;
         assertFalse(repo.isSheetReady(null));
         List<Board> beforeEnsure = repo.scratchpadPages();
-        assertEquals("log present ⇒ refuse legacy BoardEntity list", 0, beforeEnsure.size());
+        assertEquals("log present, sheet not Ready ⇒ no pages", 0, beforeEnsure.size());
 
         assertTrue(repo.ensureSheet(null, PAGE));
         if (repo.scratchpadPages().isEmpty()) {
@@ -82,7 +83,7 @@ public class SheetReadyPagesTest {
     }
 
     @Test
-    public void pagesRefusesLegacyWhenZdlExistsEvenWithoutNotebookLogRow() throws Exception {
+    public void pagesStayEmptyWhenZdlExistsEvenWithoutNotebookLogRow() throws Exception {
         repo.ensureSheet(null, PAGE);
         if (repo.scratchpadPages().isEmpty()) {
             repo.createPage(null);
@@ -96,7 +97,7 @@ public class SheetReadyPagesTest {
         repo.invalidateOpenSheet(null);
         device.db.dao().deleteNotebookLog(sheetId);
         assertFalse(repo.isSheetReady(null));
-        assertEquals("on-disk .zdl ⇒ refuse BoardEntity pages()", 0, repo.scratchpadPages().size());
+        assertEquals("on-disk .zdl, sheet not Ready ⇒ no pages", 0, repo.scratchpadPages().size());
     }
 
     @Test

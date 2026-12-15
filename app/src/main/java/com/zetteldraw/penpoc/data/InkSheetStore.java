@@ -24,13 +24,11 @@ import java.util.function.LongSupplier;
  * (rewrite / flush / holdFlush / reload) live here so those paths can be
  * reasoned about without walking {@link RoomBoardRepository}.
  *
- * <p>{@link RoomBoardRepository} still owns UI board projection, Move/tear
+ * <p>{@link RoomBoardRepository} still owns the page list, Move/tear
  * orchestration, and meta sync — it holds the shared lock and implements
- * {@link Deps}. Temporary LOC rise is fine; the win is a single SoT module
- * for sheet length and disk I/O.
+ * {@link Deps}.
  *
  * @see InkLogApply
- * @see docs/ink-sot-rewrite.md
  */
 public final class InkSheetStore {
     private static final String TAG = "zd-sheet";
@@ -54,7 +52,7 @@ public final class InkSheetStore {
         /** Back up the on-disk log; reads the file on the mirror thread. */
         void mirrorLog(String sheetId);
 
-        /** After remote/local paper install: point cached boards at the new paper. */
+        /** After remote/local paper install: point the cached pages at the new paper. */
         void bindPaperToBoards(String sheetId, NotebookPaper paper);
 
         /** False while live writer — push-only ink (no adopt over local). */
@@ -881,9 +879,8 @@ public final class InkSheetStore {
 
     /**
      * Exception shelf for Ready: keep the losing local primary {@code .zdl} as a
-     * hidden {@code conflict_of} copy before remote replaces the primary. Mirrors
-     * {@link MetaPullApply}'s board {@code conflictCopy} so Hand-off / history
-     * races do not drop ink once writers are Ready-only.
+     * hidden {@code conflict_of} copy before remote replaces the primary, so
+     * Hand-off / history races do not drop ink.
      */
     private void shelfLosingLocalLogLocked(String primaryId, NotebookLogEntity local,
                                            OpenSheet open, List<Runnable> mirrorOps)

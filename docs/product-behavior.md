@@ -16,7 +16,7 @@ Tip APK: [https://zetteldraw.com/apk](https://zetteldraw.com/apk). Target device
 
 Zetteldraw is a **handwriting-first notebook** for Boox. Live ink uses the Onyx `TouchHelper` raw/scribble path (not Android `View` drawing). Day-to-day writing is **local-first**: at launch every local notebook and page shows with its ink, and the pen works offline or online; sync runs in the background and never gates the screen.
 
-A **notebook** is one continuous sheet of paper. A **page** is a slice of that sheet (cut, moved, or deleted). A **stroke** is points on the paper — it has an id and **no page**. Sync is one append-only ink log per notebook. **Only one live-writer Boox** may edit; others are read-only until Hand off. The web companion is **read-only** for ink and library edits (Hand off / lease ceremony only).
+A **notebook** is one continuous sheet of paper. A **page** is a slice of that sheet (cut, moved, or deleted). A **stroke** is points on the paper — it has an id and **no page**. Sync is one append-only ink log per notebook. **Only one live-writer Boox** may edit; others are read-only until Hand off. The web companion runs the same notebook code in the browser and can edit only while that browser is the live writer ([ARCHITECTURE.md](../ARCHITECTURE.md)).
 
 Seed top-level notebooks: Notebook 1, Notebook 2, Notebook 3 (brand-new installs only; upgrades and restore pulls never rename or re-seed an existing library). Scratchpad is the pinned endless blank sheet outside the tree. There is no built-in Trash; optional recycling is a normal user notebook.
 
@@ -42,7 +42,7 @@ Seed top-level notebooks: Notebook 1, Notebook 2, Notebook 3 (brand-new installs
 
 - **First open** of a collection → last page (or empty sheet + Create new page).
 - **Return** → restore prior scroll (session + SharedPreferences). Page **links** still jump to the linked page.
-- Paint only when the ink-log sheet is **Ready**. Page counts and `k/n` come from the Ready paper projection (ink log), not stale Room board rows.
+- Paint only when the ink-log sheet is **Ready**. Page counts and `k/n` come from the Ready paper projection (ink log).
 - Switching collections clears previous ink if the target sheet is not Ready yet (no parent ink under a child’s tab).
 
 ---
@@ -83,15 +83,15 @@ Move / reorder resolve by **page id**; cross-notebook dest rewrite before source
 
 **Ceremony:** live Boox Settings → **Prepare transfer** (final sync + server ack; stays on device) → computer web Settings → **Hand off** → new device signs in and **claims**. Hand off stays **disabled** until Prepare transfer **or** higher-friction lost-device confirm, and backup is ready. Cancel Hand off restores the previous live writer. Never-synced device: pull before push; untouched seeds must not clobber cloud.
 
-Web titles/thumbs are **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
+A web library listing is **not** a restore-safe proof. Multi-device concurrent edit of one notebook is **not** supported (no stroke CRDT).
 
 **Compact & back-up** (Settings, manual): rewrites each log to header + live strokes in a sidecar and swaps the live `.zdl` only when the sidecar replayed to the same ink, the result is shorter, and the live log still matches the snapshot. Then it pushes through the same sync routes Prepare transfer uses, without sealing the hand-off. Ends with `before → after (n% smaller)` and `confirmed` or `pending`. Details: [compact-backup.md](./compact-backup.md).
 
 ---
 
-## Web companion (read-only)
+## Web companion
 
-https://zetteldraw.com — notebook sidebar (nested children), text-only page list, full-page viewer that replays Ready `.zdl` strokes on a canvas (neighbor peeks, tappable page links). No thumbnails pipeline, no drawing, no rename/move/reorder from the browser. Intentional web writes: Hand off / Cancel / lost-device only.
+https://zetteldraw.com runs Boox's own notebook code (compiled to WebAssembly) on the browser's private storage. A browser that is not the live writer is a read-only copy. After Hand off, or Switch editing to this browser, it can draw, add, move, reorder and delete pages, and create, rename, nest, archive and delete notebooks. Each change is saved in the browser before the UI confirms it and then syncs like a Boox. The ceremony: Hand off / Cancel / lost-device. See [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ---
 
@@ -116,7 +116,7 @@ Use this as a smoke list against tip/Play builds. Prefer failing closed over shi
 **Navigation**
 
 - [ ] First open → last page (or empty + Create new page); return → prior scroll; links still jump.
-- [ ] `k/n` / page list match Ready ink-log projection (not a short Room-only list like “23/23” on a long Scratchpad).
+- [ ] `k/n` / page list match the Ready ink-log projection.
 
 **Pages / hierarchy**
 
@@ -137,7 +137,7 @@ Use this as a smoke list against tip/Play builds. Prefer failing closed over shi
 **Explicit non-goals**
 
 - Multi-device co-edit of one notebook without Hand off.
-- Web library editing or drawing.
+- Editing from a browser that is not the live writer.
 - Pen color menu / multi-color live ink (removed; black only).
 - Edge-scroll while dragging a lasso selection; top tap-anywhere paste bar.
 - Folding Link/Reorder/Move mode chrome into the top bar.

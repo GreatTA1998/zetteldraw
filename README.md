@@ -30,18 +30,18 @@ UI bugs are recoverable. These three are not — they permanently lose or corrup
 - **One live writer** per account. Second Boox gets `403 not_live_writer` on push until **Prepare transfer** (live Boox) → web **Hand off** + claim.
 - Hand off refused until `/web/backup-status` ready **and** Prepare transfer (or lost-device confirm).
 - Never-synced device: **pull before push**; untouched seeds (`updated_at === 0`) are not queued first and cannot clobber server notebooks.
-- `markSynced` only when outbox is empty. Missing S3 ink fails the pull clearly (cursor does not skip past it).
+- `markSynced` only when outbox is empty. Missing R2 ink fails the pull clearly (cursor does not skip past it).
 
 ### Explicit non-guarantees
 
 - **Multi-device concurrent edit of one notebook** without Hand off: whole-log LWW (loser → hidden conflict copy), not stroke CRDT merge.
 - **Kill** after dest rewrite / before source flush (brief duplicate), or in the write-behind window (newest unflushed snapshot may be lost).
-- **Web titles ≠ restore-safe.** Postgres metadata does not prove `notebook_logs` are in S3.
-- Partial outbox + uninstall; missing S3 objects; Documents mirror is not auto-imported after uninstall.
+- **Web titles ≠ restore-safe.** Postgres metadata does not prove `notebook_logs` are in R2.
+- Partial outbox + uninstall; missing R2 objects; Documents mirror is not auto-imported after uninstall.
 - Intentional Wipe / Delete / Lasso Cut (by design). Pre-v63 wrong-dest Moves already synced.
 
 Tests that lock the guarantees (names encode the claim):  
-`InkNavigationTest.*`, `WriteBehindTest.*`, `LiveWriterInkPolicyTest.*`, `PageMoveSafetyTest.staleSliceIndexStillMovesTheRequestedPageNotItsNeighbor`, `PageMoveScratchpadToSubNotebookTest.syncPullDuringHeldCrossNotebookMoveCannotDropPage`, `…placeIntoHomePageChildIgnoresStaleParentMidlineTarget`, `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty`, server `writer.test.ts` / `backup-status.test.ts` / `lww.test.ts` (`rejects untouched seed placeholders…`). Details and concurrency model: [docs/CORRECTNESS.md](docs/CORRECTNESS.md).
+`InkNavigationTest.*`, `WriteBehindTest.*`, `LiveWriterInkPolicyTest.*`, `PageMoveSafetyTest.movesTheRequestedPageByIdAfterAnEarlierPageWasDeleted`, `PageMoveScratchpadToSubNotebookTest.syncPullDuringHeldCrossNotebookMoveCannotDropPage`, `…placeIntoHomePageChildIgnoresStaleParentMidlineTarget`, `EnsureUnsyncedQueuedTest.markSyncedOnlyWhenOutboxEmpty`, server `writer.test.ts` / `backup-status.test.ts` / `lww.test.ts` (`rejects untouched seed placeholders…`). Details and concurrency model: [docs/CORRECTNESS.md](docs/CORRECTNESS.md).
 
 ### Scale (honest limits — not race proofs)
 
@@ -93,23 +93,23 @@ Local-first. Day to day the live Boox is the source of truth; cloud is backup + 
 - **SQLite (Room)** holds the library on device. A pen-up appends one stroke to the notebook's in-memory log and returns. One writer thread appends only that tail to `files/ink/<notebook-id>.zdl` and then updates the log row. It does not rewrite the notebook on every pen-up. The UI thread never waits on ink writes, sync or the network.
 - **Strokes and navigation**: the Onyx SDK posts pen callbacks to the main thread, so each stroke is converted with the page layout and scroll that were on screen when it was drawn (`InkViewport`), and scrolls or page-list changes apply only after strokes already queued. Debug builds log main-thread I/O (StrictMode) and stalls (`adb logcat -s zd-stall zd-repo`).
 - **Ink files**: the notebook log is `files/ink/<notebook-id>.zdl` (magic `ZDL`); its layout is `data/NotebookPaper`. The only ink SoT is this Ready log — there are no per-page `.zdi` files and no BoardStore JSON.
-- Tables `notebooks`, `boards`, `notebook_logs`, and `page_links` match Postgres column for column (`server/migrations/`). A page link is the two page ids. It syncs as its own row and copies no ink. **Delete page** tear-deletes the page (links tombstone when the undo window commits). A unit test fails if columns drift. `notebook_logs` is one append-only ink log per notebook. Two devices editing one notebook without Hand off are editing that one object under whole-log LWW: the loser is shelved as a hidden conflict copy (ink not silently deleted; not a merged CRDT). A pull replaces the log and cannot leave half a stroke. `boards` rows are identity only (no ink). Device-only tables: `outbox` (rows still to push) and `sync_state` (the pull cursor).
+- Tables `notebooks`, `notebook_logs`, and `page_links` match Postgres column for column (`server/migrations/`). A page link is the two page ids. It syncs as its own row and copies no ink. **Delete page** tear-deletes the page (links tombstone when the undo window commits). A unit test fails if columns drift. `notebook_logs` is one append-only ink log per notebook. Two devices editing one notebook without Hand off are editing that one object under whole-log LWW: the loser is shelved as a hidden conflict copy (ink not silently deleted; not a merged CRDT). A pull replaces the log and cannot leave half a stroke. Postgres still has the old `boards` table; the app no longer has that entity and nothing reads its leftover rows on a device. Device-only tables: `outbox` (rows still to push) and `sync_state` (the pull cursor).
 - **Google accounts (v64):** one **live writer** per account. `POST /sync/push` is gated by `assertCanPush`; cutover uses web Settings → **Hand off** → new device `POST /sync/claim-writer`. Never-synced devices **pull before push**; untouched seeds are not uploaded until after restore.
 - Ids are client UUIDs. Order uses fractional `position` keys (`a0`, `a0V`, …), so appending as newest or moving a page touches one row.
 - Deletes are tombstones (`deleted_at`). Conflicts are last-write-wins per row. A losing log with different ink is kept as a hidden conflict copy (`conflict_of`), so ink is never dropped.
 - **Backup without a server**: ink files plus `index.json` are mirrored to `Documents/zetteldraw/`, which survives an uninstall (not auto-imported after reinstall).
 
-**Sync is off until a server URL is set.** Build with one:
+**The sync URL is baked in** (`https://zetteldraw.com`), and sync starts when you sign in with Google in Settings. For a LAN or dev server, build with another URL and, in a debug build only, a device token:
 
 ```bash
 ./gradlew :app:assembleDebug -Pzetteldraw.syncUrl=http://<mac-lan-ip>:8787 -Pzetteldraw.syncToken=dev-device-token
 ```
 
-With a URL set, WorkManager syncs every 15 minutes when the network is up, and again each time the app goes to the background. Failures retry with backoff. `SyncConfig.save()` can set the URL at runtime for a future settings screen.
+With sync on, WorkManager syncs every 15 minutes when the network is up, and again each time the app goes to the background. Failures retry with backoff.
 
 ## Sync Worker (`workers/sync`)
 
-The live sync door is `https://zetteldraw.com`. The previous Worker host stays up for the soak. It stores metadata in Postgres through Hyperdrive and ink in the R2 bucket `zetteldraw-ink`. Lease, CAS, and restore gates live in `shared/sync`. Postgres schema files stay in `server/migrations` and `server/account-migrations`. `SchemaContractTest` still reads those files.
+The live sync door is `https://zetteldraw.com`: the `zetteldraw` Worker routes `/healthz`, `/auth/*`, `/sync/*` and `/web/*` to the `zetteldraw-sync` Worker, which is also reachable at its own `workers.dev` host (the web app's `ZD_SERVER_URL`). The sync Worker stores metadata in Postgres through Hyperdrive and ink in the R2 bucket `zetteldraw-ink`. Lease, CAS, and restore gates live in `shared/sync`. Postgres schema files stay in `server/migrations` and `server/account-migrations`. `SchemaContractTest` still reads those files.
 
 Tests:
 
@@ -165,7 +165,7 @@ Web endpoints on the sync Worker (session cookie):
 
 ## Build
 
-Requires JDK 17+, Android SDK platform 35, and network access to Onyx's Maven repo (HTTP):
+Requires JDK 17+, Android SDK platform 36, and network access to Onyx's Maven repo (HTTP):
 
 `http://repo.boox.com/repository/maven-public/`
 
@@ -241,6 +241,6 @@ Then point `implementation` at `files("libs/onyxsdk-pen-1.5.5.aar")` plus the tr
 - `data/BoardRepository` — what the UI calls: one `pages(notebookId)` list for the Scratchpad (`null`) and each notebook (Ready slices only); save ink, move, wipe, delete pages, and create / rename / delete notebooks. `RoomBoardRepository` implements it with Room, the `.zdl` ink log (`InkSheetStore` / `NotebookPaper`) and the Documents mirror.
 - `sync/` — `SyncEngine` (on a never-synced device: pull, claim live writer, then push; otherwise claim → push → pull), `SyncClient` (HTTP, including `/sync/claim-writer`), `SyncWorker` / `SyncScheduler` (WorkManager), `SyncConfig`.
 - `workers/sync/` — live sync door, live-writer lease, web endpoints (Ready ink bytes). `server/migrations` and `server/account-migrations` remain the Postgres schema files.
-- `web/` — Next.js read-only overview + Hand off Settings ceremony.
+- `web/` — Next.js web companion: Boox's engine compiled to WebAssembly, plus rendering, auth and the Hand off ceremony. See [ARCHITECTURE.md](ARCHITECTURE.md).
 - `docs/CORRECTNESS.md` — invariants, concurrency model, tests, non-guarantees, and **Scale** (heap / sync payload / OOM envelope) for the three irreversible bugs.
 - `docs/compact-backup.md` — Settings → Compact & back-up: the sidecar / fixed-point / swap gate, then the shared sync push.

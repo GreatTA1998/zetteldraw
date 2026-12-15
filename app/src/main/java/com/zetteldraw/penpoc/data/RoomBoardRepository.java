@@ -43,16 +43,15 @@ import java.util.function.LongSupplier;
  * mirror I/O and no network happens while it is held.
  *
  * <p>Ink-log <em>open / remote apply / length / disk write</em> live in
- * {@link InkSheetStore} (+ {@link InkLogApply}). Notebook / link / legacy
- * board pull LWW lives in {@link MetaPullApply}. This class keeps board
- * projection, <em>one</em> Move/Reorder spine ({@link #placePageBefore}), and pull
+ * {@link InkSheetStore} (+ {@link InkLogApply}). Notebook and link pull LWW
+ * lives in {@link MetaPullApply}. This class keeps the page list,
+ * <em>one</em> Move/Reorder spine ({@link #placePageBefore}), and pull
  * orchestration.
  *
- * <p>Ink saves are Ready-only write-behind: {@code page.paper != null} queues
- * {@link InkSheetStore#flushSheetOrFalse}. Ready {@code .zdl} / LOG is the only
- * ink SoT — no BoardStore JSON import, no {@code .zdi} page files, no BOARD
- * outbox. Live push-only never adopts remote ink; catch-up is Ready
- * {@code notebook_logs} only. Documents index catalogs Ready {@code .zdl} only.
+ * <p>Ink saves are write-behind: a page with {@code paper() != null} queues
+ * {@link InkSheetStore#flushSheetOrFalse}. The notebook's {@code .zdl} log is the
+ * only ink source of truth. Live push-only never adopts remote ink; catch-up is
+ * {@code notebook_logs} only. The Documents index catalogs {@code .zdl} only.
  */
 public final class RoomBoardRepository implements BoardRepository, SyncStore {
     /** Ink logs actually replayed (a cache hit does not count). Concurrent ensures must share one. */
@@ -970,8 +969,8 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
 
     /**
      * Three steps so ink files are read without the lock: pick rows (locked),
-     * read their files (unlocked), then keep only boards whose row did not
-     * change in between (locked). A board that changed stays queued for the
+     * read their files (unlocked), then keep only rows that did not
+     * change in between (locked). A row that changed stays queued for the
      * next round.
      */
     @Override
@@ -1256,16 +1255,15 @@ public final class RoomBoardRepository implements BoardRepository, SyncStore {
         }
     }
 
-    /**
-     * Log blobs are verified and staged (fsync'd) before the lock is taken.
-     * Remote BOARD ink is ignored — Hand-off requires Ready-cover; catch-up
-     * restores via {@code notebook_logs} only.
-     */
     /** A page that carries every body it needs inline. */
     public void applyPull(PullPage page) throws IOException {
         applyPull(page, hash -> null);
     }
 
+    /**
+     * Log blobs are verified and staged (fsync'd) before the lock is taken.
+     * Catch-up restores ink from {@code notebook_logs} only.
+     */
     @Override
     public void applyPull(PullPage page, Blobs blobs) throws IOException {
         // Same Ready return as local deleteNotebook — before tombstone so

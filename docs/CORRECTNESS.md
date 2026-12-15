@@ -12,7 +12,7 @@ For the short version, see the [README](../README.md#the-only-three-irreversible
 | --- | --- |
 | **1. Corrupted data** | A stroke bound to the wrong page, a torn log, or a half-applied LWW merge cannot be “undone” by the user. The ink they thought they drew is gone or lies in the wrong place. |
 | **2. Lost data from pages** | Move / reorder / tear that drops a page (or files it into the wrong notebook so it looks gone) permanently removes that slice from where the user expects it. Intentional Wipe / Delete / Lasso Cut are out of scope. Wipe and Delete offer one Undo window; after it commits, the tear is the stored sheet. |
-| **3. Lost data from bad sync / restore** | Empty seeds overwriting cloud, a second Boox pushing while another is live, or Play cutover without a complete S3 backup permanently lose or clobber the library. Web titles/thumbs alone do not prove ink is safe. |
+| **3. Lost data from bad sync / restore** | Empty seeds overwriting cloud, a second Boox pushing while another is live, or Play cutover without a complete backup in R2 permanently lose or clobber the library. Web titles/thumbs alone do not prove ink is safe. |
 
 Everything else (chrome, sounds, scroll memory, tool underline) can be fixed in a later build without losing notes.
 
@@ -48,7 +48,7 @@ Not in that list → not claimed. See [Non-guarantees](#non-guarantees).
 ### Invariants enforced
 
 1. **Stroke ↔ picture at pen-down.** Pen callbacks are ordered on the main thread (Onyx `SFTouchRender` posts with ordinary messages). A scroll/tab change pauses raw drawing, then applies the new `InkViewport` in a later message. Every stroke already queued runs against the old picture.
-2. **Bind once.** At conversion, a stroke is attached to the page under its first point and stored in that page’s coordinates. Scroll never rewrites stored points.
+2. **Bind once.** At conversion, a stroke is stored in paper coordinates of the notebook, with no page. Its page is whichever slice its points fall in. Scroll never rewrites stored points.
 3. **Write-behind completeness.** One writer; staged file + `fsync` + atomic rename; under the lock the writer re-checks the snapshot is still newest and the page still live. Deleted/emptied pages are not resurrected by a stuck write.
 4. **Sync vs in-flight edit.** Pull skips pages with an unwritten local snapshot. Push sends only ink that is on disk and matches its row.
 5. **Whole-log apply (single live writer).** A notebook’s ink log is one object. Day to day the live Boox pushes; pull is catch-up. On the exception path (Hand off / history), conflict shelves the other log whole as a hidden copy — never splits a stroke mid-log. Not multi-device co-edit.
@@ -81,7 +81,7 @@ Write-behind means the newest snapshot per page can be lost if the process dies 
 
 | Invariant | Since |
 | --- | --- |
-| Resolve the slice by **page id**, never a cached `sliceIndex` | v46 |
+| Resolve the slice by **page id**; a page holds no index of its own, the paper looks it up | v46 |
 | Cross-notebook: **dest disk rewrite before source tear**; `holdFlush` vs queued `saveInk` | v46 / v61 |
 | Sync **pull** cannot replace a sheet while `holdFlush` | v62 |
 | Destination is the **open collection** (`collectionId`), not the midline page’s sheet | **v63** |
@@ -99,7 +99,7 @@ WorkManager → push (disk), then pull (skips `holdFlush` sheets).
 
 | Test | Claim |
 | --- | --- |
-| `PageMoveSafetyTest.staleSliceIndexStillMovesTheRequestedPageNotItsNeighbor` | Id, not index |
+| `PageMoveSafetyTest.movesTheRequestedPageByIdAfterAnEarlierPageWasDeleted` | Id, not index |
 | `PageMoveSafetyTest.crossNotebookPlaceBeforeRemovesSourceOnlyAfterDestHasPage` | Dest-before-source |
 | `PageMoveSafetyTest.sameNotebookPlaceBeforeKeepsEveryStrokeIdAndPageCount` | No drop on reorder |
 | `PageMoveScratchpadToSubNotebookTest.lastScratchpadPageIntoActionsLifeSubNotebookKeepsPageAndInk` | Nested dest |
@@ -139,11 +139,11 @@ Stored truth is each live `notebooks` row's `parent_id` + fractional `position`.
 | --- | --- |
 | Live-writer lease + `POST /sync/claim-writer` | Two Google devices both pushing |
 | Boox **Prepare transfer** then web **Hand off** (48h window) | Old device keeps writing after cutover starts; web Hand off without device prepare |
-| Hand off refused until prepare/lost-device + `backup-status` ready | Cutover without every board + `notebook_log` ink in S3 |
+| Hand off refused until prepare/lost-device + `backup-status` ready | Cutover without every `notebook_log` ink blob in R2 |
 | First sync **pull before push** | Empty Room + seed notebooks uploading first |
 | Seeds not queued until after restore pull; server rejects `updated_at === 0` clobber | Seed ids wiping a real cloud notebook |
 | `markSynced` only when outbox empty | “Caught up” lie while uploads pending |
-| Pull errors on missing S3 ink (cursor does not advance past it) | Silent hydrate with holes |
+| Pull errors on missing R2 ink (cursor does not advance past it) | Silent hydrate with holes |
 
 Safe Play cutover requires **all of**: Boox **Prepare transfer** under Google G, web banner **backup ready**, web **Hand off**, Play build same `SYNC_URL`, sign-in as G, then open ink on the new device before discarding Documents.
 
@@ -173,9 +173,9 @@ The sections above argue **logical** safety under concurrency. They do **not** c
 
 **Incident → fix:** Scratchpad `notebook_logs` ~**14.3 MB** in cloud (2026-10-12). On tip **≤ v68**, Prepare/sync Base64’d the whole `.zdl` into push JSON and peaked around a **~75 MB** alloc → OOM. **v69** uploads blobs **> 256 KiB** with `PUT /sync/blob/:hash` (raw octets, streamed from disk; hash via `sha256File` / `copyAndSha256`). Push JSON keeps only metadata; pull omits large Base64 and the client `GET`s raw. That removes the Prepare Base64 spike. It does **not** remove in-memory open/replay of the whole log, or pull assembling a full `byte[]` before `applyPull`.
 
-Server `bodyLimit` is **256 MB** (v69; was 64 MB) for both JSON and octet `/sync/blob` bodies. Large ink still prefers `/sync/blob` so push JSON stays small. Small blobs (≤ 256 KiB) still ride Base64 in JSON.
+The sync Worker accepts `PUT /sync/blob` bodies up to **256 MiB**. Large ink still prefers `/sync/blob` so push JSON stays small. Small blobs (≤ 256 KiB) still ride Base64 in JSON.
 
-### What is O(n) today (tip `main` / v69)
+### What is O(n) (as of v69; not re-measured since)
 
 | Path | Cost in n | Notes |
 | --- | --- | --- |
@@ -224,8 +224,7 @@ Orders of magnitude for **one notebook** (Scratchpad counts). “Strokes” = in
 Gate before tip APK / GitHub release:
 
 ```bash
-cd server && npm run smoke:prod
-# → scripts/smoke-sync-prod.sh against https://zetteldraw-sync.eltonlin1998.workers.dev
+bash server/scripts/smoke-sync-prod.sh   # defaults to https://zetteldraw-sync.eltonlin1998.workers.dev; SYNC_URL picks another host
 # Pass = unauthenticated 401/403 (route registered). Fail = 404 (not deployed).
 ```
 
@@ -243,17 +242,12 @@ State these out loud; do not paper over them.
 | **Kill after dest rewrite, before source flush** | Brief duplicate on disk possible; not silent drop, but not “exactly once” either. |
 | **Crash in the write-behind window** | Newest unflushed snapshot per page can be lost. |
 | **Unbounded library size** | Open/replay keeps whole `.zdl` + strokes; flush re-reads full file; pull still materializes large blobs as `byte[]`. v69 fixed Prepare Base64 OOM (~75 MB on ≤v68), not unbounded heap. |
-| **Web titles / thumbs ⇒ restore-safe** | Metadata and cached PNGs ≠ `notebook_logs` in S3. |
+| **Web titles / thumbs ⇒ restore-safe** | Metadata and cached PNGs ≠ `notebook_logs` in R2. |
 | **Partial outbox + uninstall** | Pending uploads die with the app data. |
-| **Missing S3 objects** | Pull refuses to advance; stuck until a device that still has the file re-pushes. |
+| **Missing R2 objects** | Pull refuses to advance; stuck until a device that still has the file re-pushes. |
 | **Documents mirror auto-import after uninstall** | Written on pull; manual last resort only. |
-| **Instant first paint after Play install** | Cold start / first sync delay (Render ~30–60s). |
+| **Instant first paint after Play install** | Cold start / first sync delay. |
 | **Intentional Wipe / Delete / Lasso Cut** | By design. Wipe and Delete are undoable until the snackbar window commits. |
 | **Pre-v63 misfiles already synced** | Wrong-dest Moves from older tip may still sit in a parent notebook on device/cloud. |
 | **SDK fence microsecond edge** | Theoretical pen-up at the exact instant a scroll starts; firmware may deliver or drop an in-progress stroke when raw drawing pauses. |
 
----
-
-## Related product docs (agent store / design notes)
-
-These live in the project agent store, not this GitHub tree: page-move safety (v46–v63), sync/restore SoT + Hand off (v64), Play cutover checklist, ink correctness (v13–v14). The claims above are what tip `main` code and tests enforce as of the versions cited.

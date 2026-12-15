@@ -95,7 +95,7 @@ public final class NotebookPaper {
         return notebookId == null ? SCRATCHPAD_ID : notebookId;
     }
 
-    /** New notebook at the Go 7 legacy width. */
+    /** New notebook at the default (Go 7) width. */
     public static NotebookPaper empty(int sliceHeight) {
         return empty(PAGE_WIDTH, sliceHeight);
     }

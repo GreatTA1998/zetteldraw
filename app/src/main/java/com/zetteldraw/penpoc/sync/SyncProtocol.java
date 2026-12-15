@@ -15,7 +15,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
-/** JSON shapes for {@code POST /sync/push} and {@code GET /sync/pull}; see server/README.md. */
+/** JSON shapes for {@code POST /sync/push} and {@code GET /sync/pull}; see {@code PushBody} / {@code PullResponse} in shared/sync/src/sync-core.ts. */
 final class SyncProtocol {
     static final String SCHEMA_HEADER = "X-Zetteldraw-Schema";
     /** @see SyncStore#INLINE_BLOB_MAX_BYTES */
@@ -42,7 +42,7 @@ final class SyncProtocol {
                     .put("base_rev", n.rev));
         }
         body.put("notebooks", notebooks);
-        // Tip never pushes BOARD ink (v136+); keep empty array for server validate.
+        // The wire format still has a boards array. This client has no boards, and the server ignores it.
         body.put("boards", new JSONArray());
         JSONArray logs = new JSONArray();
         for (NotebookLogEntity log : batch.logs) {
@@ -92,7 +92,7 @@ final class SyncProtocol {
             n.archived = j.optBoolean("archived", false);
             page.notebooks.add(n);
         }
-        // Pull boards are ignored (server emits []); catch-up ink is Ready .zdl only.
+        // The pull response still has a boards array (always []); it is not read.
         JSONArray logs = response.optJSONArray("logs");
         for (int i = 0; logs != null && i < logs.length(); i++) {
             page.logs.add(logFrom(logs.getJSONObject(i)));
@@ -134,7 +134,7 @@ final class SyncProtocol {
         return link;
     }
 
-    /** Shared ink-row JSON fields for board + log push bodies. */
+    /** Shared ink-row JSON fields for a log push row. */
     private static JSONObject inkJson(
             String id, String notebookId, String inkHash, long inkBytes, String conflictOf,
             long createdAt, long updatedAt, Long deletedAt) throws JSONException {

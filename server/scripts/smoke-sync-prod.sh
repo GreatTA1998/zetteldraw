@@ -2,10 +2,10 @@
 # Prod smoke: confirm PUT/GET /sync/blob/:hash are registered on the live sync API.
 #
 # Pass:  HTTP 401/403 with no/invalid auth (route exists; auth required).
-# Fail:  HTTP 404 (Fastify "Route PUT:/sync/blob/… not found" — not deployed yet).
+# Fail:  HTTP 404 (the Worker has no /sync/blob route — not deployed yet).
 #
 # Tip-ship: run before any APK that calls new /sync/* routes:
-#   cd server && npm run smoke:prod
+#   bash server/scripts/smoke-sync-prod.sh
 # See docs/CORRECTNESS.md § Tip ship / sync routes.
 set -euo pipefail
 
