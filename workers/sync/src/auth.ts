@@ -4,6 +4,8 @@ export type GoogleUser = { id: string; email: string | null };
 export type Principal = { kind: "google"; user: GoogleUser } | { kind: "device"; token: string };
 
 const ACCESS_PREFIX = "zd1.";
+/** The only account the optional smoke key can act as. */
+export const SMOKE_SUB = "staging-throwaway-gate0-20261213";
 const googleJwks = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 
 function b64url(buf: ArrayBuffer | Uint8Array | string): string {
@@ -96,6 +98,7 @@ export async function resolveBearer(
   authorization: string | undefined,
   opts: {
     sessionSecret: string;
+    smokeSecret?: string;
     deviceTokens: string[];
     googleClientIds: string[];
     libraryClaimed: boolean;
@@ -106,7 +109,11 @@ export async function resolveBearer(
     ? (authorization as string).slice(7).trim()
     : "";
   if (!token) return null;
-  const sessionUser = await verifyAccessToken(token, opts.sessionSecret);
+  let sessionUser = await verifyAccessToken(token, opts.sessionSecret);
+  if (!sessionUser && opts.smokeSecret) {
+    const smoke = await verifyAccessToken(token, opts.smokeSecret);
+    if (smoke?.id === SMOKE_SUB) sessionUser = smoke;
+  }
   if (sessionUser) return { kind: "google", user: sessionUser };
   if (token.includes(".")) {
     const googleUser = await verifyGoogleIdToken(token, opts.googleClientIds);
