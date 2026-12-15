@@ -86,29 +86,23 @@ public class PageChromeOpticalTest {
         assertEquals("⋮ finger box width", dp(root, 40), more.getWidth());
         assertEquals("⋮ finger box height", dp(root, 40), more.getHeight());
         assertEquals(20f, more.getTextSize() / root.getResources().getDisplayMetrics().scaledDensity, 0.01f);
-        assertEquals(Gravity.BOTTOM, more.getGravity() & Gravity.VERTICAL_GRAVITY_MASK);
+        assertEquals(Gravity.CENTER_VERTICAL, more.getGravity() & Gravity.VERTICAL_GRAVITY_MASK);
 
         // The three words keep one bottom line.
         assertEquals("Link/Reorder share bottom", bottomOnScreen(link), bottomOnScreen(reorder));
         assertEquals("Link/Move share bottom", bottomOnScreen(link), bottomOnScreen(move));
-        // Premise of the lift: with includeFontPadding off a label's bottom edge is
-        // exactly one Roboto descent below its baseline — for the 14sp word and for
-        // the 20sp ⋮ (fallback line spacing pinned off, so Noto's descent never leaks in).
-        assertEquals("Move bottom = baseline + descent",
-                move.getPaint().getFontMetricsInt().descent, move.getHeight() - move.getBaseline());
-        assertEquals("⋮ bottom = baseline + descent",
-                more.getPaint().getFontMetricsInt().descent, more.getHeight() - more.getBaseline());
         // Ink midlines meet by the text-bounds definition …
         assertEquals("⋮ vs Move ink midline (text bounds)",
                 glyphCenterOnScreen(more), glyphCenterOnScreen(move), 1f);
 
         View pageSlot = (View) link.getParent().getParent().getParent();
-        // Link rim inset; Link↔Reorder / Move↔⋮ gutters unchanged (gutter is on the ⋮ host).
-        assertEquals(dp(root, 22), ((ViewGroup.MarginLayoutParams) ((View) link.getParent().getParent())
-                .getLayoutParams()).leftMargin);
+        // Header row: number · Link · Reorder · Share … Move · ⋮. Gutters unchanged.
+        TextView number = find(root, "1/1");
+        assertNotNull(number);
+        assertEquals("number leads the header row", number.getParent(), link.getParent());
+        assertEquals(dp(root, 10), ((ViewGroup.MarginLayoutParams) number.getLayoutParams()).leftMargin);
         assertEquals(dp(root, 14), ((ViewGroup.MarginLayoutParams) reorder.getLayoutParams()).leftMargin);
-        assertEquals(dp(root, 20), ((ViewGroup.MarginLayoutParams) ((View) more.getParent())
-                .getLayoutParams()).leftMargin);
+        assertEquals(dp(root, 20), ((ViewGroup.MarginLayoutParams) more.getLayoutParams()).leftMargin);
 
         // … and by the rendered pixels: dark-pixel midline of the dots vs of the
         // word Link, and the rim insets of the first / last ink on the row.
@@ -120,12 +114,15 @@ public class PageChromeOpticalTest {
         assertEquals("⋮ vs Link ink midline (pixels)", dots.exactCenterY(), word.exactCenterY(), dp(root, 1));
         int[] slotLoc = new int[2];
         pageSlot.getLocationOnScreen(slotLoc);
-        int leftInset = word.left - slotLoc[0];
+        Rect num = inkPixels(screen, number);
+        int leftInset = num.left - slotLoc[0];
         int rightInset = slotLoc[0] + pageSlot.getWidth() - dots.right;
-        assertEquals("Link ink ≈ 22dp from rim (+ L side bearing)", dp(root, 22), leftInset, dp(root, 2));
-        assertEquals("⋮ ink inset mirrors Link", leftInset, rightInset, dp(root, 2));
-        // The dots stay clear of the dashed edge: lowest dot ≥ 16dp above the slot bottom.
-        assertTrue("⋮ clear of dash", slotLoc[1] + pageSlot.getHeight() - dots.bottom >= dp(root, 16));
+        assertEquals("number ink ≈ 10dp from the left rim", dp(root, 10), leftInset, dp(root, 2));
+        assertEquals("⋮ ink ≈ 22dp from the right rim", dp(root, 22), rightInset, dp(root, 2));
+        // The header sits at the top of the page: the row is within the first 60dp.
+        assertTrue("header at top", dots.bottom - slotLoc[1] <= dp(root, 60));
+        // The number shares the row's midline with the words.
+        assertEquals("number vs Link ink midline (pixels)", num.exactCenterY(), word.exactCenterY(), dp(root, 2));
 
         controller.pause().stop().destroy();
     }

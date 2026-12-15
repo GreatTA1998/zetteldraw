@@ -208,7 +208,7 @@ public class LaunchTest {
         FrameLayout area = (FrameLayout) areaField.get(activity);
         int before = heightField.getInt(activity);
         assertTrue(before > 0);
-        View slot = (View) CanvasActivitySmokeTest.pageLabelViews(activity.getWindow().getDecorView()).get(0).getParent();
+        View slot = (View) CanvasActivitySmokeTest.pageLabelViews(activity.getWindow().getDecorView()).get(0).getParent().getParent().getParent();
         int openedSlice = slot.getLayoutParams().height;
         assertTrue(openedSlice > 0);
 
