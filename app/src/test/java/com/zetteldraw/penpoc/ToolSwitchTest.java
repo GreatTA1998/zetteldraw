@@ -628,6 +628,51 @@ public class ToolSwitchTest {
         controller.pause().stop().destroy();
     }
 
+    /** Live Onyx ink and the committed stroke both follow the one pen width. */
+    @Test
+    public void penWidthDrivesLiveInkAndCommittedStrokeAlike() {
+        Board page = paperPage();
+        PageInkView ink = show(laidOut(page));
+        settle();
+        assertEquals(InkRenderer.BASE_WIDTH_PX * ink.inkScale(), pen.width, 1e-4f);
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(points(100f, 100f)));
+        settle();
+        int thickest = PenWidth.MM.length - 1;
+        ink.setPenWidth(PenWidth.px(thickest));
+        settle();
+        assertEquals(PenWidth.px(thickest) * ink.inkScale(), pen.width, 1e-4f);
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(points(100f, 300f)));
+        settle();
+        float ratio = PenWidth.MM[thickest] / 0.5f;
+        assertEquals(paper.strokes().get(0).maxWidth * ratio, paper.strokes().get(1).maxWidth, 1e-3f);
+    }
+
+    /** Re-tapping Pen opens the width popover with ink paused; releasing on a tick saves it and closes. */
+    @Test
+    public void penRetapPicksAWidthThatPersists() {
+        ZettelData.resetForTest();
+        ActivityController<CanvasActivity> controller = Robolectric.buildActivity(CanvasActivity.class).setup();
+        View root = controller.get().getWindow().getDecorView();
+        settle();
+        PageInkView ink = findInk(root);
+        ink.onSurface(true);
+        ink.dispatchWindowVisibilityChanged(View.VISIBLE);
+        settle();
+        View penButton = byDescription(root, "Pen").get(0);
+        assertTrue(penButton.performClick());
+        settle();
+        android.widget.SeekBar bar = (android.widget.SeekBar) byDescription(root, "Pen width 0.5 mm").get(0);
+        assertFalse("pen is paused under the popover", ink.inkEnabled());
+        int thickest = PenWidth.MM.length - 1;
+        bar.setProgress(thickest);
+        org.robolectric.Shadows.shadowOf(bar).getOnSeekBarChangeListener().onStopTrackingTouch(bar);
+        settle();
+        assertTrue("popover closed and pen resumed", byDescription(root, "Pen width 3.0 mm").isEmpty());
+        assertEquals(thickest, PenWidth.load(context));
+        assertEquals(PenWidth.px(thickest) * ink.inkScale(), pen.width, 1e-4f);
+        controller.pause().stop().destroy();
+    }
+
     private Board paperPage() {
         if (paper.indexOfSliceId("a") < 0) {
             paper.appendBlankPage("a");
@@ -766,6 +811,7 @@ public class ToolSwitchTest {
         boolean brush;
         boolean render;
         int strokeStyle = -1;
+        float width;
         int strokeColor = 0;
         private int seq;
         /** Sequence number of the last {@code setRawDrawingEnabled(true)}, or -1. */
@@ -792,6 +838,7 @@ public class ToolSwitchTest {
         @Override
         public void setStyle(SurfaceWorker.Style next) {
             strokeStyle = next.strokeStyle;
+            width = next.width;
             strokeColor = next.color;
             brush = next.brush;
             render = next.render;
