@@ -39,6 +39,7 @@ export interface Env {
   INK: R2Bucket;
   HYPERDRIVE: Hyperdrive;
   SESSION_SECRET: string;
+  SMOKE_SESSION_SECRET?: string;
   GOOGLE_CLIENT_IDS: string;
   DEVICE_TOKENS: string;
 }
@@ -166,6 +167,7 @@ export default {
         const claimedBy = await getLibraryClaimer(db);
         const p = await resolveBearer(requestBearer(request), {
           sessionSecret: env.SESSION_SECRET,
+          smokeSecret: env.SMOKE_SESSION_SECRET,
           deviceTokens,
           googleClientIds,
           libraryClaimed: claimedBy !== null,
