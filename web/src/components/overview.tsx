@@ -20,6 +20,7 @@ import {
   type Notebook,
   type Page,
   type PageLink,
+  type WriterStatus,
 } from "@/lib/api";
 
 const MIN_COLUMNS = 2;
@@ -153,6 +154,22 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     keepPreviousData: true,
     errorRetryCount: 1,
   });
+  const writerRes = useSWR<WriterStatus>(api.writerKey, fetcher, {
+    refreshInterval: REFRESH_MS,
+    errorRetryCount: 1,
+  });
+  const booxBusy = Boolean(
+    writerRes.data && (writerRes.data.syncing || writerRes.data.transfer_prepared || writerRes.data.handoff_open),
+  );
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (pages) {
+      setSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlow(true), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [pages, notebooksRes.error, pagesRes.error]);
 
   const viewerIndex = useMemo(() => {
     if (!viewerTarget || !pages) return null;
@@ -227,7 +244,7 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <NotebookNav
         notebooks={notebooks}
-        loadFailed={Boolean(notebooksRes.error && !notebooks)}
+        loadFailed={Boolean((notebooksRes.error || slow) && !notebooks)}
         selectedId={selected?.id}
         onSelect={select}
         onSignOut={canSignOut ? signOut : undefined}
@@ -284,12 +301,25 @@ function Library({ onSignedOut, canSignOut = false }: { onSignedOut: () => void;
               </AlertDescription>
             </Alert>
           ) : null}
+          {(booxBusy || slow) && !pages ? (
+            <Alert className="mb-3">
+              <AlertCircle />
+              <AlertTitle>Boox sync in progress</AlertTitle>
+              <AlertDescription>
+                Your Boox is preparing a hand-off and syncing, pages may load slowly or not at all. Cancel it on the
+                Boox or wait.
+                <Button variant="outline" size="sm" className="mt-2" onClick={() => refreshAll()}>
+                  Retry
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {notebooksRes.error && !unauthorized ? (
             <LoadError error={notebooksRes.error} onRetry={() => refreshAll()} />
           ) : pagesRes.error && !unauthorized ? (
             <LoadError error={pagesRes.error} onRetry={() => pagesRes.mutate()} />
           ) : !pages ? (
-            <PageGridSkeleton columns={columns} />
+            slow || booxBusy ? null : <PageGridSkeleton columns={columns} />
           ) : libraryEmpty ? (
             <EmptyLibrary />
           ) : pages.length === 0 ? (

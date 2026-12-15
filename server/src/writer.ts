@@ -32,6 +32,8 @@ export interface WriterStatus {
    */
   can_hand_off: boolean;
   backup_ready: boolean;
+  /** Live Boox touched the lease in the last two minutes. */
+  syncing: boolean;
   note: string;
 }
 
@@ -82,6 +84,7 @@ export async function getWriterStatus(
       lost_device_ack_at: null,
       can_hand_off: false,
       backup_ready: backupReady,
+      syncing: false,
       note: "No live device yet. The first Boox that signs in and syncs becomes the live writer.",
     };
   }
@@ -102,6 +105,7 @@ export async function getWriterStatus(
       lost_device_ack_at: row.lost_device_ack_at,
       can_hand_off: false,
       backup_ready: backupReady,
+      syncing: now - row.last_seen_at < 120_000,
       note: "Hand off is open. Install the app on the new device, sign in with the same Google account, and wait for sync. The old device cannot upload until you cancel or a new device claims.",
     };
   }
@@ -134,6 +138,7 @@ export async function getWriterStatus(
     lost_device_ack_at: row.lost_device_ack_at,
     can_hand_off: canHandOff,
     backup_ready: backupReady,
+    syncing: now - row.last_seen_at < 120_000,
     note,
   };
 }

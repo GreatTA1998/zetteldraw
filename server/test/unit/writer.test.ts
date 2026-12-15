@@ -130,6 +130,7 @@ describe("live writer lease", () => {
     const { pool } = poolWithState(liveRow());
     const status = await getWriterStatus(pool, "u1", true);
     expect(status.can_hand_off).toBe(false);
+    expect(status.syncing).toBe(false);
     await expect(handOff(pool, "u1", true)).rejects.toThrow(/Prepare transfer/i);
   });
 

@@ -12,6 +12,8 @@ export function createPool(databaseUrl: string, caCert?: string): pg.Pool {
   return new pg.Pool({
     connectionString: databaseUrl,
     max: POOL_MAX,
+    // A web read must not wait forever for a pooled client.
+    connectionTimeoutMillis: 8_000,
     ...(caCert ? { ssl: { ca: caCert, rejectUnauthorized: true } } : {}),
   });
 }

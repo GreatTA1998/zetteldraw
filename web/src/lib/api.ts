@@ -64,10 +64,11 @@ export function notebookInkUrl(notebookId: string): string {
   return proxied(`/web/notebooks/${notebookId}/ink`)!;
 }
 
-const REQUEST_TIMEOUT_MS = 90_000;
+const REQUEST_TIMEOUT_MS = 8_000;
+const WRITE_TIMEOUT_MS = 90_000;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(path.startsWith("/api/zd/") ? REQUEST_TIMEOUT_MS : WRITE_TIMEOUT_MS);
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   let res: Response;
   try {
@@ -157,6 +158,8 @@ export interface WriterStatus {
   lost_device_ack_at: number | null;
   can_hand_off: boolean;
   backup_ready: boolean;
+  /** Absent on an older server. True when the live Boox synced in the last two minutes. */
+  syncing?: boolean;
   note: string;
 }
 
