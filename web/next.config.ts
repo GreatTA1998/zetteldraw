@@ -2,7 +2,7 @@ import path from "node:path";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // The Docker image runs the self-contained server; `next start` (Render, local) needs the default output.
+  // The Docker image runs the self-contained server; `next start` (local) needs the default output.
   output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
   turbopack: {
     root: path.resolve(process.cwd(), ".."),

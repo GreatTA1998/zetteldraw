@@ -1,4 +1,4 @@
-/** Shared runtime-agnostic primitives for Render (pg.Pool) and Cloudflare Worker (postgres.js). */
+/** Shared runtime-agnostic primitives for the Cloudflare Worker (postgres.js) and the test fake. */
 
 export const SCHEMA_VERSION = 5;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

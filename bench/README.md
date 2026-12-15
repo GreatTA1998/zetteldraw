@@ -1,5 +1,7 @@
 # Notebook benchmark: main, this branch, tldraw, Excalidraw
 
+A record of one past run, not of the current code: "main" is `ed7a253` and "this branch" is the web-engine branch as it was then.
+
 One notebook, four apps, the same machine and browser. The notebook is a
 full-size copy of Elton's largest log (32,413,027 bytes, sha256 `5862b560…`;
 72 pages, 16,892 strokes, 940,586 points). Its strokes are his data, so

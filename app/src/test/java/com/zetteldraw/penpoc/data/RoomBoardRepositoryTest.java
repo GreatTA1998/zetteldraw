@@ -112,7 +112,7 @@ public class RoomBoardRepositoryTest {
 
     @Test
     public void pagesEmptyUntilReady() {
-        assertTrue("Ready-only: no fallthrough to BoardEntity rows", repo.scratchpadPages().isEmpty());
+        assertTrue("no pages until the sheet is Ready", repo.scratchpadPages().isEmpty());
         assertTrue(repo.ensureSheet(null, Device.PAGE));
         assertTrue("Ready empty sheet has no soft trailing blank", repo.scratchpadPages().isEmpty());
     }

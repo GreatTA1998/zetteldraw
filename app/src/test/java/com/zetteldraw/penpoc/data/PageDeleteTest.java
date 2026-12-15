@@ -29,7 +29,7 @@ import java.util.List;
 /**
  * Ready-path delete removes a paper slice. Sync of the delete is deferred until
  * {@link BoardRepository#commitPendingDelete} (Undo window); then the notebook
- * log outbox carries it — not a BoardEntity tombstone. Delete / Undo / commit
+ * log outbox carries it. Delete / Undo / commit
  * touch only the page's own open sheet.
  */
 @RunWith(RobolectricTestRunner.class)

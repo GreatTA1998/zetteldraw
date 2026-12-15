@@ -189,8 +189,7 @@ public interface SyncStore {
 
     /**
      * Shared notebook/log/link + small-blob bags for push and pull.
-     * Push adds large-file maps; pull adds cursor paging. BOARD bags are gone —
-     * Ready {@code .zdl} / LOG is the only ink sync SoT.
+     * Push adds large-file maps; pull adds cursor paging.
      */
     class EntityBag {
         public final List<NotebookEntity> notebooks = new ArrayList<>();

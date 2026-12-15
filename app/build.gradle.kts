@@ -44,7 +44,7 @@ android {
         applicationId = "com.zetteldraw.penpoc"
         minSdk = 26
         targetSdk = 36
-        // Unified tip branch — bump versionCode on every tip ship.
+        // Bump versionCode on every tip ship.
         versionCode = 285
         versionName = "5.64"
         ndk {

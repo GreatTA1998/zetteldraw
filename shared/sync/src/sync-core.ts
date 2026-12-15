@@ -1,6 +1,6 @@
 /**
  * Shared sync data plane: push, pull, logHeads, backupStatus, and atomic prepareSeal.
- * Runs identically on Render (pg.Pool) and Cloudflare Workers (postgres.js + R2).
+ * Runs on Cloudflare Workers (postgres.js + R2) and, in the tests, on an in-memory fake.
  */
 
 import {

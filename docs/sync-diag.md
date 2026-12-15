@@ -31,7 +31,7 @@ UI thread and does not block Prepare or WorkManager sync.
 Writes are best-effort: auth required, schema check skipped, always `{ok:true}`.
 Postgres table `sync_diag` (account-migrations `0005` + `0006 body`).
 
-**Retention (Worker, not live until deploy):** after each insert, rows older
+**Retention (Worker):** after each insert, rows older
 than 14 days are deleted, and each `device_id` keeps its newest 400 rows.
 
 ## Crashes
@@ -49,8 +49,6 @@ SOURCE=/cursor/stores/self/internal/supabase.env ./scripts/read-device-logs.sh
 DEVICE_ID=<id> LIMIT=50 ./scripts/read-device-logs.sh
 FOLLOW=1 DEVICE_ID=<id> ./scripts/read-device-logs.sh
 ```
-
-`scripts/query-sync-diag.sh` is the same query (kept for old notes).
 
 ## Launch log viewer
 

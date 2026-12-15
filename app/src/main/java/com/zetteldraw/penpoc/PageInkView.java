@@ -581,7 +581,7 @@ public final class PageInkView extends FrameLayout {
                 invalidatePage(page.id);
             }
         }
-        // Paper edits are recorded against one board (usually slice 0) but move
+        // Paper edits are recorded against one page (usually the first) but move
         // ink on every slice the strokes touch — clear every page of that sheet.
         for (NotebookPaper paper : papers) {
             invalidatePaperRegion(paper, new RectF(-1e9f, -1e9f, 1e9f, 1e9f));

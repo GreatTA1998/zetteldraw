@@ -13,8 +13,6 @@ import java.util.List;
  * <p><b>Not</b> the source of truth for page count. Length comes only from the
  * Ready ink-log via {@link com.zetteldraw.penpoc.data.InkSheetStore}. Prefs must
  * never gate how many pages the UI may paint (v80 trust trap).
- *
- * <p>See docs/ink-sot-rewrite.md.
  */
 public final class CollectionNav {
     public static final String PREF_SCROLL_PREFIX = "scroll_";

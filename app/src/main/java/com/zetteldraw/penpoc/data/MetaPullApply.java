@@ -16,7 +16,6 @@ import com.zetteldraw.penpoc.data.db.ZettelDao;
  * is complete (server {@code backupStatus}); this class does not touch ink blobs.
  *
  * @see Lww
- * @see docs/ink-sot-rewrite.md
  */
 public final class MetaPullApply {
     /** Bridge into Room / outbox owned by the repository. */

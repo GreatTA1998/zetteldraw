@@ -20,9 +20,9 @@ import java.net.URLEncoder;
 /** Plain HttpURLConnection transport; Google {@code zd1.*} access token (or legacy device token). */
 public final class SyncClient {
     private static final int CONNECT_TIMEOUT_MS = 30_000;
-    /** Long enough for a Render free instance to wake from sleep (~30-60 s) on the first request. */
+    /** Generous read timeout for an ordinary request on a slow mobile link. */
     private static final int READ_TIMEOUT_MS = 90_000;
-    /** Scratchpad primary is ~17 MiB; slow Wi‑Fi + cold Render needs headroom. */
+    /** Scratchpad primary is ~17 MiB; slow Wi‑Fi needs headroom. */
     private static final int BLOB_READ_TIMEOUT_MS = 180_000;
     private static final int BLOB_GET_ATTEMPTS = 3;
     private static final int BLOB_PUT_ATTEMPTS = 3;
@@ -48,7 +48,7 @@ public final class SyncClient {
 
     /**
      * Probe {@code /healthz}. Throws {@link SchemaMismatch} unless the server
-     * speaks this app's schema. The Room-5-to-server-4 shim left with Fly.
+     * speaks this app's schema.
      */
     public void negotiateSchema() throws IOException {
         int server = fetchServerSchema();
@@ -177,7 +177,7 @@ public final class SyncClient {
         String q = deviceId == null || deviceId.isEmpty()
                 ? ""
                 : "?device_id=" + URLEncoder.encode(deviceId, StandardCharsets.UTF_8.name());
-        // Same headroom as GET — large Scratchpad upload on slow Wi‑Fi + cold Render.
+        // Same headroom as GET — large Scratchpad upload on slow Wi‑Fi.
         HttpURLConnection conn = open("PUT", "/sync/blob/" + hash + q, BLOB_READ_TIMEOUT_MS);
         try {
             conn.setDoOutput(true);
@@ -198,7 +198,7 @@ public final class SyncClient {
             int code = conn.getResponseCode();
             String text = readChecked(conn, code);
             if (code == 404) {
-                // Prod briefly lacked these routes when v69 shipped ahead of Render deploy.
+                // The server has no /sync/blob route yet (this app shipped ahead of the Worker).
                 throw new IOException("Sync server updating — retry Prepare transfer in a minute.");
             }
             if (code < 200 || code >= 300) {

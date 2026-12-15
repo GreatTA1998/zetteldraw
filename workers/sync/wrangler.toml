@@ -17,5 +17,4 @@ bucket_name = "zetteldraw-ink"
 binding = "HYPERDRIVE"
 id = "c2b0613503a342ebad7245c0832cabe2"
 
-# Secrets (wrangler secret put / CF API): SESSION_SECRET, GOOGLE_CLIENT_IDS, DEVICE_TOKENS
-# Optional: same SESSION_SECRET as Render so zd1 tokens work during dual-run.
+# Secrets (wrangler secret put / CF API): SESSION_SECRET, GOOGLE_CLIENT_IDS, DEVICE_TOKENS, optional SMOKE_SESSION_SECRET

@@ -2,7 +2,7 @@
 """PR net LOC from the cloc code column.
 
 Usage: scripts/pr-loc.py [base] [--check]
-  base defaults to origin/main. Counts base...HEAD (merge-base of base and HEAD).
+  base defaults to origin/origin-main. Counts base...HEAD (merge-base of base and HEAD).
   Production: app/src/main, server/src, web/src, shared/*/src, workers/*/src.
   Tests: app/src/test, app/src/androidTest, and test/testdata/fixture paths,
   plus *.test.* and *.spec.*. Lockfiles and generated trees are excluded.
@@ -130,7 +130,7 @@ def main():
         sys.stderr.write(__doc__)
         return 2
     os.chdir(git("rev-parse", "--show-toplevel").strip())
-    base = args[0] if args else os.environ.get("NETLOC_BASE", "origin/main")
+    base = args[0] if args else os.environ.get("NETLOC_BASE", "origin/origin-main")
     merge, report = measure(base)
     prod, text = render(base, merge, report)
     sys.stdout.write(text)

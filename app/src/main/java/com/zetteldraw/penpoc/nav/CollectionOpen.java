@@ -12,7 +12,6 @@ import java.util.List;
  * loads Ready pages and paints; it must not invent page counts here.
  *
  * @see CollectionNav
- * @see docs/ink-sot-rewrite.md
  */
 public final class CollectionOpen {
     private CollectionOpen() {

@@ -319,7 +319,7 @@ public class InkNavigationTest {
     private static void seed(BoardRepository repo, String notebookId) {
         assertTrue(repo.ensureSheet(notebookId, 800));
         Board blank = repo.createPage(notebookId);
-        // One flush grows 40 inked slices (was 40×60 BoardEntity saves before Ready-only).
+        // One flush grows 40 inked slices.
         for (int p = 0; p < 40; p++) {
             com.zetteldraw.penpoc.data.TestInk.appendCovering(
                     blank.paper(),

@@ -8,9 +8,8 @@ import java.util.List;
  * What the UI calls. Nothing here touches the network or waits on sync.
  * Structural writes (move, wipe, delete, notebooks) finish before returning;
  * {@link #saveInk} is write-behind. Returned {@link Board} instances are
- * shared: the same id always maps to the same object, so the UI thread can
- * mutate {@code strokes} and then call {@link #saveInk}. Only the UI thread
- * mutates {@code strokes}.
+ * shared: the same id always maps to the same object. A page's ink lives on its
+ * notebook's {@code paper()}: edit the paper, then call {@link #saveInk}.
  */
 public interface BoardRepository {
     List<NotebookInfo> notebooks();
@@ -62,7 +61,7 @@ public interface BoardRepository {
      */
     boolean ensureSheet(String notebookId, int pageWidth, int pageHeight);
 
-    /** {@link #ensureSheet(String, int, int)} at the Go 7 legacy page width. */
+    /** {@link #ensureSheet(String, int, int)} at the default (Go 7) page width. */
     default boolean ensureSheet(String notebookId, int pageHeight) {
         return ensureSheet(notebookId, NotebookPaper.PAGE_WIDTH, pageHeight);
     }
@@ -89,7 +88,7 @@ public interface BoardRepository {
     /**
      * Append the page as the newest page of the notebook. Ready sheets only —
      * same {@link #placePageBefore} spine as the UI Move menu (slice id
-     * preserved, dest-first disk). Paper-null / unmigrated ids return false.
+     * preserved, dest-first disk). Paper-null ids return false.
      *
      * @return false when nothing changed (not Ready, missing source/dest, etc.)
      */
@@ -125,7 +124,7 @@ public interface BoardRepository {
      * Clear one Ready page's ink in memory, on its own sheet only. The page
      * stays. Disk and outbox wait for {@link #commitPendingDelete} so the UI
      * can offer the same one Undo as delete. A new wipe or delete commits any
-     * prior pending tear first. Paper-null / unmigrated ids return false.
+     * prior pending tear first. Paper-null ids return false.
      *
      * @return false when the page is not on a Ready sheet
      */

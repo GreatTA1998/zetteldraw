@@ -18,7 +18,7 @@ const OTHER = "device-other";
 const LOG = "11111111-1111-4111-8111-111111111111";
 const PAGE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
-describe("lease gates that the Fastify twin used to pin", () => {
+describe("lease gates", () => {
   it("blocks Hand off until Prepare transfer, even when backup is ready", async () => {
     const db = new FakePostgres();
     await claimWriter(db, USER, DEV, "Boox", { now: 100 });
