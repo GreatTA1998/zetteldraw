@@ -261,3 +261,19 @@ Branch, base, and purpose are the Origin pull request. LOC is the production net
 | 164 | `cursor/session-fold-6d4b` | `cursor/native-controls-6d4b` | Fold /api/session onto one handler | −20 production (web −25, door +5). Not deployed. | Not deployed. Same rebase requirement as #163. |
 | 165 | `cursor/tip-put-door-6d4b` | `cursor/session-fold-6d4b` | Move tip publish onto the door | −63 production. Not deployed. | Not deployed. Same rebase requirement as #163. Do not delete zetteldraw-tip and do not bind TIP_TOKEN until this is green. |
 | 166 | `cursor/fast-byte-copy-72f6` | `main` | Copy notebook logs into wasm a word at a time | +56 production, waived LOC-OK for the measured copy. The patch is live via cursor/byte-copy-deploy-6d4b, not by deploying this branch alone. | Live on zetteldraw.com via cursor/byte-copy-deploy-6d4b (57a7498, cherry-pick of 41bed744 onto the schema tree). |
+
+## Box secrets (added 2026-12-15; paths only, values are never written here)
+
+All on the Grok Bot box, directory `/workspace/secrets/` (mode 700), files mode 600. Never print them.
+
+| File | What it is | Used for |
+|---|---|---|
+| `/workspace/secrets/cloudflare-deploy-token` | Cloudflare account API token `zetteldraw-box-deploy` (Workers Scripts Write, Workers R2 Storage Read, Workers Tail Read). No Hyperdrive or Account Settings access. | `wrangler versions upload/deploy`, `deployments`, `tail`. Always export `CLOUDFLARE_ACCOUNT_ID=abd177cb8ee1f48845eb1df2cc244060` so wrangler skips the memberships lookup. |
+| `/workspace/secrets/smoke-session-secret` | Raw smoke signing key. Set as the Worker secret `SMOKE_SESSION_SECRET` on `zetteldraw` and `zetteldraw-sync`. | Signs `zd1` tokens that the Workers accept only for the throwaway user `staging-throwaway-gate0-20261213`. |
+
+- `SESSION_SECRET` and `DATABASE_URL_POOLER` are not on the box and nobody needs to know them. `SESSION_SECRET` is a Worker secret that Cloudflare never returns. It is not rotated, because that would sign out every user. The smoke key replaces it for smokes.
+- Smoke usage: `SESSION_SECRET=$(cat /workspace/secrets/smoke-session-secret) node scripts/smoke/web.mjs` (the script signs with whatever `SESSION_SECRET` holds). Never run it as Elton.
+- Lease reads: when `DATABASE_URL_POOLER` is missing, read and age only the throwaway user's lease row with the Supabase connector's SQL tool on project `hlpefowgmozkkiydkccw`.
+- Rule enforced in code: `resolveBearer` in `workers/sync/src/auth.ts` accepts a token signed with `SMOKE_SESSION_SECRET` only when `sub === SMOKE_SUB`. The door Worker runs the same function through `sync.fetch`.
+- To turn the smoke key off: `wrangler versions secret delete SMOKE_SESSION_SECRET --name zetteldraw` (and `--name zetteldraw-sync`), then deploy.
+- Other Fly and R2 tokens in `/workspace` (`zetteldraw-r2-token.txt`, `fly-token.env`, `zetteldraw-fly-deploy.env`) are older and are not for deploys.
