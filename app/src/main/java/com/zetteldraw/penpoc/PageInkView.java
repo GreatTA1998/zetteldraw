@@ -28,6 +28,7 @@ import com.zetteldraw.penpoc.data.NotebookPaper;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -112,8 +113,6 @@ public final class PageInkView extends FrameLayout {
     private final RectF scribbleDirty = new RectF();
     /** Test: last leave-scribble used scribbleDirty HAND_WRITING (not full-panel). */
     boolean lastScribbleDropWasDirty;
-    /** Eraser pass in progress: the SDK must not draw ink for it. */
-    private boolean eraseRenderOff;
     private static final long PEN_OFF_DEADLINE_MS = 1_000;
     private final Runnable applyDespiteStuckPen = this::applyDespiteStuckPen;
     /** What the surface shows; pen points convert through this. Written on the main thread only. */
@@ -139,18 +138,18 @@ public final class PageInkView extends FrameLayout {
      */
     private volatile Tool tool = Tool.PEN;
     /**
-     * What TouchHelper is set to. May lag {@link #tool} until {@link #commitTool}
-     * runs; a stroke already on the glass keeps this until lift so the Boox
-     * finishes that stroke in the tool it started with. Not a second "selected"
-     * flag for chrome.
+     * What TouchHelper is set to. May lag {@link #tool}: it is written only by
+     * {@link #pushToolStyle}, and only while {@link #openStrokes} is empty, so no
+     * stroke on the glass ever sees it change. Not a second "selected" flag for chrome.
      */
     private volatile Tool firmwareTool = Tool.PEN;
-    /** Captured at pen-down. The point list is committed as this, not as whatever the buttons say later. */
-    private Tool strokeTool;
-    private boolean pointsCommitted;
-    private boolean penLifted;
-    /** Begins without a point-list yet. Raw-off drops those lists on Boox (Ready loss). */
-    private int openStrokeLists;
+    /**
+     * Strokes the SDK began whose point list has not arrived, oldest first, each
+     * with the tool read once at its pen-down. The SDK delivers one list per
+     * begin, in order, so the head classifies the next list. Nothing else decides
+     * whether a list inks, erases or lassos.
+     */
+    private final ArrayDeque<OpenStroke> openStrokes = new ArrayDeque<>();
     private List<Rect> extraExcludeRects = new ArrayList<>();
 
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -489,8 +488,6 @@ public final class PageInkView extends FrameLayout {
         if (next != tool) {
             return;
         }
-        // The button and the firmware style stay the same tool. A stroke already
-        // down keeps the tool it started with via strokeTool, captured at pen-down.
         pushToolStyle();
     }
 
@@ -501,9 +498,10 @@ public final class PageInkView extends FrameLayout {
      * {@link #RENDER_RESUME_MS} (v186–v190). Eraser keeps render off.
      */
     private void pushToolStyle() {
+        // Strokes still in flight keep the firmware they were drawn with; the last
+        // list to arrive calls back here. Raw-off before then also drops lists on Boox.
+        if (!openStrokes.isEmpty()) return;
         boolean droppingScribble = rawOn && renderOn() && tool != firmwareTool;
-        // Raw-off before outstanding lists arrive loses Ready ink (eraser after a burst).
-        if (droppingScribble && openStrokeLists > 0) return;
         firmwareTool = tool;
         if (droppingScribble && surfaceView.getWidth() > 0) {
             scheduleResume();
@@ -520,7 +518,7 @@ public final class PageInkView extends FrameLayout {
 
     /** Whether live ink paints: not for the eraser, a side-button erase, or while a repaint settles. */
     private boolean renderOn() {
-        return firmwareTool != Tool.ERASER && !eraseRenderOff && !resumePending;
+        return firmwareTool != Tool.ERASER && openStrokes.stream().noneMatch(o -> o.tool == Tool.ERASER) && !resumePending;
     }
 
     Tool tool() {
@@ -816,6 +814,14 @@ public final class PageInkView extends FrameLayout {
     /** Hands the pen state the main thread wants to the worker; the worker skips calls that change nothing. */
     private void syncRaw() {
         boolean on = canInk() && surfaceVisible() && fullFrameId == 0;
+        if (rawOn && !on && !openStrokes.isEmpty()) {
+            // Lists read before raw-off reach the main queue before this runs; any
+            // stroke still open then was dropped by the SDK and will never arrive.
+            ArrayList<OpenStroke> dropped = new ArrayList<>(openStrokes);
+            worker.whenPenOff(() -> {
+                if (openStrokes.removeAll(dropped)) pushToolStyle();
+            });
+        }
         rawOn = on;
         if (on) {
             penEverOn = true;
@@ -852,7 +858,7 @@ public final class PageInkView extends FrameLayout {
             // Captured now, not when the point list arrives: a tool tap in between
             // must not reclassify this stroke. shortcutErase is the side button.
             Tool mode = shortcutErase ? Tool.ERASER : firmwareTool;
-            onMain(() -> beginStroke(mode));
+            onMain(() -> beginStroke(new OpenStroke(mode)));
         }
 
         @Override
@@ -879,7 +885,7 @@ public final class PageInkView extends FrameLayout {
         @Override
         public void onBeginRawErasing(boolean shortcutErase, TouchPoint point) {
             penDownViewport = shown;
-            onMain(() -> beginStroke(Tool.ERASER));
+            onMain(() -> beginStroke(new OpenStroke(Tool.ERASER)));
         }
 
         @Override
@@ -903,32 +909,26 @@ public final class PageInkView extends FrameLayout {
 
         @Override
         public void onPenUpRefresh(RectF refreshRect) {
-            main.post(() -> {
-                penLifted = true;
-                if (pointsCommitted || strokeTool == null) {
-                    closeStroke();
-                }
-                requestFrame(false, refreshRect, UpdateMode.HAND_WRITING_REPAINT_MODE);
-            });
+            main.post(() -> requestFrame(false, refreshRect, UpdateMode.HAND_WRITING_REPAINT_MODE));
         }
     };
 
-    private void beginStroke(Tool mode) {
-        strokeTool = mode;
-        pointsCommitted = false;
-        penLifted = false;
-        openStrokeLists++;
-        // Side button while the pen is the firmware tool: render off for this stroke.
-        // That is a snapshot change. Raw drawing stays on; enabling it would restore
-        // the default pen and paint ink.
-        if (mode == Tool.ERASER && firmwareTool != Tool.ERASER) {
-            eraseRenderOff = true;
+    private void beginStroke(OpenStroke stroke) {
+        openStrokes.add(stroke);
+        // Side button while the pen is the firmware tool: render off until its list
+        // arrives. Raw drawing stays on; enabling it would restore the default pen.
+        if (stroke.tool == Tool.ERASER && firmwareTool != Tool.ERASER) {
             syncRaw();
         }
     }
 
+    /**
+     * One finished stroke. Its tool is the one captured at its own pen-down; a
+     * list with no recorded begin can only add ink, never erase or select.
+     */
     private void commitPoints(List<TouchPoint> points, InkViewport drawnOn, boolean eraseChannel) {
-        Tool mode = strokeTool != null ? strokeTool : firmwareTool;
+        OpenStroke stroke = openStrokes.poll();
+        Tool mode = stroke != null ? stroke.tool : Tool.PEN;
         if (eraseChannel || mode == Tool.ERASER) {
             eraseStrokes(points, drawnOn);
         } else if (mode == Tool.LASSO) {
@@ -936,22 +936,16 @@ public final class PageInkView extends FrameLayout {
         } else {
             addStroke(points, drawnOn);
         }
-        pointsCommitted = true;
-        if (openStrokeLists > 0) openStrokeLists--;
-        if (penLifted) closeStroke();
-        else if (openStrokeLists == 0 && tool != firmwareTool) pushToolStyle();
+        // The last open stroke landed: apply a tool tapped meanwhile, or render after the side button.
+        if (openStrokes.isEmpty() && (tool != firmwareTool || mode == Tool.ERASER)) pushToolStyle();
     }
 
-    /** The pen is up. Turn fountain render back on after the side button. */
-    private void closeStroke() {
-        boolean renderOff = eraseRenderOff;
-        boolean toolLag = firmwareTool != tool;
-        strokeTool = null;
-        penLifted = false;
-        pointsCommitted = false;
-        eraseRenderOff = false;
-        if (renderOff || toolLag) {
-            pushToolStyle();
+    /** One stroke between pen-down and its point list; compared by identity. */
+    private static final class OpenStroke {
+        final Tool tool;
+
+        OpenStroke(Tool tool) {
+            this.tool = tool;
         }
     }
 
@@ -1028,10 +1022,8 @@ public final class PageInkView extends FrameLayout {
     }
 
     void finishLasso(List<TouchPoint> outline, InkViewport drawnOn) {
-        // Prefer the in-flight stroke, then what TouchHelper is drawing — not
-        // toolbar chrome. A chrome/ink desync must not drop a finished outline.
-        Tool mode = strokeTool != null ? strokeTool : firmwareTool;
-        if (mode != Tool.LASSO || selection != null || outline.size() < 3) {
+        // What TouchHelper is drawing, not toolbar chrome: it cannot change while a stroke is open.
+        if (firmwareTool != Tool.LASSO || selection != null || outline.size() < 3) {
             reportLasso(0);
             return;
         }
