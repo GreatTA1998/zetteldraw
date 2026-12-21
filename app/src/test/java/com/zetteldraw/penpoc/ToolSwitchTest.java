@@ -164,6 +164,9 @@ public class ToolSwitchTest {
         settle();
         assertTrue(ink.penOn());
         assertTrue(pen.raw);
+        assertFalse("scroll wipe settles like leave-scribble before live render", pen.render);
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        settle();
         assertTrue(pen.render);
         assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
         assertTrue(pen.lastStyle > pen.lastEnable);

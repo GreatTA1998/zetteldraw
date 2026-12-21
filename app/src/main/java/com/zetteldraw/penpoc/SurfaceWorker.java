@@ -129,10 +129,12 @@ final class SurfaceWorker {
                 merged = new Rect(area);
                 merged.union(newer.area);
             }
+            boolean eitherFull = full || newer.full;
             // onFramePainted releases the pen only for the full frame's id; a pen-up
             // partial folded in after it must not take that id, or the pen stays off.
-            return new Frame(full && !newer.full ? id : newer.id, full || newer.full, merged,
-                    newer.mode != null ? newer.mode : mode,
+            return new Frame(full && !newer.full ? id : newer.id, eitherFull, merged,
+                    eitherFull ? (newer.full ? newer.mode : mode)
+                            : (newer.mode != null ? newer.mode : mode),
                     newer.bitmaps, newer.lefts, newer.tops, newer.box, newer.boxPaint);
         }
     }

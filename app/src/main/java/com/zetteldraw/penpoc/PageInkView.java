@@ -52,6 +52,10 @@ import java.util.Set;
  * posts each pen callback to that same queue, so every stroke drawn on the
  * old picture is converted with the old geometry before the new one takes
  * over, however late the main thread gets to it.
+ *
+ * <p>Glass: raw-off always queues a full Ready frame; partial pen-up is
+ * refused while that frame, a hold, or a remap owns the glass. Live render
+ * waits {@link #RENDER_RESUME_MS} after such a frame when the pen had been on.
  */
 public final class PageInkView extends FrameLayout {
     interface Listener {
@@ -752,6 +756,9 @@ public final class PageInkView extends FrameLayout {
             fullFramesPainted++;
             if (id == fullFrameId) {
                 fullFrameId = 0;
+                if (penEverOn) {
+                    scheduleResume();
+                }
                 syncRaw();
             }
         }
@@ -824,13 +831,21 @@ public final class PageInkView extends FrameLayout {
     /** Hands the pen state the main thread wants to the worker; the worker skips calls that change nothing. */
     private void syncRaw() {
         boolean on = canInk() && surfaceVisible() && fullFrameId == 0;
-        if (rawOn && !on && !openStrokes.isEmpty()) {
-            // Lists read before raw-off reach the main queue before this runs; any
-            // stroke still open then was dropped by the SDK and will never arrive.
-            ArrayList<OpenStroke> dropped = new ArrayList<>(openStrokes);
-            worker.whenPenOff(() -> {
-                if (openStrokes.removeAll(dropped)) pushToolStyle();
-            });
+        if (rawOn && !on) {
+            if (!openStrokes.isEmpty()) {
+                // Lists read before raw-off reach the main queue before this runs; any
+                // stroke still open then was dropped by the SDK and will never arrive.
+                ArrayList<OpenStroke> dropped = new ArrayList<>(openStrokes);
+                worker.whenPenOff(() -> {
+                    if (openStrokes.removeAll(dropped)) pushToolStyle();
+                });
+            }
+            // Firmware overlay dies with raw-off. Queue Ready blit before pen can return.
+            if (fullFrameId == 0 && surfaceVisible() && surfaceView.getWidth() > 0) {
+                rawOn = false;
+                requestFrame(true, null, null);
+                return;
+            }
         }
         rawOn = on;
         if (on) {
@@ -919,7 +934,12 @@ public final class PageInkView extends FrameLayout {
 
         @Override
         public void onPenUpRefresh(RectF refreshRect) {
-            main.post(() -> requestFrame(false, refreshRect, UpdateMode.HAND_WRITING_REPAINT_MODE));
+            main.post(() -> {
+                if (!holds.isEmpty() || geometryPending() || fullFrameId != 0 || !rawOn) {
+                    return;
+                }
+                requestFrame(false, refreshRect, UpdateMode.HAND_WRITING_REPAINT_MODE);
+            });
         }
     };
 
