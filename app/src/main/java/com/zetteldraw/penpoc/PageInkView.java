@@ -52,6 +52,13 @@ import java.util.Set;
  * posts each pen callback to that same queue, so every stroke drawn on the
  * old picture is converted with the old geometry before the new one takes
  * over, however late the main thread gets to it.
+ *
+ * <p><b>Glass ownership.</b> Firmware overlay and SurfaceView Ready bitmaps
+ * are two channels; this class alone decides which is authoritative.
+ * Raw-off sets {@link #overlayWiped} until a full Ready frame paints (no
+ * {@code keepPicture} / skipped blit after a wipe). Partial pen-up refresh
+ * is refused while a hold, remap, full frame, or wipe owns the glass. After
+ * a wipe's full frame, live render waits {@link #RENDER_RESUME_MS}.
  */
 public final class PageInkView extends FrameLayout {
     interface Listener {
@@ -131,6 +138,8 @@ public final class PageInkView extends FrameLayout {
     /** What raw drawing was last asked to be. */
     private boolean rawOn;
     private boolean penEverOn;
+    /** Raw-off wiped the firmware overlay; cleared when a full Ready frame paints. */
+    private boolean overlayWiped;
     private boolean live;
     private final EnumSet<Hold> holds = EnumSet.noneOf(Hold.class);
     private boolean paused;
@@ -408,9 +417,9 @@ public final class PageInkView extends FrameLayout {
 
     private void install(InkViewport next) {
         boolean newLayout = next.layout != shown.layout;
-        // Existing pages still sit where they did (e.g. Create new page
-        // appended). Keep the picture and the pen; a full frame would flash.
-        boolean keepPicture = !shown.isEmpty() && shown.mapsLike(next);
+        // Keep picture when pages did not move (e.g. Create appended). Never
+        // after a raw-off wipe — overlay is gone (max-scroll bounce).
+        boolean keepPicture = !shown.isEmpty() && shown.mapsLike(next) && !overlayWiped;
         shown = next;
         if (newLayout) {
             Iterator<Map.Entry<String, Bitmap>> it = bitmaps.entrySet().iterator();
@@ -627,6 +636,10 @@ public final class PageInkView extends FrameLayout {
     void hold(Hold reason) {
         holds.add(reason);
         syncRaw();
+        // Scroll wipe + same scrollY would skip install redraw; force Ready blit.
+        if (reason == Hold.SCROLL && overlayWiped && fullFrameId == 0 && surfaceVisible()) {
+            redrawAll();
+        }
     }
 
     void release(Hold reason) {
@@ -752,6 +765,10 @@ public final class PageInkView extends FrameLayout {
             fullFramesPainted++;
             if (id == fullFrameId) {
                 fullFrameId = 0;
+                if (overlayWiped) {
+                    overlayWiped = false;
+                    scheduleResume(); // EPD settle: raw may return, render waits
+                }
                 syncRaw();
             }
         }
@@ -824,13 +841,16 @@ public final class PageInkView extends FrameLayout {
     /** Hands the pen state the main thread wants to the worker; the worker skips calls that change nothing. */
     private void syncRaw() {
         boolean on = canInk() && surfaceVisible() && fullFrameId == 0;
-        if (rawOn && !on && !openStrokes.isEmpty()) {
-            // Lists read before raw-off reach the main queue before this runs; any
-            // stroke still open then was dropped by the SDK and will never arrive.
-            ArrayList<OpenStroke> dropped = new ArrayList<>(openStrokes);
-            worker.whenPenOff(() -> {
-                if (openStrokes.removeAll(dropped)) pushToolStyle();
-            });
+        if (rawOn && !on) {
+            overlayWiped = true;
+            if (!openStrokes.isEmpty()) {
+                // Lists read before raw-off reach the main queue before this runs; any
+                // stroke still open then was dropped by the SDK and will never arrive.
+                ArrayList<OpenStroke> dropped = new ArrayList<>(openStrokes);
+                worker.whenPenOff(() -> {
+                    if (openStrokes.removeAll(dropped)) pushToolStyle();
+                });
+            }
         }
         rawOn = on;
         if (on) {
@@ -919,9 +939,17 @@ public final class PageInkView extends FrameLayout {
 
         @Override
         public void onPenUpRefresh(RectF refreshRect) {
-            main.post(() -> requestFrame(false, refreshRect, UpdateMode.HAND_WRITING_REPAINT_MODE));
+            main.post(() -> {
+                if (!acceptsPartialRefresh()) return; // Ready ink is in bitmaps; full frame will blit
+                requestFrame(false, refreshRect, UpdateMode.HAND_WRITING_REPAINT_MODE);
+            });
         }
     };
+
+    /** Partial pen-up only while this view alone owns a stable glass. */
+    private boolean acceptsPartialRefresh() {
+        return holds.isEmpty() && !geometryPending() && fullFrameId == 0 && !overlayWiped;
+    }
 
     private void beginStroke(OpenStroke stroke) {
         openStrokes.add(stroke);
