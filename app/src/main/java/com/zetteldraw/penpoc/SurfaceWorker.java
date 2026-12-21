@@ -132,12 +132,9 @@ final class SurfaceWorker {
             boolean eitherFull = full || newer.full;
             // onFramePainted releases the pen only for the full frame's id; a pen-up
             // partial folded in after it must not take that id, or the pen stays off.
-            long keepId = full && !newer.full ? id : newer.id;
-            // Full paint must not inherit a partial's HAND_WRITING mode.
-            UpdateMode keepMode = eitherFull
-                    ? (newer.full ? newer.mode : mode)
-                    : (newer.mode != null ? newer.mode : mode);
-            return new Frame(keepId, eitherFull, merged, keepMode,
+            return new Frame(full && !newer.full ? id : newer.id, eitherFull, merged,
+                    eitherFull ? (newer.full ? newer.mode : mode)
+                            : (newer.mode != null ? newer.mode : mode),
                     newer.bitmaps, newer.lefts, newer.tops, newer.box, newer.boxPaint);
         }
     }

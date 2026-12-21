@@ -138,6 +138,77 @@ public class InkGlassScrollTest {
     }
 
     @Test
+    public void penUpStillRepaintsAfterMenuOverlay() {
+        assertPenUpRepaintsAfter(ink -> {
+            ink.hold(PageInkView.Hold.OVERLAY);
+            settle();
+            ink.release(PageInkView.Hold.OVERLAY);
+        });
+    }
+
+    @Test
+    public void penUpStillRepaintsAfterLoadingHold() {
+        assertPenUpRepaintsAfter(ink -> {
+            ink.hold(PageInkView.Hold.LOADING);
+            settle();
+            ink.release(PageInkView.Hold.LOADING);
+        });
+    }
+
+    @Test
+    public void penUpStillRepaintsAfterRestoringHold() {
+        assertPenUpRepaintsAfter(ink -> {
+            ink.hold(PageInkView.Hold.RESTORING);
+            settle();
+            ink.release(PageInkView.Hold.RESTORING);
+        });
+    }
+
+    @Test
+    public void penUpStillRepaintsAfterPauseResume() {
+        assertPenUpRepaintsAfter(ink -> {
+            ink.pauseLive();
+            settle();
+            ink.resumeLive();
+        });
+    }
+
+    /**
+     * Raw-off on overlay / load / restore / pause must not strand a later
+     * pen-up: after the hold lifts and the Ready blit lands, a new stroke's
+     * {@code onPenUpRefresh} still queues a SurfaceView frame, and the stroke
+     * written before the hold stays in paper.
+     */
+    private void assertPenUpRepaintsAfter(java.util.function.Consumer<PageInkView> interrupt) {
+        Board page = slice(0);
+        PageInkView ink = show(laidOut(page));
+        settle();
+        writeStroke(ink, 120f, 180f);
+        settle();
+        assertEquals(1, paper.strokes().size());
+
+        interrupt.accept(ink);
+        settle();
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        settle();
+        assertTrue("pen returns after the interrupt", ink.penOn());
+        assertEquals("pre-interrupt stroke stays in Ready paper", 1, paper.strokes().size());
+
+        ArrayList<TouchPoint> path = points(140f, 220f);
+        ink.rawInput().onBeginRawDrawing(false, path.get(0));
+        ink.rawInput().onRawDrawingTouchPointListReceived(list(path));
+        ink.rawInput().onEndRawDrawing(false, path.get(path.size() - 1));
+        settle();
+        assertEquals(2, paper.strokes().size());
+        int workerBefore = worker.size();
+        ink.rawInput().onPenUpRefresh(new android.graphics.RectF(120f, 200f, 180f, 250f));
+        ShadowLooper.idleMainLooper();
+        assertTrue("onPenUpRefresh must queue a SurfaceView repaint after the interrupt",
+                worker.size() > workerBefore);
+        settle();
+    }
+
+    @Test
     public void fullFrameMergedWithPenUpKeepsFullUpdateMode() {
         List<android.graphics.Bitmap> layers = new ArrayList<>();
         float[] zeros = new float[0];
