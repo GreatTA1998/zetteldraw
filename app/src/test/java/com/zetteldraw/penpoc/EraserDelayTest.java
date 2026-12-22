@@ -115,8 +115,8 @@ public class EraserDelayTest {
         assertEquals("Ready ink untouched", 1, paper.strokes().size());
         assertTrue("leave-scribble still holds the pen for one frame",
                 ink.fullFramesPainted() > framesBefore);
-        assertTrue("fresh scribble restores via dirty HAND_WRITING, not full panel",
-                ink.lastScribbleDropWasDirty);
+        assertTrue("fresh scribble restores via full-surface HAND_WRITING wipe (G1)",
+                ink.lastScribbleDropWasFullHandWriting);
         assertEquals(PageInkView.Tool.ERASER, ink.tool());
         assertTrue(ink.penOn());
     }
