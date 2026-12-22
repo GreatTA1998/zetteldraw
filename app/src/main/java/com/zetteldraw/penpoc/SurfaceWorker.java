@@ -122,14 +122,15 @@ final class SurfaceWorker {
 
         /** {@code newer} on top of this one, still unpainted: the newest picture over both dirty areas. */
         Frame mergedWith(Frame newer) {
+            boolean eitherFull = full || newer.full;
+            // G1: any merge that includes a full wipe frame stays full-surface.
             Rect merged;
-            if (area == null || newer.area == null) {
+            if (eitherFull || area == null || newer.area == null) {
                 merged = null;
             } else {
                 merged = new Rect(area);
                 merged.union(newer.area);
             }
-            boolean eitherFull = full || newer.full;
             // onFramePainted releases the pen only for the full frame's id; a pen-up
             // partial folded in after it must not take that id, or the pen stays off.
             return new Frame(full && !newer.full ? id : newer.id, eitherFull, merged,
@@ -202,6 +203,9 @@ final class SurfaceWorker {
     /** Queues a picture; an unpainted earlier one is folded into it. */
     synchronized void paint(Frame frame) {
         pendingFrame = pendingFrame == null ? frame : pendingFrame.mergedWith(frame);
+        if (lastPaintedForTest != null) {
+            lastPaintedForTest.add(pendingFrame);
+        }
         kickLocked();
     }
 
@@ -467,8 +471,11 @@ final class SurfaceWorker {
         if (holder == null || !holder.getSurface().isValid()) {
             return;
         }
-        Rect area = frame.area != null ? frame.area
-                : new Rect(0, 0, surfaceView.getWidth(), surfaceView.getHeight());
+        // G1 (PageInkView): a full wipe-replacing frame always locks the whole
+        // surface. A dirty area after raw-off left the right half of strokes blank.
+        Rect area = frame.full || frame.area == null
+                ? new Rect(0, 0, surfaceView.getWidth(), surfaceView.getHeight())
+                : frame.area;
         try {
             if (frame.mode != null) {
                 call("setViewDefaultUpdateMode", () -> EpdController.setViewDefaultUpdateMode(surfaceView, frame.mode));
@@ -503,6 +510,9 @@ final class SurfaceWorker {
             }
         }
     }
+
+    /** Tests: when non-null, every queued (post-merge) frame is appended here. */
+    static volatile List<Frame> lastPaintedForTest;
 
     private interface Call<T> {
         T run();

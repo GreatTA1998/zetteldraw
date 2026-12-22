@@ -124,7 +124,8 @@ public class ToolSwitchTest {
         ShadowLooper.idleMainLooper();
         settle();
         assertTrue("frozen ink is repainted", ink.fullFramesPainted() > framesBefore);
-        assertTrue("live scribble restores via dirty HAND_WRITING drop", ink.lastScribbleDropWasDirty);
+        assertTrue("live scribble restores via full-surface HAND_WRITING wipe (G1)",
+                ink.lastScribbleDropWasFullHandWriting);
         assertTrue("the stylus is read right after the repaint", ink.penOn());
         assertTrue(pen.raw);
         assertEquals(TouchHelper.STROKE_STYLE_DASH, pen.strokeStyle);
@@ -300,8 +301,8 @@ public class ToolSwitchTest {
         assertTrue("turning scribble render off must re-push frozen bitmaps",
                 ink.fullFramesPainted() > framesBefore);
         assertTrue("raw drawing stays on so the next erase drag works", ink.penOn());
-        assertFalse("pre-seeded Ready (no live scribble) stays full-panel drop",
-                ink.lastScribbleDropWasDirty);
+        assertTrue("leave-scribble always full-surface HAND_WRITING (G1), even without live ink",
+                ink.lastScribbleDropWasFullHandWriting);
     }
 
     /**

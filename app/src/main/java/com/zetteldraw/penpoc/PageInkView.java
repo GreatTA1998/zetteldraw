@@ -53,9 +53,26 @@ import java.util.Set;
  * old picture is converted with the old geometry before the new one takes
  * over, however late the main thread gets to it.
  *
- * <p>Glass: raw-off always queues a full Ready frame; partial pen-up is
- * refused while that frame, a hold, or a remap owns the glass. Live render
- * waits {@link #RENDER_RESUME_MS} after such a frame when the pen had been on.
+ * <p>Glass (overlay → Ready handoff). The firmware overlay and SurfaceView
+ * Ready bitmaps are two channels; this class alone decides which is
+ * authoritative. Invariants that make partial stroke loss impossible:
+ * <ul>
+ *   <li><b>G1 — wipe frames are full-surface.</b> Raw-off clears the overlay
+ *       for the whole panel. Any frame that replaces a wipe ({@code full=true})
+ *       locks the whole surface ({@code area == null}). A dirty
+ *       {@code lockCanvas} after a wipe can leave ink missing outside that
+ *       rect (Boox: right half of strokes gone on Eraser select).</li>
+ *   <li><b>G2 — one surface width.</b> {@link InkViewport.Layout#scale} and
+ *       Ready bitmaps both use {@link #surfaceWidth()}; a height-only cache
+ *       hit must not reuse a narrower bitmap (right side stays white after
+ *       {@code drawColor}).</li>
+ *   <li><b>G3 — paper is SoT.</b> Overlay pixels are ephemeral; Ready bitmaps
+ *       are projections of {@link NotebookPaper}. Scroll / tool-switch only
+ *       blit those projections — they never invent geometry.</li>
+ * </ul>
+ * Partial pen-up is refused while a full frame, hold, or remap owns the glass.
+ * Live render waits {@link #RENDER_RESUME_MS} after a wipe frame when the pen
+ * had been on.
  */
 public final class PageInkView extends FrameLayout {
     interface Listener {
@@ -98,7 +115,8 @@ public final class PageInkView extends FrameLayout {
     private final SurfaceView surfaceView;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ArrayList<Rect> excludeRects = new ArrayList<>();
-    private final LinkedHashMap<String, Bitmap> bitmaps = new LinkedHashMap<>(8, 0.75f, true);
+    /** Ready slice cache; package-visible for geometry tests (G2). */
+    final LinkedHashMap<String, Bitmap> bitmaps = new LinkedHashMap<>(8, 0.75f, true);
     /** Page ids laid out into bitmaps since the last {@link #setPages}. */
     private final ArrayList<String> paintedPageIds = new ArrayList<>();
     private final InkHistory history = new InkHistory();
@@ -113,12 +131,13 @@ public final class PageInkView extends FrameLayout {
     /** Id of the full repaint not yet on screen, or 0; the pen stays off until it is. */
     private long fullFrameId;
     private int fullFramesPainted;
-    /** Surface bounds of Ready ink drawn this scribble session (Pen → Eraser flash). */
-    private final RectF scribbleDirty = new RectF();
     /** Pen width in page px: the one value both live Onyx ink and the committed stroke use. */
     private float penWidth = InkRenderer.BASE_WIDTH_PX;
-    /** Test: last leave-scribble used scribbleDirty HAND_WRITING (not full-panel). */
-    boolean lastScribbleDropWasDirty;
+    /**
+     * Test: leave-scribble queued a full-surface HAND_WRITING Ready blit (G1).
+     * Never a dirty {@code lockCanvas} — that clipped the right half on Boox.
+     */
+    boolean lastScribbleDropWasFullHandWriting;
     private static final long PEN_OFF_DEADLINE_MS = 1_000;
     private final Runnable applyDespiteStuckPen = this::applyDespiteStuckPen;
     /** What the surface shows; pen points convert through this. Written on the main thread only. */
@@ -215,7 +234,7 @@ public final class PageInkView extends FrameLayout {
             }
         }
         requestViewport(new InkViewport(new InkViewport.Layout(
-                next, pageHeights, gap, getWidth(), pageWidthOf(next)), scrollY));
+                next, pageHeights, gap, surfaceWidth(), pageWidthOf(next)), scrollY));
     }
 
     /**
@@ -225,7 +244,7 @@ public final class PageInkView extends FrameLayout {
      */
     void extendPages(List<Board> next, int[] pageHeights, int gap) {
         InkViewport view = new InkViewport(new InkViewport.Layout(
-                next, pageHeights, gap, getWidth(), pageWidthOf(next)), target().scrollY);
+                next, pageHeights, gap, surfaceWidth(), pageWidthOf(next)), target().scrollY);
         if (shown.isEmpty() || !shown.mapsLike(view)) {
             setPages(next, pageHeights, gap, view.scrollY);
             return;
@@ -320,7 +339,7 @@ public final class PageInkView extends FrameLayout {
                 Object token = new Object();
                 renderToken = token;
                 renderingLayout = next.layout;
-                int width = surfaceView.getWidth();
+                int width = surfaceWidth();
                 UiExecutors.renderer.execute(() -> {
                     long started = SystemClock.uptimeMillis();
                     for (RenderJob job : jobs) {
@@ -372,7 +391,8 @@ public final class PageInkView extends FrameLayout {
      */
     private List<RenderJob> missingBitmaps(InkViewport next) {
         ArrayList<RenderJob> jobs = new ArrayList<>();
-        if (surfaceView.getWidth() <= 0 || next.isEmpty()) {
+        int width = surfaceWidth();
+        if (width <= 0 || next.isEmpty()) {
             return jobs;
         }
         int last = next.lastVisible(surfaceView.getHeight());
@@ -383,7 +403,7 @@ public final class PageInkView extends FrameLayout {
             }
             int height = next.surfaceHeight(index);
             Bitmap cached = bitmaps.get(page.id);
-            if (cached != null && cached.getHeight() == height) {
+            if (cached != null && cached.getWidth() == width && cached.getHeight() == height) {
                 continue;
             }
             jobs.add(new RenderJob(page,
@@ -417,11 +437,14 @@ public final class PageInkView extends FrameLayout {
         boolean keepPicture = !shown.isEmpty() && shown.mapsLike(next);
         shown = next;
         if (newLayout) {
+            int width = surfaceWidth();
             Iterator<Map.Entry<String, Bitmap>> it = bitmaps.entrySet().iterator();
             while (it.hasNext()) {
                 Map.Entry<String, Bitmap> entry = it.next();
                 int index = shown.layout.indexOf(entry.getKey());
-                if (index < 0 || entry.getValue().getHeight() != shown.surfaceHeight(index)) {
+                Bitmap bitmap = entry.getValue();
+                if (index < 0 || bitmap.getWidth() != width
+                        || bitmap.getHeight() != shown.surfaceHeight(index)) {
                     // Not recycled: a queued frame may still draw it; the GC frees it.
                     it.remove();
                 }
@@ -497,8 +520,9 @@ public final class PageInkView extends FrameLayout {
 
     /**
      * Firmware follows the button. Leave-scribble shows pre-stroke glass; Ready
-     * ink is repainted in the same breath — dirty HAND_WRITING of
-     * {@link #scribbleDirty} when known, else full. Live ink waits
+     * ink is repainted in the same breath as a <b>full-surface</b> HAND_WRITING
+     * blit (G1) — never a dirty {@code lockCanvas}, which clipped the right
+     * half of strokes on Boox when the overlay wiped. Live ink waits
      * {@link #RENDER_RESUME_MS} (v186–v190). Eraser keeps render off.
      */
     private void pushToolStyle() {
@@ -507,14 +531,11 @@ public final class PageInkView extends FrameLayout {
         if (!openStrokes.isEmpty()) return;
         boolean droppingScribble = rawOn && renderOn() && tool != firmwareTool;
         firmwareTool = tool;
-        if (droppingScribble && surfaceView.getWidth() > 0) {
+        if (droppingScribble && surfaceWidth() > 0) {
             scheduleResume();
-            RectF dirty = scribbleDirty.isEmpty() ? null : new RectF(scribbleDirty);
-            scribbleDirty.setEmpty();
-            lastScribbleDropWasDirty = dirty != null;
-            // full=true leaves scribble; dirty HAND_WRITING avoids a full-panel flash.
-            requestFrame(true, dirty,
-                    dirty != null ? UpdateMode.HAND_WRITING_REPAINT_MODE : null);
+            lastScribbleDropWasFullHandWriting = true;
+            // full=true leaves scribble; HAND_WRITING waveform; area=null (G1).
+            requestFrame(true, null, UpdateMode.HAND_WRITING_REPAINT_MODE);
         } else {
             syncRaw();
         }
@@ -689,6 +710,8 @@ public final class PageInkView extends FrameLayout {
 
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            // G2: width changed — drop Ready slices sized for the old surface.
+            dropMismatchedBitmaps(width);
             updateExcludeRects();
             requestFrame(true, null, null);
         }
@@ -733,15 +756,12 @@ public final class PageInkView extends FrameLayout {
      * full. A full repaint holds the pen off until {@link #onFramePainted}.
      */
     private void requestFrame(boolean full, RectF dirty, UpdateMode mode) {
-        if (!surfaceVisible() || surfaceView.getWidth() <= 0) {
+        if (!surfaceVisible() || surfaceWidth() <= 0) {
             return;
         }
         long id = ++frameSeq;
         if (full) {
             fullFrameId = id;
-            if (dirty == null || dirty.isEmpty()) {
-                scribbleDirty.setEmpty();
-            }
             syncRaw();
         }
         worker.paint(buildFrame(id, full, dirty, mode));
@@ -766,8 +786,9 @@ public final class PageInkView extends FrameLayout {
 
     private SurfaceWorker.Frame buildFrame(long id, boolean full, RectF dirty, UpdateMode mode) {
         Rect area = null;
-        // Honor dirty even when full=true (leave-scribble holds the pen).
-        if (dirty != null && !dirty.isEmpty()) {
+        // G1: a full (wipe-replacing) frame never partial-locks — dirty is only
+        // for erase / pen-up while the overlay still covers the rest.
+        if (!full && dirty != null && !dirty.isEmpty()) {
             area = new Rect();
             dirty.roundOut(area);
             int pad = (int) Math.ceil(penWidth * 2f);
@@ -841,7 +862,7 @@ public final class PageInkView extends FrameLayout {
                 });
             }
             // Firmware overlay dies with raw-off. Queue Ready blit before pen can return.
-            if (fullFrameId == 0 && surfaceVisible() && surfaceView.getWidth() > 0) {
+            if (fullFrameId == 0 && surfaceVisible() && surfaceWidth() > 0) {
                 rawOn = false;
                 requestFrame(true, null, null);
                 return;
@@ -1016,17 +1037,40 @@ public final class PageInkView extends FrameLayout {
     }
 
     private Bitmap bitmapFor(Board page, int height) {
+        int width = surfaceWidth();
         Bitmap bitmap = bitmaps.get(page.id);
-        if (bitmap != null && bitmap.getHeight() == height) {
+        // G2: width and height must both match — a height-only hit after the
+        // surface grew left the right side white on full wipe/scroll blits.
+        if (bitmap != null && bitmap.getWidth() == width && bitmap.getHeight() == height) {
             return bitmap;
         }
-        int width = surfaceView.getWidth();
         if (width <= 0 || page.paper() == null) {
             return null;
         }
         bitmap = renderSlice(page, width, height, null);
         putBitmap(page.id, bitmap);
         return bitmap;
+    }
+
+    /** Drop Ready slices whose width does not match the surface (G2). */
+    private void dropMismatchedBitmaps(int width) {
+        if (width <= 0) {
+            bitmaps.clear();
+            return;
+        }
+        Iterator<Map.Entry<String, Bitmap>> it = bitmaps.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getValue().getWidth() != width) {
+                // Evicted, not recycled: a queued frame may still draw it.
+                it.remove();
+            }
+        }
+    }
+
+    /** Surface pixels across the ink view — same value Layout scale and bitmaps use (G2). */
+    private int surfaceWidth() {
+        int width = surfaceView.getWidth();
+        return width > 0 ? width : getWidth();
     }
 
     /** Evicted bitmaps are not recycled: a queued frame may still draw them; the GC frees them. */
@@ -1512,11 +1556,6 @@ public final class PageInkView extends FrameLayout {
         // a dense notebook) and made color ink look delayed when live overlay
         // was blank without Color CU.
         paintStrokeOntoPaperCaches(drawnOn, paper, stroke);
-        float k = drawnOn.layout.scale;
-        RectF surface = new RectF(stroke.bounds.left * k, drawnOn.surfaceY(stroke.bounds.top),
-                stroke.bounds.right * k, drawnOn.surfaceY(stroke.bounds.bottom));
-        if (scribbleDirty.isEmpty()) scribbleDirty.set(surface);
-        else scribbleDirty.union(surface);
         notifyChanged(page);
     }
 
