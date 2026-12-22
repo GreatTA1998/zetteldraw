@@ -27,10 +27,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -57,7 +57,6 @@ public class InkGlassGeometryTest {
 
     private final Context context = ApplicationProvider.getApplicationContext();
     private final List<Runnable> worker = new ArrayList<>();
-    private final List<SurfaceWorker.Frame> painted = new CopyOnWriteArrayList<>();
     private final NotebookPaper paper = NotebookPaper.empty(SURFACE_H);
 
     @Before
@@ -65,15 +64,12 @@ public class InkGlassGeometryTest {
         UiExecutors.useSynchronousForTest();
         UiExecutors.surfaceForTest = worker::add;
         SurfaceWorker.rawPenForTest = new IdlePen();
-        painted.clear();
-        SurfaceWorker.lastPaintedForTest = painted;
     }
 
     @After
     public void tearDown() {
         UiExecutors.surfaceForTest = null;
         SurfaceWorker.rawPenForTest = null;
-        SurfaceWorker.lastPaintedForTest = null;
     }
 
     @Test
@@ -85,19 +81,18 @@ public class InkGlassGeometryTest {
         settle();
         assertEquals(1, paper.strokes().size());
         assertStrokeSpansBothHalves(paper.strokes().get(0), SURFACE_W);
-        painted.clear();
 
         ink.setTool(PageInkView.Tool.ERASER);
         ShadowLooper.idleMainLooper();
-        settle();
-
-        assertTrue(ink.lastScribbleDropWasFullHandWriting);
-        SurfaceWorker.Frame wipe = lastFullFrame();
+        SurfaceWorker.Frame wipe = queuedFullFrame(ink);
         assertNotNull("leave-scribble must queue a full Ready frame", wipe);
         assertTrue(wipe.full);
         assertNull("G1: wipe frame area must be null (full surface), never a half-width dirty",
                 wipe.area);
         assertEquals(UpdateMode.HAND_WRITING_REPAINT_MODE, wipe.mode);
+        settle();
+
+        assertTrue(ink.lastScribbleDropWasFullHandWriting);
         assertReadyGeometryMatchesSurface(ink, page.id, SURFACE_W);
         // Old bug: scribbleDirty.right was often ~surfaceW/2, so lockCanvas
         // restored only the left half after the overlay wipe.
@@ -126,16 +121,15 @@ public class InkGlassGeometryTest {
         assertReadyGeometryMatchesSurface(ink, last.id, SURFACE_W);
 
         int framesBefore = ink.fullFramesPainted();
-        painted.clear();
         ink.hold(PageInkView.Hold.SCROLL);
         ink.setContentScrollY(2 * SURFACE_H - 100);
-        settle();
-
-        assertTrue(ink.fullFramesPainted() > framesBefore);
-        SurfaceWorker.Frame scrollWipe = lastFullFrame();
+        SurfaceWorker.Frame scrollWipe = queuedFullFrame(ink);
         assertNotNull(scrollWipe);
         assertTrue(scrollWipe.full);
         assertNull("G1: scroll wipe is full-surface", scrollWipe.area);
+        settle();
+
+        assertTrue(ink.fullFramesPainted() > framesBefore);
         assertReadyGeometryMatchesSurface(ink, last.id, SURFACE_W);
         assertEquals("stroke stays in paper SoT", 1, paper.strokes().size());
         assertStrokeSpansBothHalves(paper.strokes().get(0), SURFACE_W);
@@ -217,14 +211,33 @@ public class InkGlassGeometryTest {
                 dirty.right <= SURFACE_W * 0.5f + 1f);
     }
 
-    private SurfaceWorker.Frame lastFullFrame() {
-        SurfaceWorker.Frame found = null;
-        for (SurfaceWorker.Frame frame : painted) {
-            if (frame.full) {
-                found = frame;
+    /** Full Ready frame queued and not yet painted (surface executor is paused). */
+    private SurfaceWorker.Frame queuedFullFrame(PageInkView ink) {
+        for (int i = 0; i < 12; i++) {
+            SurfaceWorker.Frame frame = pendingFrame(ink);
+            if (frame != null && frame.full) {
+                return frame;
             }
+            ArrayList<Runnable> batch = new ArrayList<>(worker);
+            worker.clear();
+            for (Runnable r : batch) {
+                r.run();
+            }
+            ShadowLooper.idleMainLooper();
         }
-        return found;
+        return pendingFrame(ink);
+    }
+
+    private static SurfaceWorker.Frame pendingFrame(PageInkView ink) {
+        try {
+            Field worker = PageInkView.class.getDeclaredField("worker");
+            worker.setAccessible(true);
+            Field pending = SurfaceWorker.class.getDeclaredField("pendingFrame");
+            pending.setAccessible(true);
+            return (SurfaceWorker.Frame) pending.get(worker.get(ink));
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static void assertStrokeSpansBothHalves(InkRenderer.InkStroke stroke, int surfaceW) {
